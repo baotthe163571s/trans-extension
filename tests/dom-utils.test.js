@@ -2,10 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   chunkParagraphs,
+  extractNormalizedDomain,
   guessNovelTitleFromPageTitle,
   isTranslatableStoryText
 } from '../src/shared/dom-utils.js';
 import { computeSitePattern } from '../src/shared/storage.js';
+
+test('extractNormalizedDomain normalizes novel domains and ignores Gemini/internal URLs', () => {
+  assert.equal(extractNormalizedDomain('https://www.novellunar.com/novel/abc/chapter/291'), 'novellunar.com');
+  assert.equal(extractNormalizedDomain('https://truyenqqgo.com/truyen-tranh/abc-chap-1'), 'truyenqqgo.com');
+  assert.equal(extractNormalizedDomain('https://gemini.google.com/gem/12345'), '');
+  assert.equal(extractNormalizedDomain('chrome://extensions'), '');
+});
 
 test('isTranslatableStoryText filters navigation labels and pure dividers', () => {
   assert.equal(isTranslatableStoryText('Next Chapter'), false);

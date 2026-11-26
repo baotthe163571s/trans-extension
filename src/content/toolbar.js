@@ -12,6 +12,7 @@
   let state = {
     novelTitle: '',
     displayMode: 'replace',
+    autoPullBack: true,
     status: 'idle', // idle | translating | translated | error
     progressText: '',
     errorText: ''
@@ -291,36 +292,72 @@
     badge.title = badge.textContent;
     panel.appendChild(badge);
 
-    // Primary action row
-    const mainRow = document.createElement('div');
-    mainRow.className = 'nl-btn-row';
+    // Primary action row: Dịch với Gemini (0 API) + Đắp về toggle + dropdown arrow for API
+    const ultraRow = document.createElement('div');
+    ultraRow.className = 'nl-btn-row';
+    const ultraBtn = document.createElement('button');
+    ultraBtn.className = 'nl-btn primary';
+    ultraBtn.textContent = '💎 Dịch với Gemini';
+    ultraBtn.title = 'Dịch cả chương qua Gemini Web (Free/Pro/Ultra — 0 tốn quota API)';
+    ultraBtn.addEventListener('click', () => callbacks.onSendGeminiUltra?.({}));
 
-    if (state.status === 'translating') {
-      const stopBtn = document.createElement('button');
-      stopBtn.className = 'nl-btn danger';
-      stopBtn.textContent = 'Dừng dịch';
-      stopBtn.addEventListener('click', () => callbacks.onStop?.());
-      mainRow.appendChild(stopBtn);
-    } else if (state.status === 'translated') {
-      const restoreBtn = document.createElement('button');
-      restoreBtn.className = 'nl-btn';
-      restoreBtn.textContent = 'Xem bản gốc';
-      restoreBtn.addEventListener('click', () => callbacks.onRestore?.());
-      mainRow.appendChild(restoreBtn);
+    const pullBtn = document.createElement('button');
+    pullBtn.className = `nl-btn${state.autoPullBack ? ' active' : ''}`;
+    pullBtn.style.flex = '0 0 auto';
+    pullBtn.textContent = 'Đắp về';
+    pullBtn.title = state.autoPullBack
+      ? 'Đang BẬT tự động đắp bản dịch từ Gemini lên trang (bấm để tắt)'
+      : 'Đang TẮT tự động đắp bản dịch lên trang (bấm để bật)';
+    pullBtn.addEventListener('click', () => callbacks.onToggleAutoPullBack?.(!state.autoPullBack));
 
-      const retranslateBtn = document.createElement('button');
-      retranslateBtn.className = 'nl-btn primary';
-      retranslateBtn.textContent = 'Dịch lại';
-      retranslateBtn.addEventListener('click', () => callbacks.onTranslate?.({ forceFresh: true }));
-      mainRow.appendChild(retranslateBtn);
-    } else {
-      const translateBtn = document.createElement('button');
-      translateBtn.className = 'nl-btn primary';
-      translateBtn.textContent = 'Dịch chương này';
-      translateBtn.addEventListener('click', () => callbacks.onTranslate?.({}));
-      mainRow.appendChild(translateBtn);
+    const moreBtn = document.createElement('button');
+    moreBtn.className = 'nl-btn';
+    moreBtn.style.flex = '0 0 auto';
+    moreBtn.style.padding = '8px 9px';
+    moreBtn.textContent = state.showApiMenu ? '▴' : '▾';
+    moreBtn.title = 'Hiện tùy chọn Dịch với API';
+    moreBtn.addEventListener('click', () => {
+      state.showApiMenu = !state.showApiMenu;
+      render();
+    });
+
+    ultraRow.append(ultraBtn, pullBtn, moreBtn);
+    panel.appendChild(ultraRow);
+
+    // Collapsible API translation row (or stop/restore controls when active)
+    if (state.showApiMenu || state.status === 'translating' || state.status === 'translated') {
+      const apiRow = document.createElement('div');
+      apiRow.className = 'nl-btn-row';
+      if (state.status === 'translating') {
+        const stopBtn = document.createElement('button');
+        stopBtn.className = 'nl-btn danger';
+        stopBtn.textContent = 'Dừng dịch';
+        stopBtn.addEventListener('click', () => callbacks.onStop?.());
+        apiRow.appendChild(stopBtn);
+      } else if (state.status === 'translated') {
+        const restoreBtn = document.createElement('button');
+        restoreBtn.className = 'nl-btn';
+        restoreBtn.textContent = 'Xem bản gốc';
+        restoreBtn.addEventListener('click', () => callbacks.onRestore?.());
+        apiRow.appendChild(restoreBtn);
+
+        if (state.showApiMenu) {
+          const apiBtn = document.createElement('button');
+          apiBtn.className = 'nl-btn';
+          apiBtn.textContent = '✨ Dịch với API';
+          apiBtn.addEventListener('click', () => callbacks.onTranslate?.({ forceFresh: true }));
+          apiRow.appendChild(apiBtn);
+        }
+      } else {
+        const apiBtn = document.createElement('button');
+        apiBtn.className = 'nl-btn';
+        apiBtn.textContent = '✨ Dịch với API';
+        apiBtn.title = 'Dịch với API nhanh và chính xác hơn nhưng cần gắn API Key trong Cài đặt';
+        apiBtn.addEventListener('click', () => callbacks.onTranslate?.({}));
+        apiRow.appendChild(apiBtn);
+      }
+      panel.appendChild(apiRow);
     }
-    panel.appendChild(mainRow);
 
     // Mode switch & Picker row
     const modeRow = document.createElement('div');

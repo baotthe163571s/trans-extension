@@ -61,6 +61,9 @@
 
     if (mode === 'replace') {
       el.textContent = rec.translatedText;
+      if (rec.translatedText.includes('\n')) {
+        el.style.whiteSpace = 'pre-line';
+      }
       el.classList.add('nl-replaced');
       el.title = 'Nhấp đúp để xem nhanh câu gốc';
       attachPeekHandler(el);
@@ -72,6 +75,9 @@
       const block = document.createElement(el.tagName === 'SPAN' ? 'span' : 'div');
       block.className = 'nl-bilingual-block';
       block.textContent = rec.translatedText;
+      if (rec.translatedText.includes('\n')) {
+        block.style.whiteSpace = 'pre-line';
+      }
       el.insertAdjacentElement('afterend', block);
       rec.bilingualNode = block;
     }
@@ -149,6 +155,10 @@
     return true;
   }
 
+  function isElementTranslated(el) {
+    return Boolean(el && records.has(el));
+  }
+
   function getStats() {
     return {
       translatedCount: records.size,
@@ -163,6 +173,7 @@
     setDisplayMode,
     restoreOriginal,
     reapplyCachedTranslations,
+    isElementTranslated,
     getStats
   };
 })();

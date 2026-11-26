@@ -13,179 +13,412 @@
         <img src="../../assets/icon48.png" alt="NovelLens AI" class="brand-icon" />
         <div>
           <h1 class="brand-title">NovelLens AI</h1>
-          <p class="brand-sub">Dịch Light Novel chuẩn ngữ cảnh</p>
+          <p class="brand-sub">Dịch truyện chuẩn ngữ cảnh</p>
         </div>
       </div>
-      <button id="btnOpenOptions" class="icon-btn" title="Mở trang Quản lý Hồ sơ & Cài đặt nâng cao">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
+      <div class="topbar-controls">
+        <button id="btnPowerToggle" class="btn-power on" title="Tắt tiện ích NovelLens AI">
+          ⏻ Tắt
+        </button>
+        <button id="btnOpenOptions" class="icon-btn" title="Mở trang Quản lý Hồ sơ & Cài đặt nâng cao">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
     </header>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-tab="translate" role="tab">Dịch truyện</button>
-      <button class="tab-btn" data-tab="library" role="tab">Thư viện <span id="libraryCount" class="pill-count">0</span></button>
-      <button class="tab-btn" data-tab="settings" role="tab">Cài đặt</button>
-    </nav>
-
-    <!-- API Key Missing Banner -->
-    <div id="apiKeyBanner" class="alert-banner hidden">
-      <span>Chưa nhập Google Gemini API Key.</span>
-      <button id="btnGoSettings" class="link-btn">Nhập ngay →</button>
-    </div>
-
-    <!-- TAB 1: TRANSLATE -->
-    <section id="tab-translate" class="tab-panel active">
-      <!-- Novel Context Lookup Card -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-label">1. Ngữ cảnh truyện (Giọng điệu & Xưng hô)</span>
-          <span id="siteBoundTag" class="badge-mini hidden">Đã gắn trang</span>
-        </div>
-
-        <div class="input-row">
-          <input
-            type="text"
-            id="novelTitleInput"
-            class="text-input"
-            placeholder="Nhập tên truyện (Anh / Việt / Nhật / Trung)..."
-          />
-          <button id="btnResearchNovel" class="btn btn-accent" title="Dùng Gemini + Google Search tìm nhân vật, xưng hô & thuật ngữ">
-            Tìm AI
-          </button>
-        </div>
-
-        <div class="select-row">
-          <select id="activeNovelSelect" class="select-input">
-            <option value="">— Không dùng hồ sơ ngữ cảnh riêng —</option>
-          </select>
-        </div>
-
-        <!-- Active Novel Summary Box -->
-        <div id="novelContextSummary" class="context-box hidden">
-          <div class="context-title-row">
-            <strong id="ctxTitle"></strong>
-            <button id="btnEditActiveNovel" class="link-btn small">Sửa chi tiết</button>
-          </div>
-          <div id="ctxMeta" class="context-meta"></div>
-          <p id="ctxTone" class="context-tone"></p>
-          <div id="ctxSources" class="context-sources"></div>
-        </div>
-
-        <div id="researchStatus" class="inline-status hidden"></div>
-      </div>
-
-      <!-- Language Pair & Display Mode Card -->
-      <div class="card">
-        <div class="card-head">
-          <span class="card-label">2. Ngôn ngữ & Hiển thị</span>
-        </div>
-
-        <div class="lang-grid">
-          <div class="field">
-            <label for="sourceLangSelect">Ngôn ngữ gốc</label>
-            <select id="sourceLangSelect" class="select-input"></select>
-          </div>
-          <button id="btnSwapLang" class="swap-btn" title="Đảo ngôn ngữ gốc và đích">⇄</button>
-          <div class="field">
-            <label for="targetLangSelect">Dịch sang</label>
-            <select id="targetLangSelect" class="select-input"></select>
-          </div>
-        </div>
-
-        <div class="mode-row">
-          <div class="segmented" role="group" aria-label="Chế độ hiển thị">
-            <button id="modeReplaceBtn" class="seg-btn active" data-mode="replace">Thay thế trực tiếp</button>
-            <button id="modeBilingualBtn" class="seg-btn" data-mode="bilingual">Song ngữ (Gốc + Dịch)</button>
-          </div>
-        </div>
-
-        <div class="field mt-8">
-          <label for="styleSelect">Văn phong ưu tiên</label>
-          <select id="styleSelect" class="select-input"></select>
-        </div>
-      </div>
-
-      <!-- Primary Action Buttons -->
-      <div class="actions-stack">
-        <button id="btnTranslatePage" class="btn btn-primary btn-lg">
-          ✨ Dịch chương truyện này
+    <!-- SCREEN 0: EXTENSION OFF -->
+    <section id="offScreen" class="screen hidden">
+      <div class="off-card">
+        <div class="off-icon">⏻</div>
+        <h2 class="off-title">NovelLens AI đang tắt</h2>
+        <p class="muted small-text">
+          Thanh công cụ nổi và toàn bộ tính năng tự động dịch đã tạm dừng hoàn toàn trên mọi trang web.
+        </p>
+        <button id="btnPowerOnBig" class="btn btn-primary btn-lg mt-8">
+          ⚡ Bật lại tiện ích
         </button>
-        <div class="actions-sub">
-          <button id="btnRestorePage" class="btn btn-ghost">Hiện bản gốc</button>
-          <button id="btnPickRegion" class="btn btn-ghost">🎯 Chọn vùng truyện</button>
-        </div>
       </div>
-
-      <div id="pageStatus" class="status-bar"></div>
     </section>
 
-    <!-- TAB 2: LIBRARY -->
-    <section id="tab-library" class="tab-panel">
-      <div class="library-head">
-        <p class="muted">Các bộ truyện đã tra cứu ngữ cảnh được lưu cục bộ để tái sử dụng cho mọi chương sau.</p>
-        <button id="btnManageAllNovels" class="btn btn-ghost small-btn">Mở trình chỉnh sửa đầy đủ ↗</button>
-      </div>
-      <div id="novelList" class="novel-list"></div>
-    </section>
-
-    <!-- TAB 3: SETTINGS -->
-    <section id="tab-settings" class="tab-panel">
-      <div class="card">
-        <div class="card-head">
-          <span class="card-label">Google Gemini API</span>
-          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn small">Lấy API Key ↗</a>
+    <!-- SCREEN 1: 2-OPTION MODE PICKER -->
+    <section id="modePickerScreen" class="screen hidden">
+      <div class="picker-header">
+        <div>
+          <h2 class="picker-title">Bạn muốn dịch loại truyện nào?</h2>
+          <p class="muted small-text">Chọn chế độ phù hợp với trang web bạn đang mở</p>
         </div>
+        <span id="pickerDomainPill" class="badge-optional"></span>
+      </div>
 
-        <div class="field">
-          <label for="apiKeyInput">Gemini API Key</label>
-          <div class="input-row">
-            <input type="password" id="apiKeyInput" class="text-input" placeholder="AIzaSy..." autocomplete="off" />
-            <button id="btnToggleKey" class="btn btn-ghost small-btn" title="Hiện/Ẩn khóa">Hiện</button>
+      <div class="mode-cards">
+        <button id="cardChooseWebNovel" type="button" class="mode-card">
+          <div class="mode-card-icon">📖</div>
+          <div class="mode-card-body">
+            <div class="mode-card-top">
+              <strong>Web Novel (Truyện chữ)</strong>
+              <span class="badge-mini">Sẵn sàng</span>
+            </div>
+            <p class="muted small-text">
+              Dịch Light Novel mượt mà theo ngữ cảnh bằng Gemini (0 tốn API) hoặc API, hỗ trợ Thay thế / Song ngữ &amp; tự dịch khi chuyển chương.
+            </p>
           </div>
-        </div>
+          <span class="mode-card-arrow">→</span>
+        </button>
 
-        <div class="input-row mt-8">
-          <button id="btnTestKey" class="btn btn-accent flex-1">Kiểm tra & Tải model</button>
-          <button id="btnSaveSettings" class="btn btn-primary flex-1">Lưu cài đặt</button>
-        </div>
-        <div id="settingsStatus" class="inline-status hidden"></div>
+        <button id="cardChooseManga" type="button" class="mode-card manga-card">
+          <div class="mode-card-icon">🖼️</div>
+          <div class="mode-card-body">
+            <div class="mode-card-top">
+              <strong>Trans Truyện Tranh</strong>
+              <span class="badge-roadmap">Coming Soon</span>
+            </div>
+            <p class="muted small-text">
+              Nhận diện khung thoại trên ảnh bằng Gemini Vision, làm mờ chữ gốc và chèn chữ dịch đúng xưng hô nhân vật (v2.0).
+            </p>
+          </div>
+          <span class="mode-card-arrow">→</span>
+        </button>
       </div>
 
-      <div class="card">
-        <div class="field">
-          <label for="modelSelect">Model dịch chương truyện</label>
-          <select id="modelSelect" class="select-input"></select>
-        </div>
-        <div class="field mt-8">
-          <label for="researchModelSelect">Model tra cứu ngữ cảnh (Search Grounding)</label>
-          <select id="researchModelSelect" class="select-input"></select>
-        </div>
-
-        <label class="toggle-row mt-10">
-          <input type="checkbox" id="chkSearchGrounding" />
-          <span>Bật Google Search Grounding khi tìm thông tin truyện</span>
-        </label>
-        <label class="toggle-row">
-          <input type="checkbox" id="chkFloatingToolbar" />
-          <span>Hiện thanh công cụ nổi nhỏ gọn trên trang web</span>
-        </label>
-
-        <div class="mt-10 divider-top">
-          <button id="btnClearCache" class="btn btn-ghost full-width">Xóa bộ nhớ đệm bản dịch</button>
-        </div>
+      <div class="safety-note">
+        ⚠️ <strong>Lưu ý:</strong> Để tránh sai sót, hãy tắt tiện ích khi chuyển sang trang web khác (VD: web truyện tranh khác, Facebook, TikTok...) vì đường dẫn các web khác cũng có thể chứa từ khóa tự động dịch truyện.
       </div>
+    </section>
 
+    <!-- SCREEN 2A: MANGA COMING SOON -->
+    <section id="mangaScreen" class="screen hidden">
+      <div class="subbar">
+        <button id="btnBackFromManga" class="link-btn small">← Đổi chế độ</button>
+        <span class="badge-roadmap">Coming Soon (v2.0)</span>
+      </div>
       <div class="card roadmap-card">
         <div class="card-head">
-          <span class="card-label">🖼️ Dịch trên ảnh (Truyện tranh)</span>
-          <span class="badge-roadmap">Lộ trình v2.0</span>
+          <span class="card-label">🖼️ Trans Truyện Tranh (Manga / Manhwa)</span>
         </div>
         <p class="muted small-text">
-          Kiến trúc nhận diện khung thoại bằng Gemini Vision, làm mờ chữ gốc và chèn bản dịch theo ngữ cảnh truyện đã được tích hợp sẵn trong module <code>src/manga/</code> cho phiên bản tiếp theo.
+          Tính năng dịch trực tiếp trên ảnh truyện tranh đang được phát triển cho phiên bản v2.0:
         </p>
+        <ul class="feature-list">
+          <li>Nhận diện khung thoại &amp; SFX bằng Gemini Vision</li>
+          <li>Làm mờ chữ gốc trực tiếp trên ảnh bằng Canvas</li>
+          <li>Chèn bản dịch tiếng Việt tự căn cỡ chữ theo đúng xưng hô</li>
+        </ul>
+        <button id="btnGoWebNovelFromManga" class="btn btn-primary btn-lg mt-8">
+          📖 Chuyển sang dịch Web Novel ngay
+        </button>
+      </div>
+    </section>
+
+    <!-- SCREEN 2B: WEB NOVEL WORKSPACE -->
+    <section id="webNovelScreen" class="screen hidden">
+      <!-- Mode Bar + In-Page Disable Switch -->
+      <div class="subbar">
+        <div class="subbar-left">
+          <button id="btnChangeMode" class="link-btn small" title="Quay lại chọn Web Novel / Truyện tranh">← Đổi chế độ</button>
+          <span id="currentDomainPill" class="badge-optional"></span>
+        </div>
+        <label class="inline-disable-switch" title="Vô hiệu hóa tạm thời trên giao diện Web Novel">
+          <span class="disable-label">Vô hiệu hóa</span>
+          <span class="switch">
+            <input type="checkbox" id="chkWebNovelDisabled" />
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <!-- Domain Change Auto-Disable Banner -->
+      <div id="domainGuardBanner" class="notice-banner hidden">
+        <span id="domainGuardText"></span>
+        <button id="btnReenableDomain" class="link-btn small">Bật lại</button>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="translate" role="tab">Dịch truyện</button>
+        <button class="tab-btn" data-tab="library" role="tab">Thư viện <span id="libraryCount" class="pill-count">0</span></button>
+        <button class="tab-btn" data-tab="settings" role="tab">Cài đặt</button>
+      </nav>
+
+      <!-- API Key Missing Banner -->
+      <div id="apiKeyBanner" class="alert-banner hidden">
+        <span>Chưa nhập Google Gemini API Key.</span>
+        <button id="btnGoSettings" class="link-btn">Nhập ngay →</button>
+      </div>
+
+      <!-- TAB 1: TRANSLATE -->
+      <div id="tab-translate" class="tab-panel active">
+        <div id="pausedNotice" class="paused-box hidden">
+          <strong>⏸ Đang vô hiệu hóa Web Novel</strong>
+          <p class="muted small-text">Gạt tắt công tắc "Vô hiệu hóa" phía trên để tiếp tục dịch trang này.</p>
+        </div>
+
+        <div id="webNovelControls" class="workspace-stack">
+          <!-- Novel Context Lookup Card -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-label">1. Ngữ cảnh truyện (Giọng điệu &amp; Xưng hô)</span>
+              <span id="siteBoundTag" class="badge-mini hidden">Đã gắn trang</span>
+            </div>
+
+            <div class="input-row">
+              <input
+                type="text"
+                id="novelTitleInput"
+                class="text-input"
+                placeholder="Nhập tên truyện (Anh / Việt / Nhật / Trung)..."
+              />
+              <button id="btnResearchNovel" class="btn btn-accent" title="Dùng Gemini + Google Search tìm nhân vật, xưng hô & thuật ngữ">
+                Tìm AI
+              </button>
+            </div>
+
+            <div class="select-row">
+              <select id="activeNovelSelect" class="select-input">
+                <option value="">— Không dùng hồ sơ ngữ cảnh riêng —</option>
+              </select>
+            </div>
+
+            <div id="novelContextSummary" class="context-box hidden">
+              <div class="context-title-row">
+                <strong id="ctxTitle"></strong>
+                <button id="btnEditActiveNovel" class="link-btn small">Sửa chi tiết</button>
+              </div>
+              <div id="ctxMeta" class="context-meta"></div>
+              <p id="ctxTone" class="context-tone"></p>
+              <div id="ctxSources" class="context-sources"></div>
+            </div>
+
+            <div id="researchStatus" class="inline-status hidden"></div>
+          </div>
+
+          <!-- Language Pair & Display Mode Card -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-label">2. Ngôn ngữ &amp; Hiển thị</span>
+            </div>
+
+            <div class="lang-grid">
+              <div class="field">
+                <label for="sourceLangSelect">Ngôn ngữ gốc</label>
+                <select id="sourceLangSelect" class="select-input"></select>
+              </div>
+              <button id="btnSwapLang" class="swap-btn" title="Đảo ngôn ngữ gốc và đích">⇄</button>
+              <div class="field">
+                <label for="targetLangSelect">Dịch sang</label>
+                <select id="targetLangSelect" class="select-input"></select>
+              </div>
+            </div>
+
+            <div class="mode-row">
+              <div class="segmented" role="group" aria-label="Chế độ hiển thị">
+                <button id="modeReplaceBtn" class="seg-btn active" data-mode="replace">Thay thế trực tiếp</button>
+                <button id="modeBilingualBtn" class="seg-btn" data-mode="bilingual">Song ngữ (Gốc + Dịch)</button>
+              </div>
+            </div>
+
+            <div class="field mt-8">
+              <label for="styleSelect">Văn phong ưu tiên</label>
+              <select id="styleSelect" class="select-input"></select>
+            </div>
+          </div>
+
+          <!-- Primary Action Buttons -->
+          <div class="actions-stack">
+            <div class="split-primary">
+              <button id="btnSendGeminiUltra" class="btn btn-primary btn-lg flex-1" title="Dịch cả chương qua Gemini Web (Free/Pro/Ultra) — 0 tốn quota API">
+                💎 Dịch với Gemini (0 tốn API)
+              </button>
+              <button id="btnToggleApiOption" class="btn btn-primary split-arrow" title="Mở rộng tùy chọn Dịch với API" aria-expanded="false">
+                ▾
+              </button>
+            </div>
+
+            <div id="apiTranslateDrawer" class="api-drawer hidden">
+              <button id="btnTranslatePage" class="btn btn-accent btn-lg">
+                ✨ Dịch chương truyện với API
+              </button>
+              <p class="api-drawer-note">
+                Lưu ý: Dịch với API nhanh và chính xác hơn nhưng cần gắn API Key trong mục Cài đặt.
+              </p>
+            </div>
+
+            <div class="actions-sub">
+              <button id="btnRestorePage" class="btn btn-ghost">Hiện bản gốc</button>
+              <button id="btnPickRegion" class="btn btn-ghost">🎯 Chọn vùng truyện</button>
+            </div>
+          </div>
+
+          <div id="pageStatus" class="status-bar"></div>
+        </div>
+
+        <div class="safety-note">
+          ⚠️ <strong>Lưu ý:</strong> Để tránh sai sót, hãy tắt tiện ích khi bạn chuyển sang trang web khác (VD: web truyện tranh khác, Facebook, TikTok...) vì đường dẫn các web khác cũng có thể chứa từ khóa tự động dịch truyện.
+        </div>
+      </div>
+
+      <!-- TAB 2: LIBRARY -->
+      <div id="tab-library" class="tab-panel">
+        <div class="library-head">
+          <p class="muted">Các bộ truyện đã tra cứu ngữ cảnh được lưu cục bộ để tái sử dụng cho mọi chương sau.</p>
+          <button id="btnManageAllNovels" class="btn btn-ghost small-btn">Mở trình chỉnh sửa đầy đủ ↗</button>
+        </div>
+        <div id="novelList" class="novel-list"></div>
+      </div>
+
+      <!-- TAB 3: SETTINGS -->
+      <div id="tab-settings" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">💎 Dịch với Gemini (0 tốn API)</span>
+          </div>
+
+          <div class="field">
+            <label for="geminiGemUrlInput">Link Gem / Trang Gemini (Free, Pro hoặc Ultra)</label>
+            <input
+              type="text"
+              id="geminiGemUrlInput"
+              class="text-input"
+              placeholder="https://gemini.google.com/app hoặc /gem/..."
+            />
+          </div>
+
+          <div class="lang-grid" style="grid-template-columns: 1.5fr 1fr;">
+            <div class="field">
+              <label for="geminiOpenModeSelect">Kiểu mở</label>
+              <select id="geminiOpenModeSelect" class="select-input">
+                <option value="popup">Cửa sổ gọn bên cạnh (giống Side Panel)</option>
+                <option value="tab">1 Tab cố định (không mở thêm tab)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="geminiResetEveryInput">Chat mới sau (lần)</label>
+              <input type="number" id="geminiResetEveryInput" class="text-input" min="1" max="20" value="3" />
+            </div>
+          </div>
+
+          <label class="switch-row mt-8" for="chkAutoPasteSend">
+            <span class="switch-label">Tự dán (Ctrl+V) &amp; gửi (Enter) vào Gemini</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoPasteSend" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <label class="switch-row" for="chkAutoPullBack">
+            <span class="switch-label">Tự kéo bản dịch Gemini đắp lên trang truyện</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoPullBack" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">⚡ Tự động khi chuyển chương (Next / Back)</span>
+          </div>
+
+          <label class="switch-row" for="chkAutoDetectNav">
+            <span class="switch-label">Bắt sự kiện chuyển trang (Next / Back chương)</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoDetectNav" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <label class="switch-row" for="chkAutoInfiniteScroll">
+            <span class="switch-label">Tự dịch khi cuộn tải thêm chương (Infinite Scroll)</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoInfiniteScroll" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <label class="switch-row" for="chkAutoTranslateGemini">
+            <span class="switch-label">Tự động dịch với Gemini (0 tốn API)</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoTranslateGemini" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <label class="switch-row" for="chkAutoTranslateApi">
+            <span class="switch-label">Tự động dịch với API</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoTranslateApi" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <label class="switch-row" for="chkAutoDisableDomain">
+            <span class="switch-label">Tắt tự động dịch khi đổi web đọc truyện</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoDisableDomain" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">Google Gemini API</span>
+            <span class="badge-optional">Không bắt buộc</span>
+          </div>
+          <p class="muted small-text">
+            Không bắt buộc — chỉ cần gắn API Key khi bạn muốn dùng chế độ <strong>Dịch chương truyện với API</strong> hoặc <strong>Tìm AI</strong>.
+          </p>
+
+          <div class="field">
+            <label for="apiKeyInput">Gemini API Key</label>
+            <div class="input-row">
+              <input type="password" id="apiKeyInput" class="text-input" placeholder="AIzaSy..." autocomplete="off" />
+              <button id="btnToggleKey" class="btn btn-ghost small-btn" title="Hiện/Ẩn khóa">Hiện</button>
+            </div>
+            <button id="btnToggleKeyGuide" type="button" class="guide-toggle">
+              <span>Lấy API key ở đâu?</span>
+              <span id="keyGuideArrow">▾</span>
+            </button>
+            <div id="apiKeyGuideBox" class="guide-box hidden">
+              Tạo API key tại:
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn small">
+                https://aistudio.google.com/apikey
+              </a>
+              (Google AI Studio) để tạo key.
+            </div>
+          </div>
+
+          <div class="input-row mt-8">
+            <button id="btnTestKey" class="btn btn-accent flex-1">Kiểm tra &amp; Tải model</button>
+            <button id="btnSaveSettings" class="btn btn-primary flex-1">Lưu cài đặt</button>
+          </div>
+          <div id="settingsStatus" class="inline-status hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="field">
+            <label for="modelSelect">Model dịch chương truyện</label>
+            <select id="modelSelect" class="select-input"></select>
+          </div>
+          <div class="field mt-8">
+            <label for="researchModelSelect">Model tra cứu ngữ cảnh (Search Grounding)</label>
+            <select id="researchModelSelect" class="select-input"></select>
+          </div>
+
+          <label class="toggle-row mt-10">
+            <input type="checkbox" id="chkSearchGrounding" />
+            <span>Bật Google Search Grounding khi tìm thông tin truyện</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="chkFloatingToolbar" />
+            <span>Hiện thanh công cụ nổi nhỏ gọn trên trang web</span>
+          </label>
+
+          <div class="mt-10 divider-top">
+            <button id="btnClearCache" class="btn btn-ghost full-width">Xóa bộ nhớ đệm bản dịch</button>
+          </div>
+        </div>
       </div>
     </section>
   </div>

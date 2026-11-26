@@ -9,6 +9,7 @@ import {
   TARGET_LANGUAGES,
   TRANSLATION_STYLES
 } from '../shared/constants.js';
+import { extractNormalizedDomain } from '../shared/dom-utils.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -235,9 +236,36 @@ function renderState() {
   if (!appState) return;
   const { settings, novels, activeNovel, isSiteBound } = appState;
 
-  // API key banner
-  const hasKey = Boolean(settings.apiKey && settings.apiKey.trim());
-  $('apiKeyBanner').classList.toggle('hidden', hasKey);
+  // 3-Screen Flow: Off Screen -> 2-Option Mode Picker -> Manga / Web Novel
+  const enabled = settings.extensionEnabled !== false;
+  const readerType = settings.readerType; // null | 'web-novel' | 'manga'
+  const paused = Boolean(settings.webNovelPaused);
+
+  const powerBtn = $('btnPowerToggle');
+  powerBtn.textContent = enabled ? '⏻ Tắt' : '⚡ Bật';
+  powerBtn.className = `btn-power ${enabled ? 'on' : 'off'}`;
+  powerBtn.title = enabled ? 'Tắt tiện ích NovelLens AI' : 'Bật lại tiện ích NovelLens AI';
+
+  $('offScreen').classList.toggle('hidden', enabled);
+  $('modePickerScreen').classList.toggle('hidden', !enabled || Boolean(readerType));
+  $('mangaScreen').classList.toggle('hidden', !enabled || readerType !== 'manga');
+  $('webNovelScreen').classList.toggle('hidden', !enabled || readerType !== 'web-novel');
+
+  const domain = extractNormalizedDomain(currentTab?.url || '') || 'Trang cục bộ';
+  $('pickerDomainPill').textContent = domain;
+  $('currentDomainPill').textContent = domain;
+
+  // Web Novel in-page "Vô hiệu hóa" switch
+  $('chkWebNovelDisabled').checked = paused;
+  $('pausedNotice').classList.toggle('hidden', !paused);
+  $('webNovelControls').classList.toggle('disabled-dim', paused);
+
+  const note = settings.lastAutoDisableNote || '';
+  $('domainGuardBanner').classList.toggle('hidden', !note);
+  $('domainGuardText').textContent = note;
+
+  // API key banner stays hidden by default since Gemini Web mode requires no API key
+  $('apiKeyBanner').classList.add('hidden');
 
   // Novel select
   const novelSelect = $('activeNovelSelect');
@@ -270,6 +298,16 @@ function renderState() {
   $('modeBilingualBtn').classList.toggle('active', mode === 'bilingual');
 
   // Settings tab values
+  $('geminiGemUrlInput').value = settings.geminiGemUrl || 'https://gemini.google.com/app';
+  $('geminiOpenModeSelect').value = settings.geminiOpenMode || 'popup';
+  $('geminiResetEveryInput').value = settings.geminiResetEvery || 3;
+  $('chkAutoPasteSend').checked = settings.geminiAutoPasteSend !== false;
+  $('chkAutoPullBack').checked = settings.geminiAutoPullBack !== false;
+  $('chkAutoDetectNav').checked = settings.autoDetectChapterNav !== false;
+  $('chkAutoInfiniteScroll').checked = settings.autoTranslateInfiniteScroll !== false;
+  $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
+  $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
+  $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -328,6 +366,68 @@ async function loadState() {
 }
 
 function wireEvents() {
+  // Power On/Off button: turning ON opens the 2-Option Mode Picker Screen!
+  const setPower = async (enabled) => {
+    const domain = extractNormalizedDomain(currentTab?.url || '');
+    const patch = {
+      extensionEnabled: enabled,
+      lastAutoDisableNote: ''
+    };
+    if (enabled) {
+      patch.readerType = null; // Show 2-option picker when turning back on
+      patch.webNovelPaused = false;
+      if (domain) patch.activeReadingDomain = domain;
+    }
+    await sendBg(ACTIONS.SAVE_SETTINGS, patch);
+    await loadState();
+    sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+  };
+
+  $('btnPowerToggle').addEventListener('click', () => {
+    const currentlyEnabled = appState?.settings?.extensionEnabled !== false;
+    setPower(!currentlyEnabled);
+  });
+
+  $('btnPowerOnBig').addEventListener('click', () => setPower(true));
+
+  // 2-Option Mode Picker cards
+  const chooseMode = async (mode) => {
+    const domain = extractNormalizedDomain(currentTab?.url || '');
+    const patch = { readerType: mode };
+    if (mode === 'web-novel') {
+      patch.webNovelPaused = false;
+      patch.lastAutoDisableNote = '';
+      if (domain) patch.activeReadingDomain = domain;
+    }
+    await sendBg(ACTIONS.SAVE_SETTINGS, patch);
+    await loadState();
+    sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+  };
+
+  $('cardChooseWebNovel').addEventListener('click', () => chooseMode('web-novel'));
+  $('cardChooseManga').addEventListener('click', () => chooseMode('manga'));
+  $('btnBackFromManga').addEventListener('click', () => chooseMode(null));
+  $('btnGoWebNovelFromManga').addEventListener('click', () => chooseMode('web-novel'));
+  $('btnChangeMode').addEventListener('click', () => chooseMode(null));
+
+  // Web Novel in-page "Vô hiệu hóa" switch
+  const setWebNovelPaused = async (paused) => {
+    const domain = extractNormalizedDomain(currentTab?.url || '');
+    const patch = { webNovelPaused: paused, lastAutoDisableNote: '' };
+    if (!paused && domain) patch.activeReadingDomain = domain;
+    await sendBg(ACTIONS.SAVE_SETTINGS, patch);
+    await loadState();
+    sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+  };
+
+  $('chkWebNovelDisabled').addEventListener('change', (e) => {
+    setWebNovelPaused(Boolean(e.target.checked));
+  });
+
+  $('btnReenableDomain').addEventListener('click', () => {
+    setWebNovelPaused(false);
+  });
+
   // Tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -452,6 +552,38 @@ function wireEvents() {
     }
   });
 
+  $('btnSendGeminiUltra').addEventListener('click', async () => {
+    setPageStatus('Đang trích xuất chương & copy vào clipboard...');
+    try {
+      const res = await sendToActiveTab({
+        action: ACTIONS.CONTENT_EXTRACT_FOR_GEMINI_ULTRA,
+        fromPopup: true
+      });
+      if (!res?.ok || !res?.data?.ok || !res?.data?.fullText) {
+        throw new Error(res?.error || res?.data?.error || 'Không trích xuất được chương truyện.');
+      }
+
+      // Copy while Popup has active window focus (guaranteed to work in Chrome as backup)
+      await navigator.clipboard.writeText(res.data.fullText);
+
+      const openRes = await sendBg(ACTIONS.OPEN_GEMINI_ULTRA, {
+        promptText: res.data.fullText,
+        sourceTabId: currentTab?.id || null,
+        pageUrl: currentTab?.url || ''
+      });
+      const fresh = openRes.startedFreshChat ? ' (đã tạo chat mới)' : '';
+      setPageStatus(
+        openRes.pullingBack
+          ? `⏳ Đã gửi ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh} — đang đắp trực tiếp lên trang!`
+          : openRes.autoSent
+            ? `✓ Đã tự dán & gửi ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh}!`
+            : `✓ Đã copy ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh} → Dán Ctrl+V vào Gemini!`
+      );
+    } catch (err) {
+      setPageStatus(err.message, true);
+    }
+  });
+
   $('btnRestorePage').addEventListener('click', async () => {
     try {
       await sendToActiveTab({ action: ACTIONS.CONTENT_RESTORE_ORIGINAL });
@@ -468,6 +600,21 @@ function wireEvents() {
     } catch (err) {
       setPageStatus(err.message, true);
     }
+  });
+
+  // Expandable API translation drawer under primary Gemini button
+  $('btnToggleApiOption').addEventListener('click', () => {
+    const drawer = $('apiTranslateDrawer');
+    const isHidden = drawer.classList.toggle('hidden');
+    $('btnToggleApiOption').textContent = isHidden ? '▾' : '▴';
+    $('btnToggleApiOption').setAttribute('aria-expanded', String(!isHidden));
+  });
+
+  // Expandable "Lấy API key ở đâu?" guide in Settings
+  $('btnToggleKeyGuide').addEventListener('click', () => {
+    const box = $('apiKeyGuideBox');
+    const isHidden = box.classList.toggle('hidden');
+    $('keyGuideArrow').textContent = isHidden ? '▾' : '▴';
   });
 
   // Settings tab actions
@@ -504,9 +651,36 @@ function wireEvents() {
     }
   });
 
+  // Mutually exclusive switches: turning on Auto Gemini turns off Auto API, and vice versa
+  $('chkAutoTranslateGemini').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      $('chkAutoTranslateApi').checked = false;
+    }
+  });
+  $('chkAutoTranslateApi').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      $('chkAutoTranslateGemini').checked = false;
+    }
+  });
+
   $('btnSaveSettings').addEventListener('click', async () => {
     try {
+      const gemUrl = $('geminiGemUrlInput').value.trim() || 'https://gemini.google.com/app';
+      const openMode = $('geminiOpenModeSelect').value || 'popup';
+      const resetEvery = Math.max(1, Math.min(20, Number($('geminiResetEveryInput').value) || 3));
+      const autoGemini = $('chkAutoTranslateGemini').checked;
+      const autoApi = !autoGemini && $('chkAutoTranslateApi').checked;
       await sendBg(ACTIONS.SAVE_SETTINGS, {
+        geminiGemUrl: gemUrl,
+        geminiOpenMode: openMode,
+        geminiResetEvery: resetEvery,
+        geminiAutoPasteSend: $('chkAutoPasteSend').checked,
+        geminiAutoPullBack: $('chkAutoPullBack').checked,
+        autoDetectChapterNav: $('chkAutoDetectNav').checked,
+        autoTranslateInfiniteScroll: $('chkAutoInfiniteScroll').checked,
+        autoTranslateGemini: autoGemini,
+        autoTranslateApi: autoApi,
+        autoDisableOnDomainChange: $('chkAutoDisableDomain').checked,
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,
