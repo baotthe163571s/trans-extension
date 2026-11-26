@@ -110,12 +110,24 @@
 
       <!-- Primary Action Buttons -->
       <div class="actions-stack">
-        <button id="btnTranslatePage" class="btn btn-primary btn-lg">
-          ✨ Dịch chương truyện này (API)
-        </button>
-        <button id="btnSendGeminiUltra" class="btn btn-accent btn-lg" title="Dịch cả chương qua Gemini Web (Free/Pro/Ultra) — 0 tốn quota API, tự tạo chat mới sau mỗi 3 lần">
-          💎 Dịch với Gemini (0 tốn API)
-        </button>
+        <div class="split-primary">
+          <button id="btnSendGeminiUltra" class="btn btn-primary btn-lg flex-1" title="Dịch cả chương qua Gemini Web (Free/Pro/Ultra) — 0 tốn quota API">
+            💎 Dịch với Gemini (0 tốn API)
+          </button>
+          <button id="btnToggleApiOption" class="btn btn-primary split-arrow" title="Mở rộng tùy chọn Dịch với API" aria-expanded="false">
+            ▾
+          </button>
+        </div>
+
+        <div id="apiTranslateDrawer" class="api-drawer hidden">
+          <button id="btnTranslatePage" class="btn btn-accent btn-lg">
+            ✨ Dịch chương truyện với API
+          </button>
+          <p class="api-drawer-note">
+            Lưu ý: Dịch với API nhanh và chính xác hơn nhưng cần gắn API Key trong mục Cài đặt.
+          </p>
+        </div>
+
         <div class="actions-sub">
           <button id="btnRestorePage" class="btn btn-ghost">Hiện bản gốc</button>
           <button id="btnPickRegion" class="btn btn-ghost">🎯 Chọn vùng truyện</button>
@@ -215,8 +227,11 @@
       <div class="card">
         <div class="card-head">
           <span class="card-label">Google Gemini API</span>
-          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn small">Lấy API Key ↗</a>
+          <span class="badge-optional">Không bắt buộc</span>
         </div>
+        <p class="muted small-text">
+          Không bắt buộc — chỉ cần gắn API Key khi bạn muốn dùng chế độ <strong>Dịch chương truyện với API</strong> hoặc <strong>Tìm AI</strong>.
+        </p>
 
         <div class="field">
           <label for="apiKeyInput">Gemini API Key</label>
@@ -224,10 +239,21 @@
             <input type="password" id="apiKeyInput" class="text-input" placeholder="AIzaSy..." autocomplete="off" />
             <button id="btnToggleKey" class="btn btn-ghost small-btn" title="Hiện/Ẩn khóa">Hiện</button>
           </div>
+          <button id="btnToggleKeyGuide" type="button" class="guide-toggle">
+            <span>Lấy API key ở đâu?</span>
+            <span id="keyGuideArrow">▾</span>
+          </button>
+          <div id="apiKeyGuideBox" class="guide-box hidden">
+            Tạo API key tại:
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn small">
+              https://aistudio.google.com/apikey
+            </a>
+            (Google AI Studio) để tạo key.
+          </div>
         </div>
 
         <div class="input-row mt-8">
-          <button id="btnTestKey" class="btn btn-accent flex-1">Kiểm tra & Tải model</button>
+          <button id="btnTestKey" class="btn btn-accent flex-1">Kiểm tra &amp; Tải model</button>
           <button id="btnSaveSettings" class="btn btn-primary flex-1">Lưu cài đặt</button>
         </div>
         <div id="settingsStatus" class="inline-status hidden"></div>

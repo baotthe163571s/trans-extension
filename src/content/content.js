@@ -521,11 +521,12 @@
     return /(\/|^)(chapter|chap|ch|chuong|episode|ep|c)[-_/\s]?\d+/i.test(url);
   }
 
-  function scheduleAutoTranslateIfEnabled() {
+  function scheduleAutoTranslateIfEnabled(attempt = 0) {
     const currentUrl = window.location.href;
     if (!isChapterLikeUrl(currentUrl) || currentUrl === lastAutoSentUrl) return;
 
     clearTimeout(autoSendTimer);
+    const delayMs = attempt === 0 ? 1100 : 1000;
     autoSendTimer = setTimeout(async () => {
       try {
         const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
@@ -537,7 +538,15 @@
         if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
 
         const { items } = Extractor.extractParagraphNodes(customContainer);
-        if (items.length < 3) return;
+        const totalChars = items.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+
+        // Retry a few times if SPA/Next.js chapter content is still fetching
+        if (items.length === 0 || totalChars < 120) {
+          if (attempt < 6) {
+            scheduleAutoTranslateIfEnabled(attempt + 1);
+          }
+          return;
+        }
 
         lastAutoSentUrl = currentUrl;
         if (s.autoTranslateGemini) {
@@ -548,11 +557,11 @@
       } catch (err) {
         console.warn('[NovelLens] Auto-translate on chapter navigation skipped:', err);
       }
-    }, 1400);
+    }, delayMs);
   }
 
   // Trigger on initial chapter load (classic Next/Back page reload)
-  scheduleAutoTranslateIfEnabled();
+  scheduleAutoTranslateIfEnabled(0);
 
   // Watch for SPA / Next.js chapter transitions & browser Back/Forward (e.g. Novellunar)
   const checkUrlChange = () => {
@@ -561,11 +570,11 @@
       customContainer = null;
       Renderer.restoreOriginal({ clearMemory: true });
       refreshStateAndToolbar();
-      scheduleAutoTranslateIfEnabled();
+      scheduleAutoTranslateIfEnabled(0);
     }
   };
   window.addEventListener('popstate', checkUrlChange);
-  setInterval(checkUrlChange, 900);
+  setInterval(checkUrlChange, 700);
 
   // Listen to messages from Popup / Service Worker
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

@@ -235,9 +235,8 @@ function renderState() {
   if (!appState) return;
   const { settings, novels, activeNovel, isSiteBound } = appState;
 
-  // API key banner
-  const hasKey = Boolean(settings.apiKey && settings.apiKey.trim());
-  $('apiKeyBanner').classList.toggle('hidden', hasKey);
+  // API key banner stays hidden by default since Gemini Web mode requires no API key
+  $('apiKeyBanner').classList.add('hidden');
 
   // Novel select
   const novelSelect = $('activeNovelSelect');
@@ -504,6 +503,21 @@ function wireEvents() {
     } catch (err) {
       setPageStatus(err.message, true);
     }
+  });
+
+  // Expandable API translation drawer under primary Gemini button
+  $('btnToggleApiOption').addEventListener('click', () => {
+    const drawer = $('apiTranslateDrawer');
+    const isHidden = drawer.classList.toggle('hidden');
+    $('btnToggleApiOption').textContent = isHidden ? '▾' : '▴';
+    $('btnToggleApiOption').setAttribute('aria-expanded', String(!isHidden));
+  });
+
+  // Expandable "Lấy API key ở đâu?" guide in Settings
+  $('btnToggleKeyGuide').addEventListener('click', () => {
+    const box = $('apiKeyGuideBox');
+    const isHidden = box.classList.toggle('hidden');
+    $('keyGuideArrow').textContent = isHidden ? '▾' : '▴';
   });
 
   // Settings tab actions
