@@ -80,26 +80,11 @@ export const DEFAULT_SETTINGS = {
   targetLang: 'vi',
   displayMode: DISPLAY_MODES.REPLACE,
   translationStyle: 'natural-ln',
-  batchCharLimit: 3200,
+  batchCharLimit: 1600,
   showFloatingToolbar: true,
   useSearchGrounding: true,
   activeNovelId: null,
   customInstructions: '',
-  // Gemini Ultra Gem Mode (0 API quota)
-  geminiGemUrl: 'https://gemini.google.com/app',
-  geminiOpenMode: 'popup', // 'popup' (side-panel-like docked window) | 'tab' (single reused tab)
-  geminiResetEvery: 3,
-  geminiAutoPasteSend: true,
-  geminiAutoPullBack: true,
-  // Automation on Next / Back chapter & Domain Guard (0 API quota)
-  extensionEnabled: true,
-  readerType: 'web-novel', // 'web-novel' | 'manga'
-  autoDetectChapterNav: true,
-  autoTranslateGemini: false,
-  autoTranslateApi: false,
-  autoDisableOnDomainChange: true,
-  activeReadingDomain: '',
-  lastAutoDisableNote: '',
   // Future manga feature flags (architecture ready)
   mangaFeatureEnabled: false,
   mangaMaskMode: 'blur'
@@ -109,8 +94,7 @@ export const STORAGE_KEYS = {
   SETTINGS: 'novellens_settings',
   NOVELS: 'novellens_novels',
   SITE_BINDINGS: 'novellens_site_bindings',
-  TRANSLATION_CACHE: 'novellens_cache',
-  ULTRA_SESSION: 'novellens_ultra_session'
+  TRANSLATION_CACHE: 'novellens_cache'
 };
 
 export const ACTIONS = {
@@ -125,9 +109,6 @@ export const ACTIONS = {
   DELETE_NOVEL: 'DELETE_NOVEL',
   BIND_SITE_TO_NOVEL: 'BIND_SITE_TO_NOVEL',
   CLEAR_CACHE: 'CLEAR_CACHE',
-  OPEN_GEMINI_ULTRA: 'OPEN_GEMINI_ULTRA',
-  RESET_GEMINI_ULTRA_SESSION: 'RESET_GEMINI_ULTRA_SESSION',
-  PULL_GEMINI_ULTRA_TRANSLATION: 'PULL_GEMINI_ULTRA_TRANSLATION',
 
   // Content script actions
   CONTENT_PING: 'CONTENT_PING',
@@ -138,9 +119,7 @@ export const ACTIONS = {
   CONTENT_RESTORE_ORIGINAL: 'CONTENT_RESTORE_ORIGINAL',
   CONTENT_START_PICKER: 'CONTENT_START_PICKER',
   CONTENT_UPDATE_TOOLBAR: 'CONTENT_UPDATE_TOOLBAR',
-  CONTENT_TRANSLATE_SELECTION: 'CONTENT_TRANSLATE_SELECTION',
-  CONTENT_EXTRACT_FOR_GEMINI_ULTRA: 'CONTENT_EXTRACT_FOR_GEMINI_ULTRA',
-  CONTENT_APPLY_ULTRA_TRANSLATION: 'CONTENT_APPLY_ULTRA_TRANSLATION'
+  CONTENT_TRANSLATE_SELECTION: 'CONTENT_TRANSLATE_SELECTION'
 };
 
 export function getLanguageName(code) {

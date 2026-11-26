@@ -102,20 +102,3 @@ export function guessNovelTitleFromPageTitle(pageTitle) {
 
   return cleaned.trim();
 }
-
-/**
- * Extracts a normalized web domain (without leading "www.") for domain-change guard.
- * Ignores internal browser pages and gemini.google.com so opening Gemini never triggers auto-disable.
- */
-export function extractNormalizedDomain(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return '';
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (!host || host === 'gemini.google.com') return '';
-    return host;
-  } catch {
-    return '';
-  }
-}

@@ -343,24 +343,6 @@ export async function researchNovelContext({
 }
 
 /**
- * Returns the fastest valid thinkingConfig for a given Gemini model ID
- * so chapter translation doesn't waste 10-20s on unnecessary chain-of-thought.
- */
-export function getFastThinkingConfig(modelId) {
-  const id = (modelId || '').toLowerCase();
-  if (id.includes('gemini-3.8')) {
-    return { thinkingLevel: 'LOW' };
-  }
-  if (id.includes('gemini-3')) {
-    return { thinkingLevel: 'MINIMAL' };
-  }
-  if (id.includes('gemini-2.5')) {
-    return { thinkingBudget: 0 };
-  }
-  return null;
-}
-
-/**
  * Translates a batch of paragraphs ({ id, text }) using structured JSON output
  * so every paragraph aligns 1-to-1 with its original DOM element.
  */
@@ -393,28 +375,6 @@ export async function translateParagraphBatch({
     previousContext
   });
 
-  const baseGenConfig = {
-    responseMimeType: 'application/json',
-    responseSchema: {
-      type: 'OBJECT',
-      properties: {
-        translations: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: {
-              id: { type: 'STRING' },
-              text: { type: 'STRING' }
-            },
-            required: ['id', 'text']
-          }
-        }
-      },
-      required: ['translations']
-    }
-  };
-
-  const thinkingConfig = getFastThinkingConfig(model);
   const body = {
     systemInstruction: {
       parts: [{ text: systemText }]
@@ -425,32 +385,34 @@ export async function translateParagraphBatch({
         parts: [{ text: userText }]
       }
     ],
-    generationConfig: thinkingConfig
-      ? { ...baseGenConfig, thinkingConfig }
-      : baseGenConfig
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          translations: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                id: { type: 'STRING' },
+                text: { type: 'STRING' }
+              },
+              required: ['id', 'text']
+            }
+          }
+        },
+        required: ['translations']
+      }
+    }
   };
 
-  let apiResponse;
-  try {
-    apiResponse = await callGeminiGenerateContent({
-      apiKey,
-      model,
-      body,
-      fetchImpl
-    });
-  } catch (err) {
-    // Fallback gracefully if a custom model rejects thinkingConfig
-    if (thinkingConfig && /thinking|unknown name|invalid/i.test(err.message)) {
-      apiResponse = await callGeminiGenerateContent({
-        apiKey,
-        model,
-        body: { ...body, generationConfig: baseGenConfig },
-        fetchImpl
-      });
-    } else {
-      throw err;
-    }
-  }
+  const apiResponse = await callGeminiGenerateContent({
+    apiKey,
+    model,
+    body,
+    fetchImpl
+  });
 
   const rawText = extractCandidateText(apiResponse);
   const parsed = parseJsonResilient(rawText);

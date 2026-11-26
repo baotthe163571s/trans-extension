@@ -97,56 +97,29 @@
     return true;
   }
 
-  const BLOCK_CHILD_SELECTOR =
-    'div, p, section, article, main, ul, ol, table, nav, header, footer, aside, form, blockquote, h1, h2, h3';
-
-  function isLeafTextDiv(el) {
-    if (!el || el.tagName !== 'DIV') return false;
-    if (el.querySelector(BLOCK_CHILD_SELECTOR)) return false;
-    const t = (el.innerText || '').trim();
-    return t.length >= 2;
-  }
-
-  function collectCandidateParagraphElements(container) {
-    const pNodes = Array.from(container.querySelectorAll('p')).filter(
-      (p) => !p.closest(EXCLUDED_ANCESTOR_SELECTOR) && (p.innerText || '').trim().length >= 10
-    );
-    if (pNodes.length >= 3) {
-      return pNodes;
-    }
-
-    // Modern React/Next.js sites (e.g. Novellunar, Webnovel) often render each paragraph as a leaf <div>
-    const leafDivs = Array.from(container.querySelectorAll('div')).filter(
-      (d) => !d.closest(EXCLUDED_ANCESTOR_SELECTOR) && isLeafTextDiv(d) && (d.innerText || '').trim().length >= 10
-    );
-    if (leafDivs.length > pNodes.length) {
-      return leafDivs;
-    }
-    return pNodes;
-  }
-
   function scoreContainer(el) {
     if (!el || !isVisible(el)) return -1;
     if (el.closest(EXCLUDED_ANCESTOR_SELECTOR)) return -1;
 
-    const paragraphs = collectCandidateParagraphElements(el);
+    const paragraphs = el.querySelectorAll('p');
     let textLen = 0;
-    let validCount = 0;
+    let validPCount = 0;
     for (const p of paragraphs) {
+      if (p.closest(EXCLUDED_ANCESTOR_SELECTOR)) continue;
       const t = (p.innerText || '').trim();
-      if (t.length >= 12) {
-        validCount++;
+      if (t.length >= 15) {
+        validPCount++;
         textLen += t.length;
       }
     }
 
     // Fallback for sites using <br> inside a single div (e.g. Syosetsu/raw sites)
-    if (validCount < 3) {
+    if (validPCount < 3) {
       const rawText = (el.innerText || '').trim();
       const brCount = el.querySelectorAll('br').length;
-      if (brCount >= 5 && rawText.length > 350) {
+      if (brCount >= 5 && rawText.length > 400) {
         textLen = Math.max(textLen, rawText.length);
-        validCount = Math.max(validCount, Math.floor(brCount / 2));
+        validPCount = Math.max(validPCount, Math.floor(brCount / 2));
       }
     }
 
@@ -160,7 +133,7 @@
     const linkDensity = textLen > 0 ? linkTextLen / textLen : 1;
     if (linkDensity > 0.35) return 0;
 
-    return textLen * (1 - linkDensity) + validCount * 60;
+    return textLen * (1 - linkDensity) + validPCount * 60;
   }
 
   function detectChapterContainer() {
@@ -181,20 +154,16 @@
       return bestKnown;
     }
 
-    // 2. Heuristic scan across block containers, preferring tighter wrappers
+    // 2. Heuristic scan across block containers
     const candidates = document.querySelectorAll('div, section, article, main');
     let best = bestKnown;
     let bestScore = bestKnownScore;
     for (const el of candidates) {
+      // Avoid picking body-sized wrappers when a tighter child works
       const sc = scoreContainer(el);
-      if (sc <= 0) continue;
-      // If `el` is a child of `best` and retains >= 88% of `best`'s score, prefer the tighter child!
-      if (best && best.contains(el) && sc >= bestScore * 0.88) {
-        best = el;
+      if (sc > bestScore) {
         bestScore = sc;
-      } else if (sc > bestScore * 1.05) {
         best = el;
-        bestScore = sc;
       }
     }
     return best || document.body;
@@ -261,16 +230,7 @@
 
     normalizeBrSeparatedContainer(container);
 
-    // Collect standard blocks AND leaf <div> paragraphs (for Next.js/React novel readers)
-    const rawBlocks = Array.from(
-      container.querySelectorAll('h1, h2, h3, p, blockquote, .nl-br-line, div')
-    ).filter((el) => {
-      if (el.tagName === 'DIV') {
-        return isLeafTextDiv(el);
-      }
-      return true;
-    });
-
+    const blocks = container.querySelectorAll('h1, h2, h3, p, blockquote, .nl-br-line');
     const seen = new Set();
     const items = [];
 
@@ -293,19 +253,15 @@
       }
     }
 
-    for (const el of rawBlocks) {
+    for (const el of blocks) {
       if (seen.has(el)) continue;
       if (el.classList.contains('nl-bilingual-block')) continue;
       if (!isVisible(el)) continue;
       if (!customContainer && el.closest(EXCLUDED_ANCESTOR_SELECTOR)) continue;
       // Avoid nested block duplication (e.g. <p> inside <blockquote>)
       if (el.tagName === 'BLOCKQUOTE' && el.querySelector('p')) continue;
-      // Avoid link-only navigation paragraphs (preserve internal line breaks for single-block chapters)
-      const text = (el.innerText || '')
-        .replace(/\r\n/g, '\n')
-        .replace(/[ \t]+/g, ' ')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+      // Avoid link-only navigation paragraphs
+      const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
       if (!isTranslatableText(text)) continue;
 
       const links = el.querySelectorAll('a');

@@ -12,8 +12,6 @@
     GET_STATE_FOR_URL: 'GET_STATE_FOR_URL',
     TRANSLATE_BATCH: 'TRANSLATE_BATCH',
     SAVE_SETTINGS: 'SAVE_SETTINGS',
-    OPEN_GEMINI_ULTRA: 'OPEN_GEMINI_ULTRA',
-    PULL_GEMINI_ULTRA_TRANSLATION: 'PULL_GEMINI_ULTRA_TRANSLATION',
     CONTENT_PING: 'CONTENT_PING',
     CONTENT_GET_STATUS: 'CONTENT_GET_STATUS',
     CONTENT_START_TRANSLATE: 'CONTENT_START_TRANSLATE',
@@ -22,9 +20,7 @@
     CONTENT_RESTORE_ORIGINAL: 'CONTENT_RESTORE_ORIGINAL',
     CONTENT_START_PICKER: 'CONTENT_START_PICKER',
     CONTENT_UPDATE_TOOLBAR: 'CONTENT_UPDATE_TOOLBAR',
-    CONTENT_TRANSLATE_SELECTION: 'CONTENT_TRANSLATE_SELECTION',
-    CONTENT_EXTRACT_FOR_GEMINI_ULTRA: 'CONTENT_EXTRACT_FOR_GEMINI_ULTRA',
-    CONTENT_APPLY_ULTRA_TRANSLATION: 'CONTENT_APPLY_ULTRA_TRANSLATION'
+    CONTENT_TRANSLATE_SELECTION: 'CONTENT_TRANSLATE_SELECTION'
   };
 
   let customContainer = null;
@@ -50,19 +46,14 @@
     });
   }
 
-  function chunkItems(items, maxChars = 3200, maxCount = 30) {
+  function chunkItems(items, maxChars = 1600, maxCount = 14) {
     const batches = [];
     let current = [];
     let chars = 0;
 
     for (const item of items) {
-      // Keep the very first batch smaller (~1200 chars / 12 items) for instant above-the-fold feedback
-      const isFirst = batches.length === 0;
-      const limitChars = isFirst ? Math.min(1200, maxChars) : maxChars;
-      const limitCount = isFirst ? Math.min(12, maxCount) : maxCount;
-
       const len = item.text.length;
-      if (current.length > 0 && (chars + len > limitChars || current.length >= limitCount)) {
+      if (current.length > 0 && (chars + len > maxChars || current.length >= maxCount)) {
         batches.push(current);
         current = [];
         chars = 0;
@@ -80,7 +71,7 @@
         url: window.location.href
       });
       const { settings, activeNovel } = cachedState;
-      const show = settings.extensionEnabled !== false && settings.showFloatingToolbar !== false;
+      const show = settings.showFloatingToolbar !== false;
       Toolbar.setVisible(show);
       if (show) {
         const stats = Renderer.getStats();
@@ -89,7 +80,6 @@
             ? activeNovel.vietnameseTitle || activeNovel.canonicalTitle
             : '',
           displayMode: settings.displayMode || 'replace',
-          autoPullBack: settings.geminiAutoPullBack !== false,
           status: translating
             ? 'translating'
             : stats.isShowingTranslation
@@ -149,8 +139,8 @@
     lastError = '';
     lastProgress = { done: 0, total: items.length };
 
-    const batches = chunkItems(items, settings.batchCharLimit || 3200, 30);
-    const anchorContext = [];
+    const batches = chunkItems(items, settings.batchCharLimit || 1600, 14);
+    const rollingContext = [];
 
     Toolbar.update({
       status: 'translating',
@@ -162,30 +152,31 @@
       errorText: ''
     });
 
-    const runSingleBatch = async (batch, contextPairs) => {
-      if (abortFlag) return;
-      const batchElements = batch.map((b) => b.element);
-      Renderer.setBatchLoading(batchElements, true);
+    try {
+      for (let i = 0; i < batches.length; i++) {
+        if (abortFlag) break;
 
-      try {
+        const batch = batches[i];
+        const batchElements = batch.map((b) => b.element);
+        Renderer.setBatchLoading(batchElements, true);
+
         const response = await sendBackgroundMessage(ACTIONS.TRANSLATE_BATCH, {
           pageUrl: window.location.href,
           paragraphs: batch.map((b) => ({ id: b.id, text: b.text })),
-          previousContext: contextPairs,
+          previousContext: rollingContext.slice(-3),
           bypassCache: forceFresh
         });
 
         Renderer.setBatchLoading(batchElements, false);
-        if (abortFlag) return;
+
+        if (abortFlag) break;
 
         const map = response.translations || {};
         for (const item of batch) {
           const translated = map[item.id];
           if (translated) {
             Renderer.renderTranslation(item.element, translated, mode);
-            if (anchorContext.length < 3) {
-              anchorContext.push({ original: item.text, translated });
-            }
+            rollingContext.push({ original: item.text, translated });
           }
           lastProgress.done++;
         }
@@ -195,31 +186,6 @@
           status: 'translating',
           progressText: `Đang dịch ${lastProgress.done}/${lastProgress.total} đoạn (${pct}%)...`
         });
-      } catch (err) {
-        Renderer.setBatchLoading(batchElements, false);
-        throw err;
-      }
-    };
-
-    try {
-      // 1. Fast-track first visible batch so reader starts reading within ~1-2 seconds
-      if (batches.length > 0 && !abortFlag) {
-        await runSingleBatch(batches[0], []);
-      }
-
-      // 2. Translate remaining batches in parallel (concurrency = 3) for 3x speedup
-      const remaining = batches.slice(1);
-      if (remaining.length > 0 && !abortFlag) {
-        let nextIdx = 0;
-        const concurrency = Math.min(3, remaining.length);
-        const workers = Array.from({ length: concurrency }, async () => {
-          while (!abortFlag) {
-            const idx = nextIdx++;
-            if (idx >= remaining.length) break;
-            await runSingleBatch(remaining[idx], anchorContext.slice(-2));
-          }
-        });
-        await Promise.all(workers);
       }
 
       translating = false;
@@ -316,280 +282,15 @@
     }
   }
 
-  async function copyTextToClipboard(text) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // fallback below
-    }
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    let ok = false;
-    try {
-      ok = document.execCommand('copy');
-    } catch {
-      ok = false;
-    }
-    ta.remove();
-    return ok;
-  }
-
-  let lastUltraItems = [];
-
-  function parseIndexedUltraResponse(rawText, expectedCount) {
-    const cleanedFull = rawText.replace(/(^|\n)\s*\[P\d+\]\s*/g, '$1').trim();
-
-    // If the site renders the entire chapter inside 1 single DOM block (e.g. Novellunar pre-line div),
-    // keep ALL translated paragraphs intact instead of slicing only the first block!
-    if (expectedCount === 1) {
-      return cleanedFull ? { 0: cleanedFull } : {};
-    }
-
-    const map = {};
-    const regex = /\[P(\d+)\]\s*([\s\S]*?)(?=(?:\n\s*\[P\d+\])|$)/g;
-    let match;
-    while ((match = regex.exec(rawText)) !== null) {
-      const idx = Number(match[1]);
-      const val = match[2].trim();
-      if (!Number.isNaN(idx) && val) {
-        map[idx] = val;
-      }
-    }
-    if (Object.keys(map).length >= Math.min(2, expectedCount)) {
-      return map;
-    }
-
-    // Fallback: paragraph alignment if Gemini omitted [P0] markers
-    const blocks = cleanedFull
-      .split(/\n{2,}/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0 && !/^(-{3,}|={3,})$/.test(s));
-    const fallbackMap = {};
-    for (let i = 0; i < Math.min(blocks.length, expectedCount); i++) {
-      // If there are leftover blocks at the last DOM element, append them so nothing is lost
-      if (i === expectedCount - 1 && blocks.length > expectedCount) {
-        fallbackMap[i] = blocks.slice(i).join('\n\n');
-      } else {
-        fallbackMap[i] = blocks[i];
-      }
-    }
-    return fallbackMap;
-  }
-
-  async function applyUltraTranslationToPage(rawText) {
-    if (!rawText || !rawText.trim()) return { applied: 0 };
-    let items = lastUltraItems;
-    if (!items || items.length === 0 || !items[0].element?.isConnected) {
-      const extracted = Extractor.extractParagraphNodes(customContainer);
-      items = extracted.items;
-      lastUltraItems = items;
-    }
-    if (items.length === 0) return { applied: 0 };
-
-    const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
-      url: window.location.href
-    });
-    const mode = state?.settings?.displayMode || 'replace';
-
-    const parsedMap = parseIndexedUltraResponse(rawText, items.length);
-    let applied = 0;
-    for (let i = 0; i < items.length; i++) {
-      const translated = parsedMap[i];
-      if (translated) {
-        Renderer.renderTranslation(items[i].element, translated, mode);
-        applied++;
-      }
-    }
-
-    Toolbar.update({
-      status: applied > 0 ? 'translated' : 'error',
-      displayMode: mode,
-      progressText:
-        applied > 0
-          ? `✓ Đã đắp ${applied}/${items.length} đoạn dịch từ Gemini Ultra lên trang!`
-          : 'Không khớp được đoạn dịch nào từ Gemini Ultra.',
-      errorText: applied > 0 ? '' : 'Hãy thử bấm "⬇ Kéo về trang" sau khi Gemini dịch xong.'
-    });
-
-    return { applied, total: items.length };
-  }
-
-  async function pullFromGeminiUltraManual() {
-    Toolbar.update({
-      status: 'translating',
-      progressText: 'Đang kéo bản dịch mới nhất từ Gemini Ultra...',
-      errorText: ''
-    });
-    try {
-      const res = await sendBackgroundMessage(ACTIONS.PULL_GEMINI_ULTRA_TRANSLATION, {});
-      await applyUltraTranslationToPage(res.text);
-    } catch (err) {
-      Toolbar.update({
-        status: 'error',
-        errorText: err.message || 'Không kéo được bản dịch từ Gemini Ultra.',
-        expand: true
-      });
-    }
-  }
-
-  async function sendChapterToGeminiUltra({ forceFresh = false, fromPopup = false } = {}) {
-    const { items } = Extractor.extractParagraphNodes(customContainer);
-    if (items.length === 0) {
-      const msg = 'Không tự tìm thấy nội dung chương. Hãy bấm "Chọn vùng" rồi gửi lại!';
-      Toolbar.update({ status: 'error', errorText: msg, expand: true });
-      return { ok: false, error: msg };
-    }
-    lastUltraItems = items;
-
-    const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
-      url: window.location.href
-    });
-    const { settings, activeNovel } = state;
-
-    const headerLines = [];
-    if (activeNovel) {
-      headerLines.push(
-        `[Truyện: ${activeNovel.vietnameseTitle || activeNovel.canonicalTitle}${activeNovel.genre ? ` (${activeNovel.genre})` : ''}]`
-      );
-      if (activeNovel.toneAndStyle) headerLines.push(`[Giọng văn: ${activeNovel.toneAndStyle}]`);
-      if (activeNovel.pronounRules) headerLines.push(`[Xưng hô: ${activeNovel.pronounRules}]`);
-    }
-
-    const numberedBody = items.map((it, idx) => `[P${idx}] ${it.text}`).join('\n\n');
-    const fullText = headerLines.length > 0
-      ? `${headerLines.join('\n')}\n---\n\n${numberedBody}`
-      : numberedBody;
-
-    // When triggered from Popup, return fullText so Popup (which owns focus) copies it reliably before opening Gemini
-    if (fromPopup) {
-      return { ok: true, count: items.length, fullText };
-    }
-
-    const copied = await copyTextToClipboard(fullText);
-    const openRes = await sendBackgroundMessage(ACTIONS.OPEN_GEMINI_ULTRA, {
-      forceFresh,
-      promptText: fullText,
-      pageUrl: window.location.href
-    });
-    const freshNote = openRes.startedFreshChat ? ' (đã mở chat mới)' : '';
-    const statusMsg = openRes.pullingBack
-      ? `⏳ Đã gửi ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} — đang chờ Gemini dịch để tự đắp lên trang...`
-      : openRes.autoSent
-        ? `✓ Đã tự dán & gửi ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} sang Gemini Ultra!`
-        : copied
-          ? `✓ Đã copy ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} → Dán Ctrl+V vào Gemini Ultra!`
-          : `Đã mở Gemini Ultra (${openRes.sendCount}/${openRes.resetEvery})${freshNote}.`;
-
-    Toolbar.update({
-      status: openRes.pullingBack ? 'translating' : 'translated',
-      progressText: statusMsg,
-      errorText: ''
-    });
-
-    return { ok: true, count: items.length, fullText, ...openRes, copied };
-  }
-
-  async function toggleAutoPullBack(enabled) {
-    const nextVal = Boolean(enabled);
-    Toolbar.update({
-      autoPullBack: nextVal,
-      progressText: nextVal
-        ? 'Đã BẬT tự động đắp bản dịch Gemini lên trang.'
-        : 'Đã TẮT tự động đắp bản dịch lên trang.'
-    });
-    try {
-      await sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { geminiAutoPullBack: nextVal });
-    } catch {
-      // ignore storage error
-    }
-  }
-
   // Initialize floating toolbar
   Toolbar.init({
     onTranslate: (opts) => startTranslation(opts),
     onStop: () => stopTranslation(),
     onRestore: () => restoreOriginal(),
     onChangeMode: (mode) => changeDisplayMode(mode),
-    onPickRegion: () => startRegionPicker(),
-    onSendGeminiUltra: (opts) => sendChapterToGeminiUltra(opts),
-    onToggleAutoPullBack: (enabled) => toggleAutoPullBack(enabled)
+    onPickRegion: () => startRegionPicker()
   });
   refreshStateAndToolbar();
-
-  // Auto-send to Gemini Ultra when navigating to a new chapter (supports both full page load & Next.js/SPA)
-  let lastObservedUrl = window.location.href;
-  let lastAutoSentUrl = '';
-  let autoSendTimer = null;
-
-  function isChapterLikeUrl(url) {
-    if (!url || !/^https?:\/\//i.test(url)) return false;
-    if (/^https?:\/\/gemini\.google\.com/i.test(url)) return false;
-    return /(\/|^)(chapter|chap|ch|chuong|episode|ep|c)[-_/\s]?\d+/i.test(url);
-  }
-
-  function scheduleAutoTranslateIfEnabled(attempt = 0) {
-    const currentUrl = window.location.href;
-    if (!isChapterLikeUrl(currentUrl) || currentUrl === lastAutoSentUrl) return;
-
-    clearTimeout(autoSendTimer);
-    const delayMs = attempt === 0 ? 1100 : 1000;
-    autoSendTimer = setTimeout(async () => {
-      try {
-        const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
-          url: window.location.href
-        });
-        const s = state?.settings;
-        if (!s || s.extensionEnabled === false || s.readerType === 'manga') return;
-        if (s.autoDetectChapterNav === false) return;
-        if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
-        if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
-
-        const { items } = Extractor.extractParagraphNodes(customContainer);
-        const totalChars = items.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
-
-        // Retry a few times if SPA/Next.js chapter content is still fetching
-        if (items.length === 0 || totalChars < 120) {
-          if (attempt < 6) {
-            scheduleAutoTranslateIfEnabled(attempt + 1);
-          }
-          return;
-        }
-
-        lastAutoSentUrl = currentUrl;
-        if (s.autoTranslateGemini) {
-          await sendChapterToGeminiUltra({});
-        } else if (s.autoTranslateApi) {
-          await startTranslation({});
-        }
-      } catch (err) {
-        console.warn('[NovelLens] Auto-translate on chapter navigation skipped:', err);
-      }
-    }, delayMs);
-  }
-
-  // Trigger on initial chapter load (classic Next/Back page reload)
-  scheduleAutoTranslateIfEnabled(0);
-
-  // Watch for SPA / Next.js chapter transitions & browser Back/Forward (e.g. Novellunar)
-  const checkUrlChange = () => {
-    if (window.location.href !== lastObservedUrl) {
-      lastObservedUrl = window.location.href;
-      customContainer = null;
-      Renderer.restoreOriginal({ clearMemory: true });
-      refreshStateAndToolbar();
-      scheduleAutoTranslateIfEnabled(0);
-    }
-  };
-  window.addEventListener('popstate', checkUrlChange);
-  setInterval(checkUrlChange, 700);
 
   // Listen to messages from Popup / Service Worker
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -659,21 +360,6 @@
         translateSelectionText(message.text);
         sendResponse({ ok: true });
         return false;
-
-      case ACTIONS.CONTENT_EXTRACT_FOR_GEMINI_ULTRA:
-        sendChapterToGeminiUltra({
-          forceFresh: Boolean(message.forceFresh),
-          fromPopup: Boolean(message.fromPopup)
-        })
-          .then((data) => sendResponse({ ok: true, data }))
-          .catch((err) => sendResponse({ ok: false, error: err.message }));
-        return true;
-
-      case ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION:
-        applyUltraTranslationToPage(message.text, { streaming: Boolean(message.streaming) })
-          .then((data) => sendResponse({ ok: true, data }))
-          .catch((err) => sendResponse({ ok: false, error: err.message }));
-        return true;
 
       default:
         return false;

@@ -110,24 +110,9 @@
 
       <!-- Primary Action Buttons -->
       <div class="actions-stack">
-        <div class="split-primary">
-          <button id="btnSendGeminiUltra" class="btn btn-primary btn-lg flex-1" title="Dịch cả chương qua Gemini Web (Free/Pro/Ultra) — 0 tốn quota API">
-            💎 Dịch với Gemini (0 tốn API)
-          </button>
-          <button id="btnToggleApiOption" class="btn btn-primary split-arrow" title="Mở rộng tùy chọn Dịch với API" aria-expanded="false">
-            ▾
-          </button>
-        </div>
-
-        <div id="apiTranslateDrawer" class="api-drawer hidden">
-          <button id="btnTranslatePage" class="btn btn-accent btn-lg">
-            ✨ Dịch chương truyện với API
-          </button>
-          <p class="api-drawer-note">
-            Lưu ý: Dịch với API nhanh và chính xác hơn nhưng cần gắn API Key trong mục Cài đặt.
-          </p>
-        </div>
-
+        <button id="btnTranslatePage" class="btn btn-primary btn-lg">
+          ✨ Dịch chương truyện này
+        </button>
         <div class="actions-sub">
           <button id="btnRestorePage" class="btn btn-ghost">Hiện bản gốc</button>
           <button id="btnPickRegion" class="btn btn-ghost">🎯 Chọn vùng truyện</button>
@@ -150,96 +135,9 @@
     <section id="tab-settings" class="tab-panel">
       <div class="card">
         <div class="card-head">
-          <span class="card-label">💎 Dịch với Gemini (0 tốn API)</span>
-        </div>
-
-        <div class="field">
-          <label for="geminiGemUrlInput">Link Gem / Trang Gemini (Free, Pro hoặc Ultra)</label>
-          <input
-            type="text"
-            id="geminiGemUrlInput"
-            class="text-input"
-            placeholder="https://gemini.google.com/app hoặc /gem/..."
-          />
-        </div>
-
-        <div class="lang-grid" style="grid-template-columns: 1.5fr 1fr;">
-          <div class="field">
-            <label for="geminiOpenModeSelect">Kiểu mở</label>
-            <select id="geminiOpenModeSelect" class="select-input">
-              <option value="popup">Cửa sổ gọn bên cạnh (giống Side Panel)</option>
-              <option value="tab">1 Tab cố định (không mở thêm tab)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="geminiResetEveryInput">Chat mới sau (lần)</label>
-            <input type="number" id="geminiResetEveryInput" class="text-input" min="1" max="20" value="3" />
-          </div>
-        </div>
-
-        <label class="switch-row mt-8" for="chkAutoPasteSend">
-          <span class="switch-label">Tự dán (Ctrl+V) &amp; gửi (Enter) vào Gemini</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoPasteSend" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-
-        <label class="switch-row" for="chkAutoPullBack">
-          <span class="switch-label">Tự kéo bản dịch Gemini đắp lên trang truyện</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoPullBack" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <span class="card-label">⚡ Tự động khi chuyển chương (Next / Back)</span>
-        </div>
-
-        <label class="switch-row" for="chkAutoDetectNav">
-          <span class="switch-label">Bắt sự kiện chuyển trang (Next / Back chương)</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoDetectNav" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-
-        <label class="switch-row" for="chkAutoTranslateGemini">
-          <span class="switch-label">Tự động dịch với Gemini (0 tốn API)</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoTranslateGemini" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-
-        <label class="switch-row" for="chkAutoTranslateApi">
-          <span class="switch-label">Tự động dịch với API</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoTranslateApi" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-
-        <label class="switch-row" for="chkAutoDisableDomain">
-          <span class="switch-label">Tắt tiện ích tự động khi đổi web đọc truyện</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoDisableDomain" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
           <span class="card-label">Google Gemini API</span>
-          <span class="badge-optional">Không bắt buộc</span>
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn small">Lấy API Key ↗</a>
         </div>
-        <p class="muted small-text">
-          Không bắt buộc — chỉ cần gắn API Key khi bạn muốn dùng chế độ <strong>Dịch chương truyện với API</strong> hoặc <strong>Tìm AI</strong>.
-        </p>
 
         <div class="field">
           <label for="apiKeyInput">Gemini API Key</label>
@@ -247,21 +145,10 @@
             <input type="password" id="apiKeyInput" class="text-input" placeholder="AIzaSy..." autocomplete="off" />
             <button id="btnToggleKey" class="btn btn-ghost small-btn" title="Hiện/Ẩn khóa">Hiện</button>
           </div>
-          <button id="btnToggleKeyGuide" type="button" class="guide-toggle">
-            <span>Lấy API key ở đâu?</span>
-            <span id="keyGuideArrow">▾</span>
-          </button>
-          <div id="apiKeyGuideBox" class="guide-box hidden">
-            Tạo API key tại:
-            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="link-btn small">
-              https://aistudio.google.com/apikey
-            </a>
-            (Google AI Studio) để tạo key.
-          </div>
         </div>
 
         <div class="input-row mt-8">
-          <button id="btnTestKey" class="btn btn-accent flex-1">Kiểm tra &amp; Tải model</button>
+          <button id="btnTestKey" class="btn btn-accent flex-1">Kiểm tra & Tải model</button>
           <button id="btnSaveSettings" class="btn btn-primary flex-1">Lưu cài đặt</button>
         </div>
         <div id="settingsStatus" class="inline-status hidden"></div>
