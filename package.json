@@ -1,0 +1,9 @@
+{
+  "name": "novellens-ai-extension",
+  "version": "1.0.0",
+  "description": "Chrome/Edge MV3 browser extension for contextual Light Novel translation powered by Google Gemini API and Search Grounding.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

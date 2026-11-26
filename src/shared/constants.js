@@ -1,0 +1,157 @@
+/**
+ * Shared constants for NovelLens AI.
+ * Centralizes supported languages, recommended Gemini models, default settings,
+ * and message action identifiers used between popup, options, content scripts, and service worker.
+ */
+
+export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+export const DEFAULT_MODELS = [
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite (Nhanh & Tiết kiệm — Khuyên dùng)',
+    description: 'Tốc độ cao, chi phí thấp nhất dòng Gemini 3, phù hợp dịch chương dài.'
+  },
+  {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Văn phong xuất sắc nhất)',
+    description: 'Hiểu ngữ cảnh sâu, câu cú mượt mà, phù hợp chương nhiều hội thoại phức tạp.'
+  },
+  {
+    id: 'gemini-3.6-flash',
+    label: 'Gemini 3.6 Flash (Cân bằng tốc độ & chất lượng)',
+    description: 'Cân bằng tốt giữa chất lượng dịch văn học và tốc độ phản hồi.'
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite (Siêu nhẹ)',
+    description: 'Dòng tiết kiệm ổn định, chi phí rất thấp.'
+  }
+];
+
+export const SOURCE_LANGUAGES = [
+  { code: 'auto', name: 'Tự động nhận diện', nativeName: 'Auto Detect' },
+  { code: 'en', name: 'Tiếng Anh', nativeName: 'English' },
+  { code: 'ja', name: 'Tiếng Nhật', nativeName: '日本語' },
+  { code: 'zh', name: 'Tiếng Trung', nativeName: '中文' },
+  { code: 'ko', name: 'Tiếng Hàn', nativeName: '한국어' },
+  { code: 'vi', name: 'Tiếng Việt', nativeName: 'Tiếng Việt' },
+  { code: 'fr', name: 'Tiếng Pháp', nativeName: 'Français' },
+  { code: 'de', name: 'Tiếng Đức', nativeName: 'Deutsch' },
+  { code: 'es', name: 'Tiếng Tây Ban Nha', nativeName: 'Español' },
+  { code: 'ru', name: 'Tiếng Nga', nativeName: 'Русский' }
+];
+
+export const TARGET_LANGUAGES = SOURCE_LANGUAGES.filter((l) => l.code !== 'auto');
+
+export const DISPLAY_MODES = {
+  REPLACE: 'replace',
+  BILINGUAL: 'bilingual'
+};
+
+export const TRANSLATION_STYLES = [
+  {
+    id: 'natural-ln',
+    label: 'Light Novel tự nhiên (mặc định)',
+    instruction: 'Dịch tự nhiên, trôi chảy như dịch giả Light Novel chuyên nghiệp, câu thoại sống động, đúng sắc thái nhân vật.'
+  },
+  {
+    id: 'xianxia',
+    label: 'Tiên hiệp / Huyền huyễn (Hán Việt)',
+    instruction: 'Sử dụng từ Hán Việt hợp lý cho chiêu thức, cảnh giới, danh xưng, giữ khí chất cổ trang/huyền huyễn nhưng vẫn dễ đọc.'
+  },
+  {
+    id: 'western-fantasy',
+    label: 'Fantasy phương Tây (Trang trọng)',
+    instruction: 'Giữ tên riêng phương Tây nguyên bản hoặc phiên âm chuẩn, văn phong giàu hình ảnh, mượt mà, không lạm dụng Hán Việt.'
+  },
+  {
+    id: 'faithful',
+    label: 'Sát nghĩa (Học ngoại ngữ)',
+    instruction: 'Dịch sát cấu trúc và sắc thái nguyên tác, tránh thêm bớt ý, vẫn đảm bảo tiếng Việt tự nhiên.'
+  }
+];
+
+export const DEFAULT_SETTINGS = {
+  apiKey: '',
+  model: 'gemini-3.5-flash-lite',
+  researchModel: 'gemini-3.8-flash',
+  sourceLang: 'auto',
+  targetLang: 'vi',
+  displayMode: DISPLAY_MODES.REPLACE,
+  translationStyle: 'natural-ln',
+  batchCharLimit: 3200,
+  showFloatingToolbar: true,
+  useSearchGrounding: true,
+  activeNovelId: null,
+  customInstructions: '',
+  // Gemini Ultra Gem Mode (0 API quota)
+  geminiGemUrl: 'https://gemini.google.com/app',
+  geminiOpenMode: 'popup', // 'popup' (side-panel-like docked window) | 'tab' (single reused tab)
+  geminiResetEvery: 3,
+  geminiAutoPasteSend: true,
+  geminiAutoOnNextChapter: false,
+  geminiAutoPullBack: true,
+  // Future manga feature flags (architecture ready)
+  mangaFeatureEnabled: false,
+  mangaMaskMode: 'blur'
+};
+
+export const STORAGE_KEYS = {
+  SETTINGS: 'novellens_settings',
+  NOVELS: 'novellens_novels',
+  SITE_BINDINGS: 'novellens_site_bindings',
+  TRANSLATION_CACHE: 'novellens_cache',
+  ULTRA_SESSION: 'novellens_ultra_session'
+};
+
+export const ACTIONS = {
+  // Background API actions
+  RESEARCH_NOVEL: 'RESEARCH_NOVEL',
+  TRANSLATE_BATCH: 'TRANSLATE_BATCH',
+  FETCH_MODELS: 'FETCH_MODELS',
+  TEST_API_KEY: 'TEST_API_KEY',
+  GET_STATE_FOR_URL: 'GET_STATE_FOR_URL',
+  SAVE_SETTINGS: 'SAVE_SETTINGS',
+  SAVE_NOVEL: 'SAVE_NOVEL',
+  DELETE_NOVEL: 'DELETE_NOVEL',
+  BIND_SITE_TO_NOVEL: 'BIND_SITE_TO_NOVEL',
+  CLEAR_CACHE: 'CLEAR_CACHE',
+  OPEN_GEMINI_ULTRA: 'OPEN_GEMINI_ULTRA',
+  RESET_GEMINI_ULTRA_SESSION: 'RESET_GEMINI_ULTRA_SESSION',
+  PULL_GEMINI_ULTRA_TRANSLATION: 'PULL_GEMINI_ULTRA_TRANSLATION',
+
+  // Content script actions
+  CONTENT_PING: 'CONTENT_PING',
+  CONTENT_GET_STATUS: 'CONTENT_GET_STATUS',
+  CONTENT_START_TRANSLATE: 'CONTENT_START_TRANSLATE',
+  CONTENT_STOP_TRANSLATE: 'CONTENT_STOP_TRANSLATE',
+  CONTENT_SET_DISPLAY_MODE: 'CONTENT_SET_DISPLAY_MODE',
+  CONTENT_RESTORE_ORIGINAL: 'CONTENT_RESTORE_ORIGINAL',
+  CONTENT_START_PICKER: 'CONTENT_START_PICKER',
+  CONTENT_UPDATE_TOOLBAR: 'CONTENT_UPDATE_TOOLBAR',
+  CONTENT_TRANSLATE_SELECTION: 'CONTENT_TRANSLATE_SELECTION',
+  CONTENT_EXTRACT_FOR_GEMINI_ULTRA: 'CONTENT_EXTRACT_FOR_GEMINI_ULTRA',
+  CONTENT_APPLY_ULTRA_TRANSLATION: 'CONTENT_APPLY_ULTRA_TRANSLATION'
+};
+
+export function getLanguageName(code) {
+  const found = SOURCE_LANGUAGES.find((l) => l.code === code);
+  return found ? found.name : code;
+}
+
+export function getLanguageEnglishName(code) {
+  const map = {
+    auto: 'Auto-detected language',
+    en: 'English',
+    ja: 'Japanese',
+    zh: 'Chinese',
+    ko: 'Korean',
+    vi: 'Vietnamese',
+    fr: 'French',
+    de: 'German',
+    es: 'Spanish',
+    ru: 'Russian'
+  };
+  return map[code] || code;
+}

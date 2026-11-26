@@ -1,0 +1,59 @@
+/* NovelLens AI — Minimalist, theme-adaptive page styles */
+
+.nl-translating {
+  position: relative;
+  opacity: 0.65;
+  transition: opacity 0.2s ease;
+  border-left: 3px solid #d97706 !important;
+  padding-left: 10px !important;
+}
+
+.nl-replaced {
+  transition: background-color 0.2s ease;
+}
+
+.nl-peek-original {
+  background-color: rgba(217, 119, 6, 0.12) !important;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.nl-bilingual-block {
+  display: block;
+  margin-top: 0.35em;
+  margin-bottom: 1.05em;
+  padding: 0.55em 0.85em;
+  border-left: 3px solid #d97706;
+  background-color: rgba(217, 119, 6, 0.075);
+  border-radius: 0 6px 6px 0;
+  color: inherit;
+  font-size: 0.98em;
+  line-height: 1.7;
+  font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+}
+
+/* Interactive Element Picker */
+.nl-picker-hover {
+  outline: 3px dashed #f59e0b !important;
+  outline-offset: 2px !important;
+  background-color: rgba(245, 158, 11, 0.08) !important;
+  cursor: crosshair !important;
+}
+
+#novellens-picker-banner {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  background: #1c1917;
+  color: #fef3c7;
+  border: 1px solid #d97706;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}

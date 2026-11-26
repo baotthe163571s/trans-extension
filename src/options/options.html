@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovelLens AI — Quản lý Hồ sơ Ngữ cảnh Truyện</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="../../assets/icon48.png" alt="NovelLens AI" class="brand-icon" />
+        <div>
+          <h1>NovelLens AI</h1>
+          <p>Hồ sơ Ngữ cảnh & Cài đặt</p>
+        </div>
+      </div>
+
+      <div class="quick-research">
+        <label for="newNovelTitle">Tra cứu truyện mới bằng Gemini Search</label>
+        <div class="row">
+          <input type="text" id="newNovelTitle" placeholder="VD: Shadow Slave / Thất nghiệp chuyển sinh..." />
+          <button id="btnResearchNew" class="btn btn-primary">Tìm AI</button>
+        </div>
+        <div id="researchMsg" class="msg hidden"></div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="btnCreateManual" class="btn btn-ghost flex-1">+ Tạo thủ công</button>
+        <button id="btnExportJson" class="btn btn-ghost" title="Xuất tất cả hồ sơ ra file JSON">Xuất</button>
+        <button id="btnImportJson" class="btn btn-ghost" title="Nhập hồ sơ từ file JSON">Nhập</button>
+        <input type="file" id="fileImportInput" accept="application/json" class="hidden" />
+      </div>
+
+      <div class="section-label">Thư viện truyện đã lưu</div>
+      <div id="sidebarNovelList" class="novel-nav"></div>
+    </aside>
+
+    <main class="main">
+      <!-- Empty state when no novel selected -->
+      <section id="emptyEditor" class="panel empty-state">
+        <h2>Chưa chọn hồ sơ truyện</h2>
+        <p>Hãy nhập tên bộ Light Novel bạn đang đọc ở cột bên trái và bấm <strong>Tìm AI</strong> để Gemini tự động tìm thông tin nhân vật, cách xưng hô, giọng điệu và thuật ngữ qua Google Search.</p>
+      </section>
+
+      <!-- Novel Profile Editor -->
+      <section id="novelEditor" class="panel hidden">
+        <div class="editor-head">
+          <div>
+            <h2 id="editorHeading">Chỉnh sửa Hồ sơ Truyện</h2>
+            <p class="muted" id="editorSub">Chỉnh sửa bất kỳ nhân vật, cách xưng hô hay thuật ngữ nào để bản dịch chuẩn gu đọc của bạn.</p>
+          </div>
+          <div class="row">
+            <button id="btnDeleteNovel" class="btn btn-danger">Xóa hồ sơ</button>
+            <button id="btnSaveNovel" class="btn btn-primary">Lưu thay đổi</button>
+          </div>
+        </div>
+        <div id="editorMsg" class="msg hidden"></div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="fCanonicalTitle">Tên gốc / Tên tiếng Anh</label>
+            <input type="text" id="fCanonicalTitle" />
+          </div>
+          <div class="field">
+            <label for="fVietnameseTitle">Tên dịch (Tiếng Việt)</label>
+            <input type="text" id="fVietnameseTitle" />
+          </div>
+          <div class="field">
+            <label for="fGenre">Thể loại</label>
+            <input type="text" id="fGenre" placeholder="Isekai, Dark Fantasy, Tiên hiệp..." />
+          </div>
+        </div>
+
+        <div class="grid-2 mt-12">
+          <div class="field">
+            <label for="fTone">Giọng văn & Phong cách dịch</label>
+            <textarea id="fTone" rows="3" placeholder="VD: Ngôi thứ nhất hài hước, tự nhiên, giữ khẩu khí lạnh lùng của main..."></textarea>
+          </div>
+          <div class="field">
+            <label for="fPronouns">Quy tắc xưng hô tổng quát</label>
+            <textarea id="fPronouns" rows="3" placeholder="VD: Main xưng 'tôi' với bạn, 'ta' khi chiến đấu, gọi sư phụ là 'thầy / sư phụ'..."></textarea>
+          </div>
+        </div>
+
+        <div class="field mt-12">
+          <label for="fSummary">Tóm tắt bối cảnh thế giới</label>
+          <textarea id="fSummary" rows="2"></textarea>
+        </div>
+
+        <!-- Characters Table -->
+        <div class="table-section mt-16">
+          <div class="table-head">
+            <h3>Danh sách Nhân vật & Xưng hô</h3>
+            <button id="btnAddCharacter" class="btn btn-accent">+ Thêm nhân vật</button>
+          </div>
+          <div class="table-wrap">
+            <table class="edit-table">
+              <thead>
+                <tr>
+                  <th>Tên gốc</th>
+                  <th>Tên dịch</th>
+                  <th style="width:88px;">Giới tính</th>
+                  <th>Tính cách / Khẩu khí</th>
+                  <th>Cách xưng hô</th>
+                  <th style="width:42px;"></th>
+                </tr>
+              </thead>
+              <tbody id="charactersBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Glossary Table -->
+        <div class="table-section mt-16">
+          <div class="table-head">
+            <h3>Bảng Thuật ngữ / Kỹ năng / Địa danh</h3>
+            <button id="btnAddGlossary" class="btn btn-accent">+ Thêm thuật ngữ</button>
+          </div>
+          <div class="table-wrap">
+            <table class="edit-table">
+              <thead>
+                <tr>
+                  <th>Thuật ngữ gốc</th>
+                  <th>Bản dịch chuẩn</th>
+                  <th>Ghi chú</th>
+                  <th style="width:42px;"></th>
+                </tr>
+              </thead>
+              <tbody id="glossaryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Grounding Sources -->
+        <div id="sourcesSection" class="sources-box mt-16 hidden">
+          <h4>Nguồn đối chiếu từ Google Search</h4>
+          <ul id="sourcesList"></ul>
+        </div>
+      </section>
+
+      <!-- Global Advanced Settings -->
+      <section class="panel mt-16">
+        <div class="editor-head">
+          <div>
+            <h2>Cài đặt dịch thuật nâng cao</h2>
+            <p class="muted">Tùy chỉnh hướng dẫn hệ thống và kích thước mỗi lô dịch gửi tới Gemini.</p>
+          </div>
+          <button id="btnSaveAdvanced" class="btn btn-primary">Lưu cài đặt</button>
+        </div>
+        <div id="advMsg" class="msg hidden"></div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="advBatchChars">Độ dài tối đa mỗi lô dịch (ký tự)</label>
+            <input type="number" id="advBatchChars" min="600" max="4500" step="100" />
+            <span class="hint">Khuyên dùng: 1400–2000 ký tự để AI giữ mạch tốt mà vẫn hiển thị kết quả nhanh.</span>
+          </div>
+          <div class="field">
+            <label for="advCustomPrompt">Yêu cầu dịch bổ sung toàn cục (tùy chọn)</label>
+            <textarea id="advCustomPrompt" rows="2" placeholder="VD: Luôn giữ nguyên tên chiêu thức tiếng Anh trong ngoặc đơn, không dịch tên riêng phương Tây..."></textarea>
+          </div>
+        </div>
+
+        <div class="roadmap-banner mt-12">
+          <div>
+            <strong>🖼️ Lộ trình v2.0 — Dịch trên ảnh (Truyện tranh / Manga / Manhwa)</strong>
+            <p class="muted">Đã xây dựng sẵn nền tảng kiến trúc tại <code>src/manga/</code>: dùng Gemini Vision xác định tọa độ khung thoại (<code>box_2d</code>), tái sử dụng chính Hồ sơ Ngữ cảnh Truyện ở trên để dịch đúng xưng hô, làm mờ vùng chữ gốc bằng Canvas và chèn bản dịch tự động căn giữa.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

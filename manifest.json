@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "NovelLens AI — Dịch Light Novel theo ngữ cảnh",
+  "short_name": "NovelLens AI",
+  "version": "1.0.0",
+  "description": "Dịch truyện chữ (Light Novel) mượt mà theo ngữ cảnh bằng Google Gemini & Search Grounding: giữ đúng giọng điệu, xưng hô và tên nhân vật.",
+  "icons": {
+    "16": "assets/icon16.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "NovelLens AI — Dịch Light Novel",
+    "default_icon": {
+      "16": "assets/icon16.png",
+      "48": "assets/icon48.png",
+      "128": "assets/icon128.png"
+    }
+  },
+  "options_page": "src/options/options.html",
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*",
+    "https://gemini.google.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": [
+        "src/content/extractor.js",
+        "src/content/renderer.js",
+        "src/content/toolbar.js",
+        "src/content/content.js"
+      ],
+      "css": ["src/content/content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-translate": {
+      "suggested_key": {
+        "default": "Alt+Shift+T"
+      },
+      "description": "Dịch hoặc khôi phục trang truyện hiện tại"
+    }
+  }
+}

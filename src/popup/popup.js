@@ -1,0 +1,575 @@
+/**
+ * NovelLens AI — Popup Controller (ES Module).
+ */
+
+import {
+  ACTIONS,
+  DEFAULT_MODELS,
+  SOURCE_LANGUAGES,
+  TARGET_LANGUAGES,
+  TRANSLATION_STYLES
+} from '../shared/constants.js';
+
+const $ = (id) => document.getElementById(id);
+
+let currentTab = null;
+let appState = null; // { settings, novels, activeNovel, sitePattern, isSiteBound }
+let availableModels = [...DEFAULT_MODELS];
+
+function sendBg(action, payload = {}) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ action, payload }, (res) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      if (!res || !res.ok) {
+        reject(new Error(res?.error || 'Lỗi kết nối background service worker.'));
+        return;
+      }
+      resolve(res.data);
+    });
+  });
+}
+
+function isInjectableUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+/**
+ * Sends a message to the active tab's content script, auto-injecting scripts
+ * if the tab was opened prior to extension installation/reload.
+ */
+async function sendToActiveTab(message) {
+  if (!currentTab?.id || !isInjectableUrl(currentTab.url)) {
+    throw new Error('Hãy mở một trang web đọc truyện (http/https) để dịch.');
+  }
+
+  try {
+    return await chrome.tabs.sendMessage(currentTab.id, message);
+  } catch {
+    // Auto-inject content scripts once and retry
+    await chrome.scripting.insertCSS({
+      target: { tabId: currentTab.id },
+      files: ['src/content/content.css']
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId: currentTab.id },
+      files: [
+        'src/content/extractor.js',
+        'src/content/renderer.js',
+        'src/content/toolbar.js',
+        'src/content/content.js'
+      ]
+    });
+    return await chrome.tabs.sendMessage(currentTab.id, message);
+  }
+}
+
+function showInlineStatus(el, text, type = '') {
+  if (!text) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.textContent = text;
+  el.className = `inline-status${type ? ` ${type}` : ''}`;
+}
+
+function setPageStatus(text, isError = false) {
+  const el = $('pageStatus');
+  el.textContent = text || '';
+  el.className = `status-bar${isError ? ' error' : ''}`;
+}
+
+function switchTab(tabName) {
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${tabName}`);
+  });
+}
+
+function populateStaticSelects() {
+  const srcSelect = $('sourceLangSelect');
+  srcSelect.textContent = '';
+  for (const lang of SOURCE_LANGUAGES) {
+    const opt = document.createElement('option');
+    opt.value = lang.code;
+    opt.textContent = `${lang.name}`;
+    srcSelect.appendChild(opt);
+  }
+
+  const tgtSelect = $('targetLangSelect');
+  tgtSelect.textContent = '';
+  for (const lang of TARGET_LANGUAGES) {
+    const opt = document.createElement('option');
+    opt.value = lang.code;
+    opt.textContent = `${lang.name}`;
+    tgtSelect.appendChild(opt);
+  }
+
+  const styleSelect = $('styleSelect');
+  styleSelect.textContent = '';
+  for (const st of TRANSLATION_STYLES) {
+    const opt = document.createElement('option');
+    opt.value = st.id;
+    opt.textContent = st.label;
+    styleSelect.appendChild(opt);
+  }
+}
+
+function populateModelSelects(selectedModel, selectedResearchModel) {
+  const buildOptions = (selectEl, currentVal) => {
+    selectEl.textContent = '';
+    const hasCurrent = availableModels.some((m) => m.id === currentVal);
+    const list = hasCurrent
+      ? availableModels
+      : [{ id: currentVal, label: `${currentVal} (Đang dùng)` }, ...availableModels];
+    for (const m of list) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label || m.id;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = currentVal;
+  };
+  buildOptions($('modelSelect'), selectedModel);
+  buildOptions($('researchModelSelect'), selectedResearchModel);
+}
+
+function renderActiveNovelSummary(novel, isSiteBound) {
+  const box = $('novelContextSummary');
+  const tag = $('siteBoundTag');
+  tag.classList.toggle('hidden', !isSiteBound);
+
+  if (!novel) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  box.classList.remove('hidden');
+  $('ctxTitle').textContent = novel.vietnameseTitle
+    ? `${novel.vietnameseTitle} (${novel.canonicalTitle})`
+    : novel.canonicalTitle;
+
+  const charCount = Array.isArray(novel.characters) ? novel.characters.length : 0;
+  const termCount = Array.isArray(novel.glossary) ? novel.glossary.length : 0;
+  const parts = [];
+  if (novel.genre) parts.push(novel.genre);
+  parts.push(`${charCount} nhân vật`);
+  parts.push(`${termCount} thuật ngữ`);
+  $('ctxMeta').textContent = parts.join(' • ');
+
+  $('ctxTone').textContent = novel.toneAndStyle || novel.pronounRules || novel.summary || '';
+
+  const srcEl = $('ctxSources');
+  if (Array.isArray(novel.sources) && novel.sources.length > 0) {
+    srcEl.textContent = `Nguồn Search: ${novel.sources.slice(0, 2).map((s) => s.title).join(', ')}`;
+  } else {
+    srcEl.textContent = '';
+  }
+}
+
+function renderLibrary(novels, activeNovelId) {
+  $('libraryCount').textContent = String(novels.length);
+  const list = $('novelList');
+  list.textContent = '';
+
+  if (novels.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'Chưa có hồ sơ truyện nào. Hãy nhập tên truyện ở tab "Dịch truyện" rồi bấm "Tìm AI".';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const novel of novels) {
+    const item = document.createElement('div');
+    item.className = `novel-item${novel.id === activeNovelId ? ' active' : ''}`;
+
+    const title = document.createElement('div');
+    title.className = 'novel-item-title';
+    title.textContent = novel.vietnameseTitle
+      ? `${novel.vietnameseTitle} — ${novel.canonicalTitle}`
+      : novel.canonicalTitle;
+
+    const meta = document.createElement('div');
+    meta.className = 'novel-item-meta';
+    meta.textContent = `${novel.characters?.length || 0} nhân vật • ${novel.glossary?.length || 0} thuật ngữ${novel.genre ? ` • ${novel.genre}` : ''}`;
+
+    const actions = document.createElement('div');
+    actions.className = 'novel-item-actions';
+
+    const useBtn = document.createElement('button');
+    useBtn.className = 'btn btn-accent small-btn flex-1';
+    useBtn.textContent = novel.id === activeNovelId ? 'Đang áp dụng ✓' : 'Gắn cho trang này';
+    useBtn.addEventListener('click', async () => {
+      await bindNovel(novel.id);
+      switchTab('translate');
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn btn-ghost small-btn';
+    editBtn.textContent = 'Sửa';
+    editBtn.addEventListener('click', () => {
+      chrome.tabs.create({ url: chrome.runtime.getURL(`src/options/options.html?novelId=${encodeURIComponent(novel.id)}`) });
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn btn-danger-ghost small-btn';
+    delBtn.textContent = 'Xóa';
+    delBtn.addEventListener('click', async () => {
+      await sendBg(ACTIONS.DELETE_NOVEL, { novelId: novel.id });
+      await loadState();
+    });
+
+    actions.append(useBtn, editBtn, delBtn);
+    item.append(title, meta, actions);
+    list.appendChild(item);
+  }
+}
+
+function renderState() {
+  if (!appState) return;
+  const { settings, novels, activeNovel, isSiteBound } = appState;
+
+  // API key banner
+  const hasKey = Boolean(settings.apiKey && settings.apiKey.trim());
+  $('apiKeyBanner').classList.toggle('hidden', hasKey);
+
+  // Novel select
+  const novelSelect = $('activeNovelSelect');
+  novelSelect.textContent = '';
+  const noneOpt = document.createElement('option');
+  noneOpt.value = '';
+  noneOpt.textContent = '— Không dùng hồ sơ ngữ cảnh riêng —';
+  novelSelect.appendChild(noneOpt);
+
+  for (const n of novels) {
+    const opt = document.createElement('option');
+    opt.value = n.id;
+    opt.textContent = n.vietnameseTitle
+      ? `${n.vietnameseTitle} (${n.canonicalTitle})`
+      : n.canonicalTitle;
+    novelSelect.appendChild(opt);
+  }
+  novelSelect.value = activeNovel ? activeNovel.id : '';
+
+  renderActiveNovelSummary(activeNovel, isSiteBound);
+  renderLibrary(novels, activeNovel?.id || null);
+
+  // Language & display controls
+  $('sourceLangSelect').value = settings.sourceLang || 'auto';
+  $('targetLangSelect').value = settings.targetLang || 'vi';
+  $('styleSelect').value = settings.translationStyle || 'natural-ln';
+
+  const mode = settings.displayMode || 'replace';
+  $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
+  $('modeBilingualBtn').classList.toggle('active', mode === 'bilingual');
+
+  // Settings tab values
+  $('geminiGemUrlInput').value = settings.geminiGemUrl || 'https://gemini.google.com/app';
+  $('geminiOpenModeSelect').value = settings.geminiOpenMode || 'popup';
+  $('geminiResetEveryInput').value = settings.geminiResetEvery || 3;
+  $('chkAutoPasteSend').checked = settings.geminiAutoPasteSend !== false;
+  $('chkAutoNextChapter').checked = Boolean(settings.geminiAutoOnNextChapter);
+  $('chkAutoPullBack').checked = settings.geminiAutoPullBack !== false;
+  $('apiKeyInput').value = settings.apiKey || '';
+  populateModelSelects(
+    settings.model || 'gemini-3.5-flash-lite',
+    settings.researchModel || 'gemini-3.8-flash'
+  );
+  $('chkSearchGrounding').checked = settings.useSearchGrounding !== false;
+  $('chkFloatingToolbar').checked = settings.showFloatingToolbar !== false;
+}
+
+async function bindNovel(novelId) {
+  if (currentTab?.url && isInjectableUrl(currentTab.url)) {
+    appState = await sendBg(ACTIONS.BIND_SITE_TO_NOVEL, {
+      url: currentTab.url,
+      novelId: novelId || null
+    });
+  } else {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { activeNovelId: novelId || null });
+    await loadState();
+    return;
+  }
+  renderState();
+  // Notify content script toolbar
+  sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+}
+
+async function loadState() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  currentTab = tab || null;
+
+  appState = await sendBg(ACTIONS.GET_STATE_FOR_URL, {
+    url: currentTab?.url || ''
+  });
+  renderState();
+
+  // Try to read status and title hint from active tab
+  if (currentTab?.id && isInjectableUrl(currentTab.url)) {
+    try {
+      const res = await chrome.tabs.sendMessage(currentTab.id, {
+        action: ACTIONS.CONTENT_GET_STATUS
+      });
+      if (res?.ok && res.data) {
+        const st = res.data;
+        if (!$('novelTitleInput').value && !appState.activeNovel && st.guessedTitle) {
+          $('novelTitleInput').value = st.guessedTitle;
+        }
+        if (st.translating) {
+          setPageStatus(`Đang dịch ${st.progress?.done || 0}/${st.progress?.total || 0} đoạn...`);
+        } else if (st.isShowingTranslation) {
+          setPageStatus(`Đã dịch ${st.translatedCount} đoạn trên trang này.`);
+        }
+      }
+    } catch {
+      // Content script not injected yet; will auto-inject when user clicks Translate
+    }
+  }
+}
+
+function wireEvents() {
+  // Tabs
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  $('btnGoSettings').addEventListener('click', () => {
+    switchTab('settings');
+    $('apiKeyInput').focus();
+  });
+
+  $('btnOpenOptions').addEventListener('click', () => {
+    chrome.runtime.openOptionsPage();
+  });
+
+  $('btnManageAllNovels').addEventListener('click', () => {
+    chrome.runtime.openOptionsPage();
+  });
+
+  $('btnEditActiveNovel').addEventListener('click', () => {
+    const id = appState?.activeNovel?.id;
+    const url = id
+      ? chrome.runtime.getURL(`src/options/options.html?novelId=${encodeURIComponent(id)}`)
+      : chrome.runtime.getURL('src/options/options.html');
+    chrome.tabs.create({ url });
+  });
+
+  // Research novel with Gemini + Search Grounding
+  $('btnResearchNovel').addEventListener('click', async () => {
+    const title = $('novelTitleInput').value.trim();
+    if (!title) {
+      showInlineStatus($('researchStatus'), 'Hãy nhập tên truyện (tiếng Việt hoặc tiếng Anh).', 'error');
+      return;
+    }
+
+    const btn = $('btnResearchNovel');
+    btn.disabled = true;
+    btn.textContent = 'Đang tìm...';
+    showInlineStatus(
+      $('researchStatus'),
+      'Gemini đang tìm kiếm thông tin nhân vật, cách xưng hô & giọng điệu truyện...'
+    );
+
+    try {
+      const res = await sendBg(ACTIONS.RESEARCH_NOVEL, {
+        title,
+        sourceLang: $('sourceLangSelect').value,
+        targetLang: $('targetLangSelect').value,
+        pageUrl: currentTab?.url || ''
+      });
+      await loadState();
+      const groundedNote = res.grounded ? ' (đã đối chiếu Google Search)' : '';
+      showInlineStatus(
+        $('researchStatus'),
+        `✓ Đã tạo hồ sơ "${res.novel.vietnameseTitle || res.novel.canonicalTitle}" với ${res.novel.characters.length} nhân vật${groundedNote}!`,
+        'ok'
+      );
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('researchStatus'), err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tìm AI';
+    }
+  });
+
+  $('novelTitleInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('btnResearchNovel').click();
+  });
+
+  // Switch active novel dropdown
+  $('activeNovelSelect').addEventListener('change', async (e) => {
+    await bindNovel(e.target.value || null);
+  });
+
+  // Language pair & swap
+  const saveLangPrefs = async () => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, {
+      sourceLang: $('sourceLangSelect').value,
+      targetLang: $('targetLangSelect').value,
+      translationStyle: $('styleSelect').value
+    });
+  };
+  $('sourceLangSelect').addEventListener('change', saveLangPrefs);
+  $('targetLangSelect').addEventListener('change', saveLangPrefs);
+  $('styleSelect').addEventListener('change', saveLangPrefs);
+
+  $('btnSwapLang').addEventListener('click', async () => {
+    const src = $('sourceLangSelect').value;
+    const tgt = $('targetLangSelect').value;
+    if (src === 'auto') {
+      // If source was auto, set source = old target, target = vi (or en if already vi)
+      $('sourceLangSelect').value = tgt;
+      $('targetLangSelect').value = tgt === 'vi' ? 'en' : 'vi';
+    } else {
+      $('sourceLangSelect').value = tgt;
+      $('targetLangSelect').value = src;
+    }
+    await saveLangPrefs();
+  });
+
+  // Display mode toggle (instant switch!)
+  const setMode = async (mode) => {
+    $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
+    $('modeBilingualBtn').classList.toggle('active', mode === 'bilingual');
+    await sendBg(ACTIONS.SAVE_SETTINGS, { displayMode: mode });
+    sendToActiveTab({ action: ACTIONS.CONTENT_SET_DISPLAY_MODE, displayMode: mode }).catch(() => {});
+  };
+  $('modeReplaceBtn').addEventListener('click', () => setMode('replace'));
+  $('modeBilingualBtn').addEventListener('click', () => setMode('bilingual'));
+
+  // Page translation actions
+  $('btnTranslatePage').addEventListener('click', async () => {
+    setPageStatus('Đang khởi chạy dịch chương truyện...');
+    try {
+      await sendToActiveTab({
+        action: ACTIONS.CONTENT_START_TRANSLATE,
+        displayMode: $('modeBilingualBtn').classList.contains('active') ? 'bilingual' : 'replace'
+      });
+      setPageStatus('Đã bắt đầu dịch trực tiếp trên trang!');
+    } catch (err) {
+      setPageStatus(err.message, true);
+    }
+  });
+
+  $('btnSendGeminiUltra').addEventListener('click', async () => {
+    setPageStatus('Đang trích xuất chương & copy vào clipboard...');
+    try {
+      const res = await sendToActiveTab({
+        action: ACTIONS.CONTENT_EXTRACT_FOR_GEMINI_ULTRA,
+        fromPopup: true
+      });
+      if (!res?.ok || !res?.data?.ok || !res?.data?.fullText) {
+        throw new Error(res?.error || res?.data?.error || 'Không trích xuất được chương truyện.');
+      }
+
+      // Copy while Popup has active window focus (guaranteed to work in Chrome as backup)
+      await navigator.clipboard.writeText(res.data.fullText);
+
+      const openRes = await sendBg(ACTIONS.OPEN_GEMINI_ULTRA, {
+        promptText: res.data.fullText
+      });
+      const fresh = openRes.startedFreshChat ? ' (đã tạo chat mới)' : '';
+      setPageStatus(
+        openRes.autoSent
+          ? `✓ Đã tự dán & gửi ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh}!`
+          : `✓ Đã copy ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh} → Dán Ctrl+V vào Gemini Ultra!`
+      );
+    } catch (err) {
+      setPageStatus(err.message, true);
+    }
+  });
+
+  $('btnRestorePage').addEventListener('click', async () => {
+    try {
+      await sendToActiveTab({ action: ACTIONS.CONTENT_RESTORE_ORIGINAL });
+      setPageStatus('Đã khôi phục văn bản gốc.');
+    } catch (err) {
+      setPageStatus(err.message, true);
+    }
+  });
+
+  $('btnPickRegion').addEventListener('click', async () => {
+    try {
+      await sendToActiveTab({ action: ACTIONS.CONTENT_START_PICKER });
+      window.close();
+    } catch (err) {
+      setPageStatus(err.message, true);
+    }
+  });
+
+  // Settings tab actions
+  $('btnToggleKey').addEventListener('click', () => {
+    const input = $('apiKeyInput');
+    const hidden = input.type === 'password';
+    input.type = hidden ? 'text' : 'password';
+    $('btnToggleKey').textContent = hidden ? 'Ẩn' : 'Hiện';
+  });
+
+  $('btnTestKey').addEventListener('click', async () => {
+    const key = $('apiKeyInput').value.trim();
+    if (!key) {
+      showInlineStatus($('settingsStatus'), 'Hãy dán Gemini API Key trước.', 'error');
+      return;
+    }
+    showInlineStatus($('settingsStatus'), 'Đang kết nối Google Gemini API...');
+    try {
+      const res = await sendBg(ACTIONS.TEST_API_KEY, { apiKey: key });
+      if (Array.isArray(res.models) && res.models.length > 0) {
+        // Merge defaults + live models uniquely
+        const seen = new Set(DEFAULT_MODELS.map((m) => m.id));
+        const extra = res.models.filter((m) => !seen.has(m.id));
+        availableModels = [...DEFAULT_MODELS, ...extra];
+        populateModelSelects($('modelSelect').value, $('researchModelSelect').value);
+      }
+      showInlineStatus(
+        $('settingsStatus'),
+        `✓ API Key hợp lệ! Tìm thấy ${res.modelCount} model Gemini khả dụng.`,
+        'ok'
+      );
+    } catch (err) {
+      showInlineStatus($('settingsStatus'), err.message, 'error');
+    }
+  });
+
+  $('btnSaveSettings').addEventListener('click', async () => {
+    try {
+      const gemUrl = $('geminiGemUrlInput').value.trim() || 'https://gemini.google.com/app';
+      const openMode = $('geminiOpenModeSelect').value || 'popup';
+      const resetEvery = Math.max(1, Math.min(20, Number($('geminiResetEveryInput').value) || 3));
+      await sendBg(ACTIONS.SAVE_SETTINGS, {
+        geminiGemUrl: gemUrl,
+        geminiOpenMode: openMode,
+        geminiResetEvery: resetEvery,
+        geminiAutoPasteSend: $('chkAutoPasteSend').checked,
+        geminiAutoOnNextChapter: $('chkAutoNextChapter').checked,
+        geminiAutoPullBack: $('chkAutoPullBack').checked,
+        apiKey: $('apiKeyInput').value.trim(),
+        model: $('modelSelect').value,
+        researchModel: $('researchModelSelect').value,
+        useSearchGrounding: $('chkSearchGrounding').checked,
+        showFloatingToolbar: $('chkFloatingToolbar').checked
+      });
+      await loadState();
+      showInlineStatus($('settingsStatus'), '✓ Đã lưu cài đặt thành công!', 'ok');
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('settingsStatus'), err.message, 'error');
+    }
+  });
+
+  $('btnClearCache').addEventListener('click', async () => {
+    await sendBg(ACTIONS.CLEAR_CACHE);
+    showInlineStatus($('settingsStatus'), '✓ Đã xóa toàn bộ bộ nhớ đệm bản dịch.', 'ok');
+  });
+}
+
+populateStaticSelects();
+wireEvents();
+loadState().catch((err) => setPageStatus(err.message, true));

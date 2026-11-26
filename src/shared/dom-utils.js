@@ -1,0 +1,104 @@
+/**
+ * Pure utility functions for paragraph filtering and batching.
+ * Kept DOM-independent so they can be thoroughly unit-tested in Node.
+ */
+
+/**
+ * Checks whether a text snippet looks like genuine story content
+ * rather than navigation noise, empty whitespace, or pure button labels.
+ */
+export function isTranslatableStoryText(text) {
+  if (!text || typeof text !== 'string') return false;
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (cleaned.length < 2) return false;
+
+  // Skip pure numbers or pure punctuation dividers (keep short exclamations/dialogue)
+  if (/^[\d\s.,:;!?#*~—–\-_=+/\\|()[\]{}<>]+$/.test(cleaned)) {
+    return false;
+  }
+
+  // Common boilerplate navigation labels on web novel sites
+  const lower = cleaned.toLowerCase();
+  const boilerplateExact = new Set([
+    'prev',
+    'next',
+    'previous',
+    'previous chapter',
+    'next chapter',
+    'table of contents',
+    'toc',
+    'home',
+    'bookmark',
+    'report',
+    'comments',
+    'leave a comment',
+    'login',
+    'register',
+    'sign in',
+    'share',
+    'donate',
+    'support us',
+    'advertisement',
+    'sponsored'
+  ]);
+  if (boilerplateExact.has(lower)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Splits an array of paragraph objects ({ id, text }) into batches
+ * respecting both character budget and maximum paragraph count per batch.
+ */
+export function chunkParagraphs(paragraphs, { maxChars = 1600, maxItems = 14 } = {}) {
+  if (!Array.isArray(paragraphs) || paragraphs.length === 0) return [];
+
+  const safeMaxChars = Math.max(400, Number(maxChars) || 1600);
+  const safeMaxItems = Math.max(1, Number(maxItems) || 14);
+
+  const batches = [];
+  let current = [];
+  let currentChars = 0;
+
+  for (const para of paragraphs) {
+    const text = (para?.text || '').trim();
+    if (!text) continue;
+    const len = text.length;
+
+    const wouldExceedChars = current.length > 0 && currentChars + len > safeMaxChars;
+    const wouldExceedCount = current.length >= safeMaxItems;
+
+    if (wouldExceedChars || wouldExceedCount) {
+      batches.push(current);
+      current = [];
+      currentChars = 0;
+    }
+
+    current.push({ id: String(para.id), text });
+    currentChars += len;
+  }
+
+  if (current.length > 0) {
+    batches.push(current);
+  }
+
+  return batches;
+}
+
+/**
+ * Extracts a likely novel title hint from a page's document.title or breadcrumb text.
+ */
+export function guessNovelTitleFromPageTitle(pageTitle) {
+  if (!pageTitle || typeof pageTitle !== 'string') return '';
+  let cleaned = pageTitle.trim();
+
+  // Strip common site suffixes like " - NovelFire", " | WebNovel", " — Read Light Novel"
+  cleaned = cleaned.replace(/\s*[-|–—•:]\s*(read\s+)?(light\s*novel|web\s*novel|novelfire|novelbin|wuxiaworld|royal\s*road|syosetsu|docln|hako|truyenfull|free\s*online).*$/i, '');
+
+  // Strip chapter suffixes like " - Chapter 142: ..." or " Chapter 12"
+  cleaned = cleaned.replace(/\s*[-|–—:,]?\s*(chapter|ch\.?|chap\.?|chương|episode|ep\.?|vol\.?|volume)\s*\d+.*$/i, '');
+
+  return cleaned.trim();
+}

@@ -1,0 +1,443 @@
+/**
+ * NovelLens AI — Shadow DOM Floating Reader Toolbar & Selection Translation Card.
+ * Isolated via Shadow DOM so host website CSS never breaks the controls.
+ */
+(() => {
+  window.NovelLens = window.NovelLens || {};
+
+  let hostEl = null;
+  let shadow = null;
+  let collapsed = true; // Starts as a sleek discreet edge pill until hovered/clicked
+  let callbacks = {};
+  let state = {
+    novelTitle: '',
+    displayMode: 'replace',
+    autoPullBack: true,
+    status: 'idle', // idle | translating | translated | error
+    progressText: '',
+    errorText: ''
+  };
+
+  const TOOLBAR_CSS = `
+    :host {
+      all: initial;
+      font-family: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+    }
+    .nl-dock {
+      position: fixed;
+      right: 18px;
+      bottom: 22px;
+      z-index: 2147483646;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+    }
+    .nl-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #1c1917;
+      color: #fafaf9;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+    .nl-pill:hover {
+      transform: translateY(-1px);
+      border-color: #f59e0b;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+    }
+    .nl-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #f59e0b;
+    }
+    .nl-dot.translating {
+      background: #38bdf8;
+      animation: nlPulse 1s infinite;
+    }
+    .nl-dot.translated {
+      background: #22c55e;
+    }
+    .nl-dot.error {
+      background: #ef4444;
+    }
+    @keyframes nlPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .nl-panel {
+      background: rgba(24, 24, 27, 0.96);
+      backdrop-filter: blur(12px);
+      color: #fafaf9;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 14px;
+      padding: 12px;
+      width: 280px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .nl-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .nl-brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #fde68a;
+    }
+    .nl-close-btn {
+      background: transparent;
+      border: none;
+      color: #a8a29e;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      padding: 4px;
+      border-radius: 6px;
+    }
+    .nl-close-btn:hover {
+      color: #fff;
+      background: rgba(255,255,255,0.08);
+    }
+    .nl-novel-badge {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      color: #fef3c7;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .nl-novel-badge.empty {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.1);
+      color: #a8a29e;
+    }
+    .nl-btn-row {
+      display: flex;
+      gap: 6px;
+    }
+    .nl-btn {
+      flex: 1;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.06);
+      color: #fafaf9;
+      padding: 8px 10px;
+      border-radius: 9px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .nl-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .nl-btn.primary {
+      background: linear-gradient(135deg, #d97706, #b45309);
+      border-color: #f59e0b;
+      color: #fff;
+    }
+    .nl-btn.primary:hover {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+    }
+    .nl-btn.danger {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+    }
+    .nl-btn.active {
+      background: rgba(245, 158, 11, 0.22);
+      border-color: #f59e0b;
+      color: #fde68a;
+    }
+    .nl-status {
+      font-size: 11.5px;
+      color: #d6d3d1;
+      line-height: 1.4;
+    }
+    .nl-status.error {
+      color: #fca5a5;
+    }
+    .nl-modal {
+      position: fixed;
+      right: 18px;
+      bottom: 76px;
+      width: 340px;
+      max-height: 60vh;
+      overflow-y: auto;
+      background: #18181b;
+      color: #fafaf9;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
+      z-index: 2147483647;
+    }
+    .nl-modal-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fde68a;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .nl-modal-body {
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: #f5f5f4;
+      white-space: pre-wrap;
+    }
+  `;
+
+  function ensureMounted() {
+    if (hostEl && hostEl.isConnected) return;
+    hostEl = document.createElement('div');
+    hostEl.id = 'novellens-toolbar-host';
+    shadow = hostEl.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = TOOLBAR_CSS;
+    shadow.appendChild(style);
+
+    const container = document.createElement('div');
+    container.className = 'nl-dock';
+    shadow.appendChild(container);
+
+    document.documentElement.appendChild(hostEl);
+  }
+
+  function render() {
+    if (!shadow) return;
+    const dock = shadow.querySelector('.nl-dock');
+    if (!dock) return;
+    dock.textContent = '';
+
+    if (collapsed) {
+      const pill = document.createElement('button');
+      pill.className = 'nl-pill';
+      pill.title = 'Mở thanh công cụ dịch Light Novel (NovelLens AI)';
+
+      const dot = document.createElement('span');
+      dot.className = `nl-dot ${state.status}`;
+      pill.appendChild(dot);
+
+      const label = document.createElement('span');
+      if (state.status === 'translating') {
+        label.textContent = state.progressText || 'Đang dịch...';
+      } else if (state.status === 'translated') {
+        label.textContent = 'NovelLens ✓';
+      } else {
+        label.textContent = 'NovelLens AI';
+      }
+      pill.appendChild(label);
+
+      pill.addEventListener('click', () => {
+        collapsed = false;
+        render();
+      });
+      dock.appendChild(pill);
+      return;
+    }
+
+    const panel = document.createElement('div');
+    panel.className = 'nl-panel';
+
+    // Header
+    const header = document.createElement('div');
+    header.className = 'nl-header';
+    const brand = document.createElement('div');
+    brand.className = 'nl-brand';
+    const dot = document.createElement('span');
+    dot.className = `nl-dot ${state.status}`;
+    brand.appendChild(dot);
+    const brandText = document.createElement('span');
+    brandText.textContent = 'NovelLens AI';
+    brand.appendChild(brandText);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'nl-close-btn';
+    closeBtn.textContent = '—';
+    closeBtn.title = 'Thu gọn';
+    closeBtn.addEventListener('click', () => {
+      collapsed = true;
+      render();
+    });
+    header.append(brand, closeBtn);
+    panel.appendChild(header);
+
+    // Active novel badge
+    const badge = document.createElement('div');
+    badge.className = `nl-novel-badge${state.novelTitle ? '' : ' empty'}`;
+    badge.textContent = state.novelTitle
+      ? `📖 ${state.novelTitle}`
+      : 'Chưa gắn truyện (mở icon tiện ích để tìm ngữ cảnh)';
+    badge.title = badge.textContent;
+    panel.appendChild(badge);
+
+    // Primary action row
+    const mainRow = document.createElement('div');
+    mainRow.className = 'nl-btn-row';
+
+    if (state.status === 'translating') {
+      const stopBtn = document.createElement('button');
+      stopBtn.className = 'nl-btn danger';
+      stopBtn.textContent = 'Dừng dịch';
+      stopBtn.addEventListener('click', () => callbacks.onStop?.());
+      mainRow.appendChild(stopBtn);
+    } else if (state.status === 'translated') {
+      const restoreBtn = document.createElement('button');
+      restoreBtn.className = 'nl-btn';
+      restoreBtn.textContent = 'Xem bản gốc';
+      restoreBtn.addEventListener('click', () => callbacks.onRestore?.());
+      mainRow.appendChild(restoreBtn);
+
+      const retranslateBtn = document.createElement('button');
+      retranslateBtn.className = 'nl-btn primary';
+      retranslateBtn.textContent = 'Dịch lại';
+      retranslateBtn.addEventListener('click', () => callbacks.onTranslate?.({ forceFresh: true }));
+      mainRow.appendChild(retranslateBtn);
+    } else {
+      const translateBtn = document.createElement('button');
+      translateBtn.className = 'nl-btn primary';
+      translateBtn.textContent = 'Dịch chương này';
+      translateBtn.addEventListener('click', () => callbacks.onTranslate?.({}));
+      mainRow.appendChild(translateBtn);
+    }
+    panel.appendChild(mainRow);
+
+    // Gemini Web row (0 API quota — works with Gemini Free / Pro / Ultra)
+    const ultraRow = document.createElement('div');
+    ultraRow.className = 'nl-btn-row';
+    const ultraBtn = document.createElement('button');
+    ultraBtn.className = 'nl-btn active';
+    ultraBtn.textContent = '💎 Dịch với Gemini';
+    ultraBtn.title = 'Dịch cả chương qua Gemini Web (Free/Pro/Ultra — 0 tốn quota API)';
+    ultraBtn.addEventListener('click', () => callbacks.onSendGeminiUltra?.({}));
+
+    const pullBtn = document.createElement('button');
+    pullBtn.className = `nl-btn${state.autoPullBack ? ' active' : ''}`;
+    pullBtn.style.flex = '0 0 auto';
+    pullBtn.textContent = 'Đắp về';
+    pullBtn.title = state.autoPullBack
+      ? 'Đang BẬT tự động đắp bản dịch từ Gemini lên trang (bấm để tắt)'
+      : 'Đang TẮT tự động đắp bản dịch lên trang (bấm để bật)';
+    pullBtn.addEventListener('click', () => callbacks.onToggleAutoPullBack?.(!state.autoPullBack));
+
+    ultraRow.append(ultraBtn, pullBtn);
+    panel.appendChild(ultraRow);
+
+    // Mode switch & Picker row
+    const modeRow = document.createElement('div');
+    modeRow.className = 'nl-btn-row';
+
+    const replaceBtn = document.createElement('button');
+    replaceBtn.className = `nl-btn${state.displayMode === 'replace' ? ' active' : ''}`;
+    replaceBtn.textContent = 'Thay thế';
+    replaceBtn.addEventListener('click', () => callbacks.onChangeMode?.('replace'));
+
+    const bilingualBtn = document.createElement('button');
+    bilingualBtn.className = `nl-btn${state.displayMode === 'bilingual' ? ' active' : ''}`;
+    bilingualBtn.textContent = 'Song ngữ';
+    bilingualBtn.addEventListener('click', () => callbacks.onChangeMode?.('bilingual'));
+
+    const pickBtn = document.createElement('button');
+    pickBtn.className = 'nl-btn';
+    pickBtn.textContent = 'Chọn vùng';
+    pickBtn.title = 'Chọn thủ công khung chứa nội dung chương truyện';
+    pickBtn.addEventListener('click', () => callbacks.onPickRegion?.());
+
+    modeRow.append(replaceBtn, bilingualBtn, pickBtn);
+    panel.appendChild(modeRow);
+
+    // Progress or error feedback
+    if (state.errorText) {
+      const errEl = document.createElement('div');
+      errEl.className = 'nl-status error';
+      errEl.textContent = state.errorText;
+      panel.appendChild(errEl);
+    } else if (state.progressText) {
+      const progEl = document.createElement('div');
+      progEl.className = 'nl-status';
+      progEl.textContent = state.progressText;
+      panel.appendChild(progEl);
+    }
+
+    dock.appendChild(panel);
+  }
+
+  function showSelectionResult(title, bodyText) {
+    ensureMounted();
+    const old = shadow.querySelector('.nl-modal');
+    if (old) old.remove();
+
+    const modal = document.createElement('div');
+    modal.className = 'nl-modal';
+
+    const head = document.createElement('div');
+    head.className = 'nl-modal-title';
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = title;
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'nl-close-btn';
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => modal.remove());
+    head.append(titleSpan, closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'nl-modal-body';
+    body.textContent = bodyText;
+
+    modal.append(head, body);
+    shadow.appendChild(modal);
+  }
+
+  function init(cbs = {}) {
+    callbacks = cbs;
+    ensureMounted();
+    render();
+  }
+
+  function setVisible(visible) {
+    if (!visible) {
+      if (hostEl && hostEl.isConnected) hostEl.remove();
+      hostEl = null;
+      shadow = null;
+      return;
+    }
+    ensureMounted();
+    render();
+  }
+
+  function update(partialState = {}) {
+    state = { ...state, ...partialState };
+    if (partialState.expand) {
+      collapsed = false;
+    }
+    render();
+  }
+
+  window.NovelLens.Toolbar = {
+    init,
+    setVisible,
+    update,
+    showSelectionResult
+  };
+})();
