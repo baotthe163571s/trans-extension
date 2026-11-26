@@ -274,8 +274,10 @@ function renderState() {
   $('geminiOpenModeSelect').value = settings.geminiOpenMode || 'popup';
   $('geminiResetEveryInput').value = settings.geminiResetEvery || 3;
   $('chkAutoPasteSend').checked = settings.geminiAutoPasteSend !== false;
-  $('chkAutoNextChapter').checked = Boolean(settings.geminiAutoOnNextChapter);
   $('chkAutoPullBack').checked = settings.geminiAutoPullBack !== false;
+  $('chkAutoDetectNav').checked = settings.autoDetectChapterNav !== false;
+  $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
+  $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -538,18 +540,34 @@ function wireEvents() {
     }
   });
 
+  // Mutually exclusive switches: turning on Auto Gemini turns off Auto API, and vice versa
+  $('chkAutoTranslateGemini').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      $('chkAutoTranslateApi').checked = false;
+    }
+  });
+  $('chkAutoTranslateApi').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      $('chkAutoTranslateGemini').checked = false;
+    }
+  });
+
   $('btnSaveSettings').addEventListener('click', async () => {
     try {
       const gemUrl = $('geminiGemUrlInput').value.trim() || 'https://gemini.google.com/app';
       const openMode = $('geminiOpenModeSelect').value || 'popup';
       const resetEvery = Math.max(1, Math.min(20, Number($('geminiResetEveryInput').value) || 3));
+      const autoGemini = $('chkAutoTranslateGemini').checked;
+      const autoApi = !autoGemini && $('chkAutoTranslateApi').checked;
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         geminiGemUrl: gemUrl,
         geminiOpenMode: openMode,
         geminiResetEvery: resetEvery,
         geminiAutoPasteSend: $('chkAutoPasteSend').checked,
-        geminiAutoOnNextChapter: $('chkAutoNextChapter').checked,
         geminiAutoPullBack: $('chkAutoPullBack').checked,
+        autoDetectChapterNav: $('chkAutoDetectNav').checked,
+        autoTranslateGemini: autoGemini,
+        autoTranslateApi: autoApi,
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,

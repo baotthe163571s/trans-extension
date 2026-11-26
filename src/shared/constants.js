@@ -90,8 +90,11 @@ export const DEFAULT_SETTINGS = {
   geminiOpenMode: 'popup', // 'popup' (side-panel-like docked window) | 'tab' (single reused tab)
   geminiResetEvery: 3,
   geminiAutoPasteSend: true,
-  geminiAutoOnNextChapter: false,
   geminiAutoPullBack: true,
+  // Automation on Next / Back chapter
+  autoDetectChapterNav: true,
+  autoTranslateGemini: false,
+  autoTranslateApi: false,
   // Future manga feature flags (architecture ready)
   mangaFeatureEnabled: false,
   mangaMaskMode: 'blur'

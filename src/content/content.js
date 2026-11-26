@@ -521,7 +521,7 @@
     return /(\/|^)(chapter|chap|ch|chuong|episode|ep|c)[-_/\s]?\d+/i.test(url);
   }
 
-  function scheduleAutoSendIfEnabled() {
+  function scheduleAutoTranslateIfEnabled() {
     const currentUrl = window.location.href;
     if (!isChapterLikeUrl(currentUrl) || currentUrl === lastAutoSentUrl) return;
 
@@ -531,31 +531,37 @@
         const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
           url: window.location.href
         });
-        if (!state?.settings?.geminiAutoOnNextChapter) return;
+        const s = state?.settings;
+        if (!s || s.autoDetectChapterNav === false) return;
+        if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
         if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
 
         const { items } = Extractor.extractParagraphNodes(customContainer);
         if (items.length < 3) return;
 
         lastAutoSentUrl = currentUrl;
-        await sendChapterToGeminiUltra({});
+        if (s.autoTranslateGemini) {
+          await sendChapterToGeminiUltra({});
+        } else if (s.autoTranslateApi) {
+          await startTranslation({});
+        }
       } catch (err) {
-        console.warn('[NovelLens] Auto-send on next chapter skipped:', err);
+        console.warn('[NovelLens] Auto-translate on chapter navigation skipped:', err);
       }
     }, 1400);
   }
 
-  // Trigger on initial chapter load (e.g. classic multi-page Next Chapter click)
-  scheduleAutoSendIfEnabled();
+  // Trigger on initial chapter load (classic Next/Back page reload)
+  scheduleAutoTranslateIfEnabled();
 
-  // Watch for SPA / Next.js chapter transitions (e.g. Novellunar)
+  // Watch for SPA / Next.js chapter transitions & browser Back/Forward (e.g. Novellunar)
   const checkUrlChange = () => {
     if (window.location.href !== lastObservedUrl) {
       lastObservedUrl = window.location.href;
       customContainer = null;
       Renderer.restoreOriginal({ clearMemory: true });
       refreshStateAndToolbar();
-      scheduleAutoSendIfEnabled();
+      scheduleAutoTranslateIfEnabled();
     }
   };
   window.addEventListener('popstate', checkUrlChange);

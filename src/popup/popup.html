@@ -173,18 +173,40 @@
           </span>
         </label>
 
-        <label class="switch-row" for="chkAutoNextChapter">
-          <span class="switch-label">Tự gửi sang Gemini khi sang chương mới</span>
-          <span class="switch">
-            <input type="checkbox" id="chkAutoNextChapter" />
-            <span class="switch-slider"></span>
-          </span>
-        </label>
-
         <label class="switch-row" for="chkAutoPullBack">
           <span class="switch-label">Tự kéo bản dịch Gemini đắp lên trang truyện</span>
           <span class="switch">
             <input type="checkbox" id="chkAutoPullBack" />
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-label">⚡ Tự động khi chuyển chương (Next / Back)</span>
+        </div>
+
+        <label class="switch-row" for="chkAutoDetectNav">
+          <span class="switch-label">Bắt sự kiện chuyển trang (Next / Back chương)</span>
+          <span class="switch">
+            <input type="checkbox" id="chkAutoDetectNav" />
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+
+        <label class="switch-row" for="chkAutoTranslateGemini">
+          <span class="switch-label">Tự động dịch với Gemini (0 tốn API)</span>
+          <span class="switch">
+            <input type="checkbox" id="chkAutoTranslateGemini" />
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+
+        <label class="switch-row" for="chkAutoTranslateApi">
+          <span class="switch-label">Tự động dịch với API</span>
+          <span class="switch">
+            <input type="checkbox" id="chkAutoTranslateApi" />
             <span class="switch-slider"></span>
           </span>
         </label>
