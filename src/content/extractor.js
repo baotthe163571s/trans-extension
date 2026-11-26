@@ -300,8 +300,12 @@
       if (!customContainer && el.closest(EXCLUDED_ANCESTOR_SELECTOR)) continue;
       // Avoid nested block duplication (e.g. <p> inside <blockquote>)
       if (el.tagName === 'BLOCKQUOTE' && el.querySelector('p')) continue;
-      // Avoid link-only navigation paragraphs
-      const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      // Avoid link-only navigation paragraphs (preserve internal line breaks for single-block chapters)
+      const text = (el.innerText || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
       if (!isTranslatableText(text)) continue;
 
       const links = el.querySelectorAll('a');

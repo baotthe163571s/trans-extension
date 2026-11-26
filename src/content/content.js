@@ -345,6 +345,14 @@
   let lastUltraItems = [];
 
   function parseIndexedUltraResponse(rawText, expectedCount) {
+    const cleanedFull = rawText.replace(/(^|\n)\s*\[P\d+\]\s*/g, '$1').trim();
+
+    // If the site renders the entire chapter inside 1 single DOM block (e.g. Novellunar pre-line div),
+    // keep ALL translated paragraphs intact instead of slicing only the first block!
+    if (expectedCount === 1) {
+      return cleanedFull ? { 0: cleanedFull } : {};
+    }
+
     const map = {};
     const regex = /\[P(\d+)\]\s*([\s\S]*?)(?=(?:\n\s*\[P\d+\])|$)/g;
     let match;
@@ -359,14 +367,19 @@
       return map;
     }
 
-    // Fallback: line-by-line paragraph alignment if Gemini omitted [P0] markers
-    const blocks = rawText
+    // Fallback: paragraph alignment if Gemini omitted [P0] markers
+    const blocks = cleanedFull
       .split(/\n{2,}/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0 && !/^(-{3,}|={3,})$/.test(s));
     const fallbackMap = {};
     for (let i = 0; i < Math.min(blocks.length, expectedCount); i++) {
-      fallbackMap[i] = blocks[i];
+      // If there are leftover blocks at the last DOM element, append them so nothing is lost
+      if (i === expectedCount - 1 && blocks.length > expectedCount) {
+        fallbackMap[i] = blocks.slice(i).join('\n\n');
+      } else {
+        fallbackMap[i] = blocks[i];
+      }
     }
     return fallbackMap;
   }
