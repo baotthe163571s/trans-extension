@@ -349,6 +349,10 @@ async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCou
 }
 
 async function handleOpenGeminiUltra(payload = {}, sender = null) {
+  const sourceDomain = extractNormalizedDomain(payload.pageUrl || sender?.tab?.url || '');
+  if (sourceDomain) {
+    await saveSettings({ activeReadingDomain: sourceDomain, lastAutoDisableNote: '' });
+  }
   const settings = await getSettings();
   const gemUrl = (payload.gemUrl || settings.geminiGemUrl || 'https://gemini.google.com/app').trim();
   const openMode = payload.openMode || settings.geminiOpenMode || 'popup';

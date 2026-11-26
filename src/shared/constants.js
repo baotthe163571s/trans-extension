@@ -91,10 +91,15 @@ export const DEFAULT_SETTINGS = {
   geminiResetEvery: 3,
   geminiAutoPasteSend: true,
   geminiAutoPullBack: true,
-  // Automation on Next / Back chapter
+  // Automation on Next / Back chapter & Domain Guard (0 API quota)
+  extensionEnabled: true,
+  readerType: 'web-novel', // 'web-novel' | 'manga'
   autoDetectChapterNav: true,
   autoTranslateGemini: false,
   autoTranslateApi: false,
+  autoDisableOnDomainChange: true,
+  activeReadingDomain: '',
+  lastAutoDisableNote: '',
   // Future manga feature flags (architecture ready)
   mangaFeatureEnabled: false,
   mangaMaskMode: 'blur'

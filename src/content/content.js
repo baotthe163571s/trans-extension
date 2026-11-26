@@ -80,7 +80,7 @@
         url: window.location.href
       });
       const { settings, activeNovel } = cachedState;
-      const show = settings.showFloatingToolbar !== false;
+      const show = settings.extensionEnabled !== false && settings.showFloatingToolbar !== false;
       Toolbar.setVisible(show);
       if (show) {
         const stats = Renderer.getStats();
@@ -476,7 +476,8 @@
     const copied = await copyTextToClipboard(fullText);
     const openRes = await sendBackgroundMessage(ACTIONS.OPEN_GEMINI_ULTRA, {
       forceFresh,
-      promptText: fullText
+      promptText: fullText,
+      pageUrl: window.location.href
     });
     const freshNote = openRes.startedFreshChat ? ' (đã mở chat mới)' : '';
     const statusMsg = openRes.pullingBack
@@ -546,7 +547,8 @@
           url: window.location.href
         });
         const s = state?.settings;
-        if (!s || s.autoDetectChapterNav === false) return;
+        if (!s || s.extensionEnabled === false || s.readerType === 'manga') return;
+        if (s.autoDetectChapterNav === false) return;
         if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
         if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
 

@@ -9,6 +9,7 @@ import {
   TARGET_LANGUAGES,
   TRANSLATION_STYLES
 } from '../shared/constants.js';
+import { extractNormalizedDomain } from '../shared/dom-utils.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -235,6 +236,30 @@ function renderState() {
   if (!appState) return;
   const { settings, novels, activeNovel, isSiteBound } = appState;
 
+  // Master Power Switch & Domain Auto-Disable Notice
+  const enabled = settings.extensionEnabled !== false;
+  $('chkExtensionEnabled').checked = enabled;
+  const powerLabel = $('powerLabel');
+  powerLabel.textContent = enabled ? 'Bật' : 'Tắt';
+  powerLabel.className = `power-label ${enabled ? 'on' : 'off'}`;
+  $('pausedNotice').classList.toggle('hidden', enabled);
+
+  const note = settings.lastAutoDisableNote || '';
+  $('domainGuardBanner').classList.toggle('hidden', !note);
+  $('domainGuardText').textContent = note;
+
+  const domain = extractNormalizedDomain(currentTab?.url || '');
+  const domainPill = $('currentDomainPill');
+  domainPill.textContent = domain || 'Trang cục bộ';
+
+  // Step 1: Web Novel vs Trans Truyện Tranh (Coming Soon)
+  const readerType = settings.readerType === 'manga' ? 'manga' : 'web-novel';
+  $('typeWebNovelBtn').classList.toggle('active', readerType === 'web-novel');
+  $('typeMangaBtn').classList.toggle('active', readerType === 'manga');
+  $('mangaComingSoonBox').classList.toggle('hidden', readerType !== 'manga');
+  $('webNovelWorkspace').classList.toggle('hidden', readerType === 'manga');
+  $('webNovelWorkspace').classList.toggle('disabled-dim', !enabled);
+
   // API key banner stays hidden by default since Gemini Web mode requires no API key
   $('apiKeyBanner').classList.add('hidden');
 
@@ -277,6 +302,7 @@ function renderState() {
   $('chkAutoDetectNav').checked = settings.autoDetectChapterNav !== false;
   $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
   $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
+  $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -335,6 +361,38 @@ async function loadState() {
 }
 
 function wireEvents() {
+  // Master Power Switch (Bật / Tắt tiện ích)
+  const applyMasterPower = async (enabled) => {
+    const domain = extractNormalizedDomain(currentTab?.url || '');
+    const patch = {
+      extensionEnabled: enabled,
+      lastAutoDisableNote: ''
+    };
+    if (enabled && domain) {
+      patch.activeReadingDomain = domain;
+    }
+    await sendBg(ACTIONS.SAVE_SETTINGS, patch);
+    await loadState();
+    sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+  };
+
+  $('chkExtensionEnabled').addEventListener('change', (e) => {
+    applyMasterPower(Boolean(e.target.checked));
+  });
+
+  $('btnReenableDomain').addEventListener('click', () => {
+    applyMasterPower(true);
+  });
+
+  // Step 1: Reader type selector (Web Novel vs Trans Truyện Tranh Coming Soon)
+  const setReaderType = async (type) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { readerType: type });
+    await loadState();
+  };
+  $('typeWebNovelBtn').addEventListener('click', () => setReaderType('web-novel'));
+  $('typeMangaBtn').addEventListener('click', () => setReaderType('manga'));
+  $('btnBackToWebNovel').addEventListener('click', () => setReaderType('web-novel'));
+
   // Tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -474,13 +532,17 @@ function wireEvents() {
       await navigator.clipboard.writeText(res.data.fullText);
 
       const openRes = await sendBg(ACTIONS.OPEN_GEMINI_ULTRA, {
-        promptText: res.data.fullText
+        promptText: res.data.fullText,
+        sourceTabId: currentTab?.id || null,
+        pageUrl: currentTab?.url || ''
       });
       const fresh = openRes.startedFreshChat ? ' (đã tạo chat mới)' : '';
       setPageStatus(
-        openRes.autoSent
-          ? `✓ Đã tự dán & gửi ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh}!`
-          : `✓ Đã copy ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh} → Dán Ctrl+V vào Gemini Ultra!`
+        openRes.pullingBack
+          ? `⏳ Đã gửi ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh} — đang đắp trực tiếp lên trang!`
+          : openRes.autoSent
+            ? `✓ Đã tự dán & gửi ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh}!`
+            : `✓ Đã copy ${res.data.count} đoạn (${openRes.sendCount}/${openRes.resetEvery})${fresh} → Dán Ctrl+V vào Gemini!`
       );
     } catch (err) {
       setPageStatus(err.message, true);
@@ -582,6 +644,7 @@ function wireEvents() {
         autoDetectChapterNav: $('chkAutoDetectNav').checked,
         autoTranslateGemini: autoGemini,
         autoTranslateApi: autoApi,
+        autoDisableOnDomainChange: $('chkAutoDisableDomain').checked,
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,
