@@ -685,15 +685,60 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+const MANGA_REFERER_RULE_ID = 9001;
+let lastRefererOrigin = '';
+
+async function setMangaFetchRefererRule(pageUrl) {
+  if (!pageUrl || !chrome?.declarativeNetRequest?.updateSessionRules) return;
+  let origin = '';
+  try {
+    const u = new URL(pageUrl);
+    if (!/^https?:$/i.test(u.protocol)) return;
+    origin = `${u.origin}/`;
+  } catch {
+    return;
+  }
+  if (!origin || origin === lastRefererOrigin) return;
+
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [MANGA_REFERER_RULE_ID],
+      addRules: [
+        {
+          id: MANGA_REFERER_RULE_ID,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [{ header: 'Referer', operation: 'set', value: origin }]
+          },
+          condition: {
+            initiatorDomains: [chrome.runtime.id],
+            excludedRequestDomains: ['generativelanguage.googleapis.com', 'gemini.google.com'],
+            resourceTypes: ['xmlhttprequest', 'other', 'image']
+          }
+        }
+      ]
+    });
+    lastRefererOrigin = origin;
+    appendDebugLog('REFERER_RULE', `set Referer=${origin}`);
+  } catch (err) {
+    appendDebugLog('REFERER_RULE_ERR', err?.message || String(err));
+  }
+}
+
 async function fetchImageAsDataUrl(
   imageUrl,
-  { maxWidth = 960, quality = 0.78, grayscaleForAi = false, allowSlice = false } = {}
+  { maxWidth = 960, quality = 0.78, grayscaleForAi = false, allowSlice = false, pageUrl = '' } = {}
 ) {
   if (!imageUrl || typeof imageUrl !== 'string') {
     throw new Error('Thiếu URL ảnh để tải.');
   }
   if (imageUrl.startsWith('data:image/')) {
     return { dataUrl: imageUrl, aiDataUrl: imageUrl, aiSlices: null, mimeType: 'image/jpeg' };
+  }
+
+  if (pageUrl) {
+    await setMangaFetchRefererRule(pageUrl);
   }
 
   const res = await fetch(imageUrl, { credentials: 'include' });
@@ -1296,6 +1341,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   const grayscaleForAi = settings.mangaGrayscaleForAi !== false;
 
   const fetchBatchImages = async (urls) => {
+    let loggedFetchErr = false;
     const results = await Promise.all(
       urls.map(async (src) => {
         try {
@@ -1303,7 +1349,8 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
             maxWidth: 960,
             quality: 0.78,
             grayscaleForAi,
-            allowSlice: true
+            allowSlice: true,
+            pageUrl
           });
           return {
             src,
@@ -1314,8 +1361,20 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
             isBlankPanel: Boolean(res.isBlankPanel)
           };
         } catch (err) {
+          if (!loggedFetchErr) {
+            loggedFetchErr = true;
+            appendDebugLog('FETCH_ERR', `${err?.message || err} url=${String(src).slice(0, 100)}`);
+          }
           console.warn('[NovelLens] Failed to fetch manga image:', src, err);
-          return { src, dataUrl: null, aiDataUrl: null, aiSlices: null, fullHeight: 0, isBlankPanel: false };
+          return {
+            src,
+            dataUrl: null,
+            aiDataUrl: null,
+            aiSlices: null,
+            fullHeight: 0,
+            isBlankPanel: false,
+            error: err?.message || String(err)
+          };
         }
       })
     );
@@ -1757,7 +1816,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.FETCH_IMAGE_DATA_URL: {
         const result = await fetchImageAsDataUrl(payload.url, {
           maxWidth: payload.maxWidth || 960,
-          quality: payload.quality || 0.78
+          quality: payload.quality || 0.78,
+          pageUrl: payload.pageUrl || sender?.tab?.url || ''
         });
         return { ok: true, data: result };
       }
