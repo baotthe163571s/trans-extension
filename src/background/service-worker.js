@@ -682,9 +682,9 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
   const swSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   try {
-    // Step 1: Wait (from Service Worker!) until Gemini editor exists in DOM
+    // Step 1: Wait (from Service Worker!) until Gemini editor exists in DOM (up to 18s for background tab reloads)
     let editorReady = false;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 60; i++) {
       const check = await chrome.scripting.executeScript({
         target: { tabId },
         func: () =>
@@ -698,7 +698,7 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
         editorReady = true;
         break;
       }
-      await swSleep(250);
+      await swSleep(300);
     }
     if (!editorReady) return { autoSent: false, reason: 'no-editor' };
 
@@ -932,10 +932,17 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
   }
 
   if (startedFreshChat) {
-    await waitForTabComplete(targetTabId, 15000);
+    await waitForTabComplete(targetTabId, 20000);
+    // Give Gemini SPA a brief moment to clear old model-response nodes after URL navigation
+    const clearStart = Date.now();
+    while (Date.now() - clearStart < 6000) {
+      const snap = await readGeminiSnapshot(targetTabId);
+      if (snap.ok && snap.count === 0) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
 
-  const prevSnap = startedFreshChat ? { count: 0 } : await readGeminiSnapshot(targetTabId);
+  const prevSnap = await readGeminiSnapshot(targetTabId);
   const sendRes = await autoAttachImagesAndSendToGeminiTab(targetTabId, imageDataUrls, promptText);
   if (!sendRes.autoSent) {
     throw new Error(
@@ -969,8 +976,10 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
 
 /**
  * Full chapter Manga translation job orchestrated inside the Service Worker:
+ * - Keeps MV3 Service Worker alive across long 50-100+ image chapters via periodic keepalive
  * - Keeps running seamlessly even when user switches to other browser tabs
  * - Pre-fetches & compresses the next batch in parallel while Gemini translates the current batch
+ * - Auto-retries a failed batch once (with a fresh chat) and never aborts the rest of the chapter on a transient error
  * - Streams each translated batch back to the manga tab via CONTENT_APPLY_MANGA_BATCH
  */
 async function runMangaChapterJob(sourceTabId, payload = {}) {
@@ -999,6 +1008,11 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     translatedRegions: 0
   };
   activeMangaJobs.set(sourceTabId, job);
+
+  // MV3 Service Worker keepalive: prevents Chrome from terminating long 5+ minute chapter jobs (~26+ images)
+  const keepaliveTimer = setInterval(() => {
+    chrome.runtime.getPlatformInfo(() => {});
+  }, 20000);
 
   const notifyTab = (msg) => {
     chrome.tabs
@@ -1094,17 +1108,30 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         continue;
       }
 
-      const batchRes = await handleTranslateMangaBatchUltra(
-        {
-          imageDataUrls: validBatch.map((b) => b.dataUrl),
-          sourceLang: settings.mangaSourceLang || 'auto',
-          targetLang: settings.mangaTargetLang || 'vi',
-          novelProfile: activeNovel,
-          pageUrl,
-          shouldAbort: () => job.abort
-        },
-        { tab: { id: sourceTabId, url: pageUrl } }
-      );
+      let batchRes = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (job.abort) break;
+        try {
+          batchRes = await handleTranslateMangaBatchUltra(
+            {
+              imageDataUrls: validBatch.map((b) => b.dataUrl),
+              sourceLang: settings.mangaSourceLang || 'auto',
+              targetLang: settings.mangaTargetLang || 'vi',
+              novelProfile: activeNovel,
+              pageUrl,
+              forceFresh: attempt > 0, // Retry once with a fresh Gemini chat if first attempt glitched
+              shouldAbort: () => job.abort
+            },
+            { tab: { id: sourceTabId, url: pageUrl } }
+          );
+          break;
+        } catch (batchErr) {
+          console.warn(`[NovelLens] Manga batch ${bIdx + 1} attempt ${attempt + 1} failed:`, batchErr);
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
+      }
 
       if (job.abort || batchRes?.aborted) break;
 
@@ -1115,7 +1142,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         const entry = validBatch[i];
         const match = parsedList.find((p) => p.imageIndex === i) || parsedList[i];
         const regions = Array.isArray(match?.regions) ? match.regions : [];
-        cachedMap[entry.src] = regions;
+        if (batchRes) {
+          cachedMap[entry.src] = regions;
+        }
         job.translatedRegions += regions.length;
         renderedItems.push({ src: entry.src, dataUrl: entry.dataUrl, regions });
       }
@@ -1154,6 +1183,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       finished: true
     });
   } finally {
+    clearInterval(keepaliveTimer);
     job.running = false;
   }
 }
