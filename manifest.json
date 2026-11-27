@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "NovelLens AI — Dịch Light Novel theo ngữ cảnh",
   "short_name": "NovelLens AI",
-  "version": "1.0.0",
-  "description": "Dịch truyện chữ (Light Novel) mượt mà theo ngữ cảnh bằng Google Gemini & Search Grounding: giữ đúng giọng điệu, xưng hô và tên nhân vật.",
+  "version": "2.0.0",
+  "description": "Dịch truyện chữ (Light Novel) và Truyện tranh (Manga/Manhwa/Webtoon) mượt mà theo ngữ cảnh bằng Google Gemini (0 tốn API).",
   "icons": {
     "16": "assets/icon16.png",
     "48": "assets/icon48.png",
