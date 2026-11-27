@@ -1000,7 +1000,8 @@
           sendBackgroundMessage(ACTIONS.START_MANGA_CHAPTER_JOB, {
             pageUrl: window.location.href,
             imageUrls: [targetUrl],
-            forceFresh: true
+            forceFresh: true,
+            singleImageOnly: true
           }).catch((err) => {
             Toolbar.update({ status: 'error', errorText: err.message });
           });

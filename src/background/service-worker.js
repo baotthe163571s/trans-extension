@@ -933,7 +933,7 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
   const compactPrompt = Boolean(settings.mangaCompactPrompt);
   const mangaGemUrl = (settings.mangaGemUrl || settings.geminiGemUrl || 'https://gemini.google.com/app').trim();
   const mangaOpenMode = settings.mangaOpenMode || 'popup';
-  const mangaResetEvery = Math.max(1, Number(settings.mangaResetEvery) || 4);
+  const mangaResetEvery = Math.max(1, Number(payload.resetEvery || settings.mangaResetEvery) || 999);
   const mangaHideAfterFirst = settings.mangaHideAfterFirst !== false;
 
   const pipeline = new MangaTranslatorPipeline({
@@ -945,7 +945,10 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     targetLang: payload.targetLang || settings.mangaTargetLang || 'vi',
     novelProfile: payload.novelProfile || null,
     translateSfx: settings.mangaTranslateSfx !== false,
-    compactPrompt
+    compactPrompt,
+    totalChapterImages: payload.totalChapterImages || 0,
+    batchIndex: payload.batchIndex || 0,
+    totalBatches: payload.totalBatches || 0
   });
 
   const sessionRes = await ensureGeminiSessionTab(settings, {
@@ -1075,8 +1078,12 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   /**
    * Sends a batch to Gemini; if rejected (e.g. safety filter on 1 action panel) or JSON is empty,
    * automatically splits the batch in half (e.g. 4 -> 2+2 -> 1+1) to rescue all unaffected images.
+   * Uses 1 dedicated Gemini chat session per chapter (forceFresh on batch 0, no mid-chapter resets).
    */
-  const translateValidBatchWithFallback = async (validItems, { forceFresh = false } = {}) => {
+  const translateValidBatchWithFallback = async (
+    validItems,
+    { forceFresh = false, batchIndex = 0, totalBatches = 1 } = {}
+  ) => {
     if (job.abort || validItems.length === 0) return [];
 
     let batchRes = null;
@@ -1089,6 +1096,10 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
           novelProfile: activeNovel,
           pageUrl,
           forceFresh,
+          resetEvery: 999, // Keep 1 single Gemini chat for the entire chapter!
+          totalChapterImages: job.total,
+          batchIndex,
+          totalBatches,
           shouldAbort: () => job.abort
         },
         { tab: { id: sourceTabId, url: pageUrl } }
@@ -1118,16 +1129,28 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       const left = validItems.slice(0, mid);
       const right = validItems.slice(mid);
       await new Promise((r) => setTimeout(r, 800));
-      const leftOut = await translateValidBatchWithFallback(left, { forceFresh: true });
+      const leftOut = await translateValidBatchWithFallback(left, {
+        forceFresh: true,
+        batchIndex,
+        totalBatches
+      });
       if (job.abort) return leftOut;
-      const rightOut = await translateValidBatchWithFallback(right, { forceFresh: false });
+      const rightOut = await translateValidBatchWithFallback(right, {
+        forceFresh: false,
+        batchIndex,
+        totalBatches
+      });
       return [...leftOut, ...rightOut];
     }
 
     // Single image failed once -> retry once with a fresh chat if we haven't already
     if (!forceFresh) {
       await new Promise((r) => setTimeout(r, 1000));
-      return translateValidBatchWithFallback(validItems, { forceFresh: true });
+      return translateValidBatchWithFallback(validItems, {
+        forceFresh: true,
+        batchIndex,
+        totalBatches
+      });
     }
 
     return [{ src: validItems[0].src, dataUrl: validItems[0].dataUrl, regions: [], ok: false }];
@@ -1187,6 +1210,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       batches.push(pendingUrls.slice(i, i + batchSize));
     }
 
+    const isSingleImageRetry = Boolean(payload.singleImageOnly);
     let currentFetchPromise = fetchBatchImages(batches[0]);
 
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
@@ -1206,7 +1230,13 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         continue;
       }
 
-      const translatedItems = await translateValidBatchWithFallback(validBatch, { forceFresh: false });
+      // 1 Chapter = 1 Dedicated Gemini Chat: start fresh on batch 0 of each new chapter!
+      const startNewChapterChat = bIdx === 0 && !isSingleImageRetry;
+      const translatedItems = await translateValidBatchWithFallback(validBatch, {
+        forceFresh: startNewChapterChat,
+        batchIndex: bIdx,
+        totalBatches: batches.length
+      });
       if (job.abort) break;
 
       const renderedItems = [];

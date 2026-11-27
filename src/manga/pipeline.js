@@ -52,15 +52,22 @@ export class MangaTranslatorPipeline {
     targetLang = 'vi',
     novelProfile = null,
     translateSfx = true,
-    compactPrompt = false
+    compactPrompt = false,
+    totalChapterImages = 0,
+    batchIndex = 0,
+    totalBatches = 0
   } = {}) {
     const targetName = getLanguageName(targetLang);
     const contextBlock = formatNovelContextBlock(novelProfile);
+    const chapterMeta =
+      totalChapterImages > 0 && totalBatches > 0
+        ? `[Chapter: tổng ${totalChapterImages} ảnh • Lô ${batchIndex + 1}/${totalBatches}] `
+        : '';
 
     if (compactPrompt) {
       const sfxTag = translateSfx ? 'kèm chữ không bong bóng & SFX' : 'bỏ qua SFX nhỏ';
       return [
-        `Dịch ${imageCount} ảnh (imageIndex 0..${Math.max(0, imageCount - 1)}, gốc: ${sourceLang} -> ${targetName}, ${sfxTag}). Chỉ trả JSON đúng mẫu Gem.`,
+        `${chapterMeta}Dịch ${imageCount} ảnh (imageIndex 0..${Math.max(0, imageCount - 1)}, gốc: ${sourceLang} -> ${targetName}, ${sfxTag}). Chỉ trả JSON đúng mẫu Gem.`,
         contextBlock
       ]
         .filter(Boolean)
@@ -73,7 +80,7 @@ export class MangaTranslatorPipeline {
 
     return [
       `Bạn là chuyên gia dịch Manga / Manhwa / Webtoon sang ${targetName}.`,
-      `Tôi vừa đính kèm ${imageCount} ảnh liên tiếp của cùng một chương truyện theo thứ tự từ trên xuống dưới (chỉ số imageIndex từ 0 đến ${Math.max(0, imageCount - 1)}).`,
+      `${chapterMeta}Tôi vừa đính kèm ${imageCount} ảnh liên tiếp của cùng một chương truyện theo thứ tự từ trên xuống dưới (chỉ số imageIndex từ 0 đến ${Math.max(0, imageCount - 1)}).`,
       `Nhiệm vụ: Phát hiện TẤT CẢ các vùng chữ (ngôn ngữ gốc: ${sourceLang}) trên từng ảnh và dịch sang ${targetName} mượt mà, đúng ngữ cảnh, đúng xưng hô.`,
       sfxRule,
       'QUY TẮC ĐỊNH DẠNG BẮT BUỘC:',
