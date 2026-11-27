@@ -383,7 +383,11 @@ async function readGeminiSnapshot(tabId) {
         const generating = Boolean(
           document.querySelector('button[aria-label*="Stop"]') ||
             document.querySelector('button[aria-label*="Dừng"]') ||
-            document.querySelector('.stop-icon')
+            document.querySelector('button[aria-label*="Cancel"]') ||
+            document.querySelector('button[aria-label*="Hủy"]') ||
+            document.querySelector('button[data-test-id="stop-button"]') ||
+            document.querySelector('button.stop, .stop-icon, mat-icon[fonticon="stop"]') ||
+            document.querySelector('model-response:last-of-type .thinking-indicator, model-response:last-of-type mat-progress-bar')
         );
         return { ok: true, count, text, generating };
       }
@@ -837,18 +841,27 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
       }
     });
 
-    // Step 5: Poll from Service Worker (200ms) until Send button is enabled, then click
+    // Step 5: Poll from Service Worker (200ms) until Send button is enabled (never click Stop button!), then click
     for (let i = 0; i < 15; i++) {
       await swSleep(200);
       const sent = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
-          const btn =
-            document.querySelector('button.send-button:not([disabled])') ||
-            document.querySelector('button[aria-label*="Send"]:not([disabled])') ||
-            document.querySelector('button[aria-label*="Gửi"]:not([disabled])') ||
-            document.querySelector('button[data-test-id="send-button"]:not([disabled])');
-          if (btn && btn.getAttribute('aria-disabled') !== 'true') {
+          const candidates = Array.from(
+            document.querySelectorAll(
+              'button.send-button:not([disabled]), button[aria-label*="Send"]:not([disabled]), button[aria-label*="Gửi"]:not([disabled]), button[data-test-id="send-button"]:not([disabled])'
+            )
+          );
+          const btn = candidates.find((el) => {
+            if (el.getAttribute('aria-disabled') === 'true') return false;
+            const label = (el.getAttribute('aria-label') || '').toLowerCase();
+            if (/stop|dừng|cancel|hủy/.test(label)) return false;
+            if (el.classList.contains('stop') || el.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) {
+              return false;
+            }
+            return true;
+          });
+          if (btn) {
             btn.click();
             return { ok: true, method: 'button' };
           }
@@ -897,6 +910,12 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
     const hasNew = snap.count > prevCount && snap.text.length >= 2;
     if (!hasNew) continue;
 
+    // Ignore intermediate "Thinking..." placeholder text
+    if (/^(show thinking|thinking|đang suy nghĩ|hiển thị quá trình suy nghĩ)[\s.]*$/i.test(snap.text)) {
+      stableTicks = 0;
+      continue;
+    }
+
     // Fast early-exit for Manga JSON: as soon as generation stops AND valid JSON parses cleanly, return immediately!
     if (expectMangaJson && !snap.generating && snap.text.includes('}')) {
       const parsed = parseMangaBatchResponse(snap.text, expectedImageCount);
@@ -910,7 +929,9 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
       stableTicks = 0;
     } else if (!snap.generating) {
       stableTicks++;
-      if (stableTicks >= 2) {
+      // Require 6 stable ticks (~2.7s) for non-JSON responses so brief tab-switch render pauses never cut off generation
+      const requiredTicks = expectMangaJson ? 6 : 3;
+      if (stableTicks >= requiredTicks) {
         return { ok: true, text: snap.text };
       }
     }
