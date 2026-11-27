@@ -51,10 +51,22 @@ export class MangaTranslatorPipeline {
     sourceLang = 'auto',
     targetLang = 'vi',
     novelProfile = null,
-    translateSfx = true
+    translateSfx = true,
+    compactPrompt = false
   } = {}) {
     const targetName = getLanguageName(targetLang);
     const contextBlock = formatNovelContextBlock(novelProfile);
+
+    if (compactPrompt) {
+      const sfxTag = translateSfx ? 'kèm chữ không bong bóng & SFX' : 'bỏ qua SFX nhỏ';
+      return [
+        `Dịch ${imageCount} ảnh (imageIndex 0..${Math.max(0, imageCount - 1)}, gốc: ${sourceLang} -> ${targetName}, ${sfxTag}). Chỉ trả JSON đúng mẫu Gem.`,
+        contextBlock
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+
     const sfxRule = translateSfx
       ? 'BAO GỒM cả chữ tự do không có bong bóng (suy nghĩ nhân vật, lời dẫn ngoài khung, chữ viết tay/tiếng động SFX như tiếng cười, cảm thán).'
       : 'Ưu tiên thoại, suy nghĩ và lời dẫn chuyện (có hoặc không có bong bóng); có thể bỏ qua tiếng động SFX trang trí nhỏ.';

@@ -89,9 +89,9 @@ Dưới đây là kết quả **NovelLens AI v2.0** dịch trực tiếp từ b�
 
 ### Bước 1: Chuẩn bị Gem dịch chuẩn (Khuyên dùng — làm 1 lần dùng mãi mãi)
 1. Truy cập [gemini.google.com](https://gemini.google.com/app) và đăng nhập tài khoản Google của bạn (Free / Pro / Ultra đều dùng được).
-2. *(Tùy chọn để dịch hay nhất)* Tạo một **Gem** mới → mở file [`GEM_INSTRUCTIONS.md`](GEM_INSTRUCTIONS.md) trong thư mục dự án, copy toàn bộ nội dung dán vào phần hướng dẫn (Instructions) của Gem rồi lưu lại.
-3. Copy đường dẫn URL của Gem đó (hoặc dùng mặc định `https://gemini.google.com/app`).
-4. Mở popup **NovelLens AI** → vào **Web Novel → Cài đặt** → dán link vào ô **Link Gem / Trang Gemini** → bấm **Lưu cài đặt**.
+2. *(Tùy chọn để dịch hay & nhanh nhất)* Tạo **Gem** mới và nạp file hướng dẫn sẵn trong dự án:
+   - **Cho Web Novel:** copy nội dung file [`GEM_INSTRUCTIONS.md`](GEM_INSTRUCTIONS.md) dán vào phần **Instructions** của Gem, rồi dán link Gem vào tab **Cài đặt** của NovelLens AI.
+   - **Cho Truyện Tranh (Ảnh):** copy nội dung file [`GEM_MANGA_INSTRUCTIONS.md`](GEM_MANGA_INSTRUCTIONS.md) dán vào phần **Instructions** của một Gem riêng, dán link vào ô **Link Gem dịch ảnh riêng** trong màn hình **Trans Truyện Tranh** và bật công tắc **Lệnh siêu gọn** (mỗi lô ảnh chỉ gửi đúng 1 dòng lệnh, tốc độ phản hồi nhanh hơn rõ rệt!).
 
 ### Bước 2: Đọc & Dịch Truyện Tranh (Manhwa / Manga / Webtoon)
 1. Mở một chapter truyện tranh bất kỳ trên **Naver Webtoon, Kakao Webtoon, Tapas...**

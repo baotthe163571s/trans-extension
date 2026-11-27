@@ -59,6 +59,17 @@ test('buildBatchVisionPrompt requests bubble-less thoughts, floating text, and i
   assert.match(prompt, /imageIndex/);
   assert.match(prompt, /floating/);
   assert.match(prompt, /suy nghĩ/);
+
+  const compact = pipeline.buildBatchVisionPrompt({
+    imageCount: 3,
+    sourceLang: 'ko',
+    targetLang: 'vi',
+    translateSfx: true,
+    compactPrompt: true
+  });
+  assert.ok(compact.length < 180);
+  assert.match(compact, /Dịch 3 ảnh/);
+  assert.match(compact, /JSON đúng mẫu Gem/);
 });
 
 test('parseMangaBatchResponse parses markdown-fenced multi-image JSON with floating and thought kinds', () => {

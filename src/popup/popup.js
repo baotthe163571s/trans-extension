@@ -315,6 +315,8 @@ function renderState() {
   if ($('mangaBatchSizeSelect')) $('mangaBatchSizeSelect').value = String(settings.mangaBatchSize || 3);
   if ($('chkMangaTranslateSfx')) $('chkMangaTranslateSfx').checked = settings.mangaTranslateSfx !== false;
   if ($('chkMangaHideGemini')) $('chkMangaHideGemini').checked = settings.geminiHideAfterFirst !== false;
+  if ($('chkMangaCompactPrompt')) $('chkMangaCompactPrompt').checked = Boolean(settings.mangaCompactPrompt);
+  if ($('mangaGemUrlInput')) $('mangaGemUrlInput').value = settings.mangaGemUrl || '';
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -502,6 +504,15 @@ function wireEvents() {
     const val = Boolean(e.target.checked);
     await sendBg(ACTIONS.SAVE_SETTINGS, { geminiHideAfterFirst: val });
     if ($('chkHideGeminiAfterFirst')) $('chkHideGeminiAfterFirst').checked = val;
+  });
+
+  $('chkMangaCompactPrompt')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaCompactPrompt: Boolean(e.target.checked) });
+  });
+
+  $('mangaGemUrlInput')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaGemUrl: e.target.value.trim() });
+    setMangaStatus('✓ Đã lưu Link Gem dịch ảnh riêng.');
   });
 
   const runMangaTranslate = async (forceFresh = false) => {

@@ -801,6 +801,9 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     throw new Error('Không có ảnh nào trong lô để gửi lên Gemini.');
   }
 
+  const compactPrompt = Boolean(settings.mangaCompactPrompt);
+  const mangaGemUrl = (settings.mangaGemUrl || '').trim();
+
   const pipeline = new MangaTranslatorPipeline({
     style: { maskMode: settings.mangaMaskMode || 'smart' }
   });
@@ -809,11 +812,13 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     sourceLang: payload.sourceLang || settings.sourceLang || 'auto',
     targetLang: payload.targetLang || settings.targetLang || 'vi',
     novelProfile: payload.novelProfile || null,
-    translateSfx: settings.mangaTranslateSfx !== false
+    translateSfx: settings.mangaTranslateSfx !== false,
+    compactPrompt
   });
 
   const sessionRes = await ensureGeminiSessionTab(settings, {
     ...payload,
+    ...(mangaGemUrl ? { gemUrl: mangaGemUrl } : {}),
     forceFresh: Boolean(payload.forceFresh)
   });
   const { targetTabId, nextCount, resetEvery, startedFreshChat, hiddenInBackground } = sessionRes;

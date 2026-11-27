@@ -107,7 +107,9 @@ export const DEFAULT_SETTINGS = {
   mangaFeatureEnabled: true,
   mangaMaskMode: 'smart', // 'smart' | 'blur' | 'solid-fill'
   mangaBatchSize: 3,
-  mangaTranslateSfx: true
+  mangaTranslateSfx: true,
+  mangaGemUrl: '', // Optional dedicated Gem URL for Manga; falls back to geminiGemUrl
+  mangaCompactPrompt: false // Set true when user has loaded GEM_MANGA_INSTRUCTIONS.md into their Gem
 };
 
 export const STORAGE_KEYS = {
