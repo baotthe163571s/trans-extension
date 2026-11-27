@@ -28,7 +28,7 @@ import {
 import { extractNormalizedDomain } from '../shared/dom-utils.js';
 import { MangaTranslatorPipeline, parseMangaBatchResponse } from '../manga/pipeline.js';
 
-// Register right-click context menu on install/update
+// Register right-click context menus on install/update
 chrome.runtime.onInstalled.addListener(() => {
   try {
     chrome.contextMenus.removeAll(() => {
@@ -36,6 +36,11 @@ chrome.runtime.onInstalled.addListener(() => {
         id: 'novellens-translate-selection',
         title: 'Dịch đoạn này bằng NovelLens AI',
         contexts: ['selection']
+      });
+      chrome.contextMenus.create({
+        id: 'novellens-translate-single-image',
+        title: 'Dịch lại ảnh truyện này bằng NovelLens AI',
+        contexts: ['image']
       });
     });
   } catch (err) {
@@ -122,6 +127,13 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       .sendMessage(tab.id, {
         action: ACTIONS.CONTENT_TRANSLATE_SELECTION,
         text: info.selectionText
+      })
+      .catch(() => {});
+  } else if (info.menuItemId === 'novellens-translate-single-image' && tab?.id && info.srcUrl) {
+    chrome.tabs
+      .sendMessage(tab.id, {
+        action: ACTIONS.CONTENT_TRANSLATE_SINGLE_IMAGE,
+        srcUrl: info.srcUrl
       })
       .catch(() => {});
   }
@@ -625,12 +637,12 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78 } = {}) {
+async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78, grayscaleForAi = false } = {}) {
   if (!imageUrl || typeof imageUrl !== 'string') {
     throw new Error('Thiếu URL ảnh để tải.');
   }
   if (imageUrl.startsWith('data:image/')) {
-    return { dataUrl: imageUrl, mimeType: 'image/jpeg' };
+    return { dataUrl: imageUrl, aiDataUrl: imageUrl, mimeType: 'image/jpeg' };
   }
 
   const res = await fetch(imageUrl, { credentials: 'include' });
@@ -640,21 +652,38 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78 } 
   const blob = await res.blob();
   const rawMime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
 
-  // Resize oversized webtoon images using OffscreenCanvas to keep Gemini upload fast & crisp
+  // Resize oversized webtoon images using OffscreenCanvas; optionally create a high-contrast grayscale copy for AI OCR
   if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') {
     try {
       const bitmap = await createImageBitmap(blob);
       const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
       const outW = Math.max(1, Math.round(bitmap.width * scale));
       const outH = Math.max(1, Math.round(bitmap.height * scale));
-      const canvas = new OffscreenCanvas(outW, outH);
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0, outW, outH);
+
+      // Color copy for accurate Canvas bubble color sampling & artwork blur
+      const colorCanvas = new OffscreenCanvas(outW, outH);
+      const colorCtx = colorCanvas.getContext('2d');
+      colorCtx.drawImage(bitmap, 0, 0, outW, outH);
+      const colorBlob = await colorCanvas.convertToBlob({ type: 'image/jpeg', quality });
+      const colorBuf = await colorBlob.arrayBuffer();
+      const dataUrl = `data:image/jpeg;base64,${arrayBufferToBase64(colorBuf)}`;
+
+      let aiDataUrl = dataUrl;
+      if (grayscaleForAi) {
+        // Grayscale + mild contrast boost reduces false-positive red-blood filters & improves OCR clarity
+        const grayCanvas = new OffscreenCanvas(outW, outH);
+        const grayCtx = grayCanvas.getContext('2d');
+        grayCtx.filter = 'grayscale(100%) contrast(115%)';
+        grayCtx.drawImage(bitmap, 0, 0, outW, outH);
+        const grayBlob = await grayCanvas.convertToBlob({ type: 'image/jpeg', quality: Math.max(0.72, quality - 0.04) });
+        const grayBuf = await grayBlob.arrayBuffer();
+        aiDataUrl = `data:image/jpeg;base64,${arrayBufferToBase64(grayBuf)}`;
+      }
+
       bitmap.close?.();
-      const jpegBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
-      const buf = await jpegBlob.arrayBuffer();
       return {
-        dataUrl: `data:image/jpeg;base64,${arrayBufferToBase64(buf)}`,
+        dataUrl,
+        aiDataUrl,
         mimeType: 'image/jpeg',
         width: outW,
         height: outH
@@ -665,8 +694,10 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78 } 
   }
 
   const buf = await blob.arrayBuffer();
+  const dataUrl = `data:${rawMime};base64,${arrayBufferToBase64(buf)}`;
   return {
-    dataUrl: `data:${rawMime};base64,${arrayBufferToBase64(buf)}`,
+    dataUrl,
+    aiDataUrl: dataUrl,
     mimeType: rawMime
   };
 }
@@ -1020,19 +1051,86 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       .catch(() => {});
   };
 
+  const grayscaleForAi = settings.mangaGrayscaleForAi !== false;
+
   const fetchBatchImages = async (urls) => {
     const results = await Promise.all(
       urls.map(async (src) => {
         try {
-          const res = await fetchImageAsDataUrl(src, { maxWidth: 960, quality: 0.78 });
-          return { src, dataUrl: res.dataUrl };
+          const res = await fetchImageAsDataUrl(src, {
+            maxWidth: 960,
+            quality: 0.78,
+            grayscaleForAi
+          });
+          return { src, dataUrl: res.dataUrl, aiDataUrl: res.aiDataUrl || res.dataUrl };
         } catch (err) {
           console.warn('[NovelLens] Failed to fetch manga image:', src, err);
-          return { src, dataUrl: null };
+          return { src, dataUrl: null, aiDataUrl: null };
         }
       })
     );
     return results;
+  };
+
+  /**
+   * Sends a batch to Gemini; if rejected (e.g. safety filter on 1 action panel) or JSON is empty,
+   * automatically splits the batch in half (e.g. 4 -> 2+2 -> 1+1) to rescue all unaffected images.
+   */
+  const translateValidBatchWithFallback = async (validItems, { forceFresh = false } = {}) => {
+    if (job.abort || validItems.length === 0) return [];
+
+    let batchRes = null;
+    try {
+      batchRes = await handleTranslateMangaBatchUltra(
+        {
+          imageDataUrls: validItems.map((b) => b.aiDataUrl || b.dataUrl),
+          sourceLang: settings.mangaSourceLang || 'auto',
+          targetLang: settings.mangaTargetLang || 'vi',
+          novelProfile: activeNovel,
+          pageUrl,
+          forceFresh,
+          shouldAbort: () => job.abort
+        },
+        { tab: { id: sourceTabId, url: pageUrl } }
+      );
+    } catch (err) {
+      console.warn(`[NovelLens] Batch (${validItems.length} imgs) error:`, err?.message || err);
+    }
+
+    if (job.abort || batchRes?.aborted) return [];
+
+    const parsedList = Array.isArray(batchRes?.images) ? batchRes.images : [];
+    if (parsedList.length > 0) {
+      return validItems.map((entry, idx) => {
+        const match = parsedList.find((p) => p.imageIndex === idx) || parsedList[idx];
+        return {
+          src: entry.src,
+          dataUrl: entry.dataUrl,
+          regions: Array.isArray(match?.regions) ? match.regions : [],
+          ok: true
+        };
+      });
+    }
+
+    // Batch failed or returned empty/refused response -> Smart Split Fallback!
+    if (validItems.length > 1) {
+      const mid = Math.ceil(validItems.length / 2);
+      const left = validItems.slice(0, mid);
+      const right = validItems.slice(mid);
+      await new Promise((r) => setTimeout(r, 800));
+      const leftOut = await translateValidBatchWithFallback(left, { forceFresh: true });
+      if (job.abort) return leftOut;
+      const rightOut = await translateValidBatchWithFallback(right, { forceFresh: false });
+      return [...leftOut, ...rightOut];
+    }
+
+    // Single image failed once -> retry once with a fresh chat if we haven't already
+    if (!forceFresh) {
+      await new Promise((r) => setTimeout(r, 1000));
+      return translateValidBatchWithFallback(validItems, { forceFresh: true });
+    }
+
+    return [{ src: validItems[0].src, dataUrl: validItems[0].dataUrl, regions: [], ok: false }];
   };
 
   try {
@@ -1108,45 +1206,16 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         continue;
       }
 
-      let batchRes = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (job.abort) break;
-        try {
-          batchRes = await handleTranslateMangaBatchUltra(
-            {
-              imageDataUrls: validBatch.map((b) => b.dataUrl),
-              sourceLang: settings.mangaSourceLang || 'auto',
-              targetLang: settings.mangaTargetLang || 'vi',
-              novelProfile: activeNovel,
-              pageUrl,
-              forceFresh: attempt > 0, // Retry once with a fresh Gemini chat if first attempt glitched
-              shouldAbort: () => job.abort
-            },
-            { tab: { id: sourceTabId, url: pageUrl } }
-          );
-          break;
-        } catch (batchErr) {
-          console.warn(`[NovelLens] Manga batch ${bIdx + 1} attempt ${attempt + 1} failed:`, batchErr);
-          if (attempt === 0) {
-            await new Promise((r) => setTimeout(r, 1500));
-          }
-        }
-      }
+      const translatedItems = await translateValidBatchWithFallback(validBatch, { forceFresh: false });
+      if (job.abort) break;
 
-      if (job.abort || batchRes?.aborted) break;
-
-      const parsedList = Array.isArray(batchRes?.images) ? batchRes.images : [];
       const renderedItems = [];
-
-      for (let i = 0; i < validBatch.length; i++) {
-        const entry = validBatch[i];
-        const match = parsedList.find((p) => p.imageIndex === i) || parsedList[i];
-        const regions = Array.isArray(match?.regions) ? match.regions : [];
-        if (batchRes) {
-          cachedMap[entry.src] = regions;
+      for (const item of translatedItems) {
+        if (item.ok) {
+          cachedMap[item.src] = item.regions;
         }
-        job.translatedRegions += regions.length;
-        renderedItems.push({ src: entry.src, dataUrl: entry.dataUrl, regions });
+        job.translatedRegions += item.regions.length;
+        renderedItems.push({ src: item.src, dataUrl: item.dataUrl, regions: item.regions });
       }
 
       job.done += batchUrls.length;

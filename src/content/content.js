@@ -35,7 +35,8 @@
     CONTENT_STOP_MANGA_TRANSLATE: 'CONTENT_STOP_MANGA_TRANSLATE',
     CONTENT_TOGGLE_MANGA_OVERLAY: 'CONTENT_TOGGLE_MANGA_OVERLAY',
     CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY',
-    CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH'
+    CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH',
+    CONTENT_TRANSLATE_SINGLE_IMAGE: 'CONTENT_TRANSLATE_SINGLE_IMAGE'
   };
 
   let customContainer = null;
@@ -980,6 +981,33 @@
           .then(() => sendResponse({ ok: true }))
           .catch((err) => sendResponse({ ok: false, error: err.message }));
         return true;
+
+      case ACTIONS.CONTENT_TRANSLATE_SINGLE_IMAGE: {
+        const targetUrl = message.srcUrl;
+        if (targetUrl) {
+          const allImgs = Array.from(document.querySelectorAll('img'));
+          const matched = allImgs.filter((img) => {
+            const resolved = MangaExtractor ? MangaExtractor.resolveImageSrc(img) : img.currentSrc || img.src;
+            return resolved === targetUrl || img.src === targetUrl || img.currentSrc === targetUrl;
+          });
+          if (matched.length > 0) {
+            mangaSrcToElements.set(targetUrl, matched);
+          }
+          Toolbar.update({
+            status: 'translating',
+            progressText: 'Đang dịch lại riêng ảnh vừa chọn...'
+          });
+          sendBackgroundMessage(ACTIONS.START_MANGA_CHAPTER_JOB, {
+            pageUrl: window.location.href,
+            imageUrls: [targetUrl],
+            forceFresh: true
+          }).catch((err) => {
+            Toolbar.update({ status: 'error', errorText: err.message });
+          });
+        }
+        sendResponse({ ok: true });
+        return false;
+      }
 
       default:
         return false;

@@ -119,7 +119,8 @@ export const DEFAULT_SETTINGS = {
   mangaAutoDetectNav: true,
   mangaAutoTranslateGemini: false,
   mangaAutoDisableOnDomainChange: true,
-  mangaShowFloatingToolbar: true
+  mangaShowFloatingToolbar: true,
+  mangaGrayscaleForAi: true
 };
 
 export const STORAGE_KEYS = {
@@ -171,7 +172,8 @@ export const ACTIONS = {
   CONTENT_STOP_MANGA_TRANSLATE: 'CONTENT_STOP_MANGA_TRANSLATE',
   CONTENT_TOGGLE_MANGA_OVERLAY: 'CONTENT_TOGGLE_MANGA_OVERLAY',
   CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY',
-  CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH'
+  CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH',
+  CONTENT_TRANSLATE_SINGLE_IMAGE: 'CONTENT_TRANSLATE_SINGLE_IMAGE'
 };
 
 export function getLanguageName(code) {

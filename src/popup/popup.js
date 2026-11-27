@@ -558,6 +558,7 @@ function wireEvents() {
         mangaResetEvery: resetEvery,
         mangaHideAfterFirst: $('chkMangaHideGemini').checked,
         mangaCompactPrompt: $('chkMangaCompactPrompt').checked,
+        mangaGrayscaleForAi: $('chkMangaGrayscaleAi') ? $('chkMangaGrayscaleAi').checked : true,
         mangaAutoDetectNav: $('chkMangaAutoDetectNav').checked,
         mangaAutoTranslateGemini: $('chkMangaAutoTranslateGemini').checked,
         mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
