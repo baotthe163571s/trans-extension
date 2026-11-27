@@ -1512,6 +1512,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   };
 
   try {
+    // Ensure Referer header rule is active for hotlink-protected CDNs (webtoons.com, comic.naver.com, etc.)
+    await setMangaFetchRefererRule(pageUrl);
+
     // 1. Check 5-chapter LRU cache first
     const cachedMap = {};
     if (!payload.forceFresh) {
@@ -1536,7 +1539,11 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         cachedToRender.map(async (c) => {
           if (c.regions.length === 0) return { src: c.src, dataUrl: null, regions: [] };
           try {
-            const fetched = await fetchImageAsDataUrl(c.src, { maxWidth: 960, quality: 0.82 });
+            const fetched = await fetchImageAsDataUrl(c.src, {
+              maxWidth: 960,
+              quality: 0.82,
+              pageUrl
+            });
             return { src: c.src, dataUrl: fetched.dataUrl, regions: c.regions };
           } catch {
             return { src: c.src, dataUrl: null, regions: c.regions };
@@ -1567,6 +1574,8 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 
     const isSingleImageRetry = Boolean(payload.singleImageOnly);
     let currentFetchPromise = fetchBatchImages(batches[0]);
+    let totalFetchedOk = 0;
+    let lastFetchError = '';
 
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
       if (job.abort) break;
@@ -1581,9 +1590,11 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 
       const validBatch = fetchedBatch.filter((b) => Boolean(b.dataUrl));
       if (validBatch.length === 0) {
+        lastFetchError = fetchedBatch.find((b) => b.error)?.error || 'Không tải được ảnh từ trang truyện.';
         job.done += batchUrls.length;
         continue;
       }
+      totalFetchedOk += validBatch.length;
 
       // 1 Chapter = 1 Dedicated Gemini Chat: start fresh on batch 0 of each new chapter!
       const startNewChapterChat = bIdx === 0 && !isSingleImageRetry;
@@ -1618,6 +1629,18 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         total: job.total,
         translatedRegions: job.translatedRegions,
         finished: bIdx === batches.length - 1
+      });
+    }
+
+    if (!job.abort && totalFetchedOk === 0 && pendingUrls.length > 0) {
+      const msg = `Không tải được ảnh nào trên trang này (${lastFetchError || 'bị chặn truy cập ảnh'}).`;
+      appendDebugLog('JOB_FAIL_FETCH', msg);
+      notifyTab({
+        items: [],
+        done: job.done,
+        total: job.total,
+        error: msg,
+        finished: true
       });
     }
 
