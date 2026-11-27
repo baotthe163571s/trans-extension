@@ -719,10 +719,40 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78, g
         aiDataUrl = `data:image/jpeg;base64,${arrayBufferToBase64(grayBuf)}`;
       }
 
+      let isBlankPanel = false;
+      try {
+        // Fast local blank/spacer panel check (48x48 downsample, <2ms) to skip white/black transition strips
+        const sampleW = 48;
+        const sampleH = 48;
+        const sampleCanvas = new OffscreenCanvas(sampleW, sampleH);
+        const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+        sampleCtx.drawImage(bitmap, 0, 0, sampleW, sampleH);
+        const pixels = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+        let minLum = 255;
+        let maxLum = 0;
+        let highContrastEdges = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
+          if (i >= 4) {
+            const prevLum = 0.299 * pixels[i - 4] + 0.587 * pixels[i - 3] + 0.114 * pixels[i - 2];
+            if (Math.abs(lum - prevLum) > 28) highContrastEdges++;
+          }
+        }
+        // Almost uniform solid color or smooth gradient with virtually zero sharp text strokes
+        if (maxLum - minLum < 24 || highContrastEdges < 6) {
+          isBlankPanel = true;
+        }
+      } catch {
+        // ignore sampling error
+      }
+
       bitmap.close?.();
       return {
         dataUrl,
         aiDataUrl,
+        isBlankPanel,
         mimeType: 'image/jpeg',
         width: outW,
         height: outH
@@ -1197,10 +1227,15 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
             quality: 0.78,
             grayscaleForAi
           });
-          return { src, dataUrl: res.dataUrl, aiDataUrl: res.aiDataUrl || res.dataUrl };
+          return {
+            src,
+            dataUrl: res.dataUrl,
+            aiDataUrl: res.aiDataUrl || res.dataUrl,
+            isBlankPanel: Boolean(res.isBlankPanel)
+          };
         } catch (err) {
           console.warn('[NovelLens] Failed to fetch manga image:', src, err);
-          return { src, dataUrl: null, aiDataUrl: null };
+          return { src, dataUrl: null, aiDataUrl: null, isBlankPanel: false };
         }
       })
     );
@@ -1208,9 +1243,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   };
 
   /**
-   * Sends a batch to Gemini; if rejected (e.g. safety filter on 1 action panel) or JSON is empty,
+   * Sends a batch to Gemini; if rejected (e.g. safety filter on 1 action panel) or JSON is malformed,
    * automatically splits the batch in half (e.g. 4 -> 2+2 -> 1+1) to rescue all unaffected images.
-   * Uses 1 dedicated Gemini chat session per chapter (forceFresh on batch 0, no mid-chapter resets).
+   * Properly recognizes valid "no text in image" responses so textless scenery panels are never retried.
    */
   const translateValidBatchWithFallback = async (
     validItems,
@@ -1218,11 +1253,26 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   ) => {
     if (job.abort || validItems.length === 0) return [];
 
+    // Filter out locally detected blank/solid transition panels (0 AI cost!)
+    const nonBlankItems = validItems.filter((it) => !it.isBlankPanel);
+    const blankCount = validItems.length - nonBlankItems.length;
+    if (blankCount > 0) {
+      appendDebugLog('SKIP_BLANK', `batch=${batchIndex + 1}/${totalBatches} skipped ${blankCount} blank panels locally`);
+    }
+    if (nonBlankItems.length === 0) {
+      return validItems.map((entry) => ({
+        src: entry.src,
+        dataUrl: entry.dataUrl,
+        regions: [],
+        ok: true
+      }));
+    }
+
     let batchRes = null;
     try {
       batchRes = await handleTranslateMangaBatchUltra(
         {
-          imageDataUrls: validItems.map((b) => b.aiDataUrl || b.dataUrl),
+          imageDataUrls: nonBlankItems.map((b) => b.aiDataUrl || b.dataUrl),
           sourceLang: settings.mangaSourceLang || 'auto',
           targetLang: settings.mangaTargetLang || 'vi',
           novelProfile: activeNovel,
@@ -1237,40 +1287,53 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         { tab: { id: sourceTabId, url: pageUrl } }
       );
     } catch (err) {
-      appendDebugLog('BATCH_ERR', `batch=${batchIndex + 1}/${totalBatches} n=${validItems.length} err=${err?.message || err}`);
-      console.warn(`[NovelLens] Batch (${validItems.length} imgs) error:`, err?.message || err);
+      appendDebugLog('BATCH_ERR', `batch=${batchIndex + 1}/${totalBatches} n=${nonBlankItems.length} err=${err?.message || err}`);
+      console.warn(`[NovelLens] Batch (${nonBlankItems.length} imgs) error:`, err?.message || err);
     }
 
     if (job.abort || batchRes?.aborted) return [];
 
     const parsedList = Array.isArray(batchRes?.images) ? batchRes.images : [];
     const totalRegions = parsedList.reduce((s, x) => s + (x.regions?.length || 0), 0);
+    const rawStr = String(batchRes?.rawText || '').trim();
     appendDebugLog(
       'BATCH_RES',
-      `batch=${batchIndex + 1}/${totalBatches} n=${validItems.length} parsedImgs=${parsedList.length} regions=${totalRegions} rawLen=${batchRes?.rawText?.length || 0}`
+      `batch=${batchIndex + 1}/${totalBatches} n=${nonBlankItems.length} parsedImgs=${parsedList.length} regions=${totalRegions} rawLen=${rawStr.length}`
     );
 
-    if (parsedList.length > 0) {
-      return validItems.map((entry, idx) => {
+    // Check if Gemini explicitly confirmed there is NO text in these images (e.g. {"images":[]} or "không có chữ")
+    const isExplicitNoText =
+      batchRes &&
+      parsedList.length === 0 &&
+      (/"images"\s*:\s*\[\s*\]/.test(rawStr) ||
+        /không có chữ|không tìm thấy chữ|không chứa chữ|no text|no dialogue|no speech/i.test(rawStr));
+
+    if (parsedList.length > 0 || isExplicitNoText) {
+      if (isExplicitNoText) {
+        appendDebugLog('NO_TEXT_OK', `batch=${batchIndex + 1}/${totalBatches} Gemini confirmed no text — skipping retries`);
+      }
+      const mapped = new Map();
+      nonBlankItems.forEach((entry, idx) => {
         const match = parsedList.find((p) => p.imageIndex === idx) || parsedList[idx];
-        return {
-          src: entry.src,
-          dataUrl: entry.dataUrl,
-          regions: Array.isArray(match?.regions) ? match.regions : [],
-          ok: true
-        };
+        mapped.set(entry.src, Array.isArray(match?.regions) ? match.regions : []);
       });
+      return validItems.map((entry) => ({
+        src: entry.src,
+        dataUrl: entry.dataUrl,
+        regions: mapped.get(entry.src) || [],
+        ok: true
+      }));
     }
 
-    // Batch failed or returned empty/refused response -> Smart Split Fallback!
-    if (validItems.length > 1) {
+    // Batch genuinely failed or returned refused/malformed response -> Smart Split Fallback!
+    if (nonBlankItems.length > 1) {
       appendDebugLog(
         'SPLIT_FALLBACK',
-        `batch=${batchIndex + 1}/${totalBatches} splitting ${validItems.length} imgs; rawSample=${String(batchRes?.rawText || '').slice(0, 120)}`
+        `batch=${batchIndex + 1}/${totalBatches} splitting ${nonBlankItems.length} imgs; rawSample=${rawStr.slice(0, 120)}`
       );
-      const mid = Math.ceil(validItems.length / 2);
-      const left = validItems.slice(0, mid);
-      const right = validItems.slice(mid);
+      const mid = Math.ceil(nonBlankItems.length / 2);
+      const left = nonBlankItems.slice(0, mid);
+      const right = nonBlankItems.slice(mid);
       await new Promise((r) => setTimeout(r, 800));
       const leftOut = await translateValidBatchWithFallback(left, {
         forceFresh: true,
@@ -1289,14 +1352,14 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     // Single image failed once -> retry once with a fresh chat if we haven't already
     if (!forceFresh) {
       await new Promise((r) => setTimeout(r, 1000));
-      return translateValidBatchWithFallback(validItems, {
+      return translateValidBatchWithFallback(nonBlankItems, {
         forceFresh: true,
         batchIndex,
         totalBatches
       });
     }
 
-    return [{ src: validItems[0].src, dataUrl: validItems[0].dataUrl, regions: [], ok: false }];
+    return [{ src: nonBlankItems[0].src, dataUrl: nonBlankItems[0].dataUrl, regions: [], ok: false }];
   };
 
   try {
