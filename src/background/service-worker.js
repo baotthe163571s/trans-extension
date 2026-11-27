@@ -26,7 +26,16 @@ import {
   translateParagraphBatch
 } from '../shared/gemini-client.js';
 import { extractNormalizedDomain } from '../shared/dom-utils.js';
-import { MangaTranslatorPipeline, parseMangaBatchResponse } from '../manga/pipeline.js';
+import {
+  MangaTranslatorPipeline,
+  parseMangaBatchResponse,
+  extractCompletedImagesFromStream
+} from '../manga/pipeline.js';
+import {
+  planVerticalSlices,
+  remapSliceRegionsToFullImage,
+  deduplicateOverlappingRegions
+} from '../manga/slicer.js';
 
 // Register right-click context menus on install/update
 chrome.runtime.onInstalled.addListener(() => {
@@ -676,12 +685,15 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78, grayscaleForAi = false } = {}) {
+async function fetchImageAsDataUrl(
+  imageUrl,
+  { maxWidth = 960, quality = 0.78, grayscaleForAi = false, allowSlice = false } = {}
+) {
   if (!imageUrl || typeof imageUrl !== 'string') {
     throw new Error('Thiếu URL ảnh để tải.');
   }
   if (imageUrl.startsWith('data:image/')) {
-    return { dataUrl: imageUrl, aiDataUrl: imageUrl, mimeType: 'image/jpeg' };
+    return { dataUrl: imageUrl, aiDataUrl: imageUrl, aiSlices: null, mimeType: 'image/jpeg' };
   }
 
   const res = await fetch(imageUrl, { credentials: 'include' });
@@ -691,7 +703,33 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78, g
   const blob = await res.blob();
   const rawMime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
 
-  // Resize oversized webtoon images using OffscreenCanvas; optionally create a high-contrast grayscale copy for AI OCR
+  const checkCanvasBlank = (canvasRef) => {
+    try {
+      const sampleW = 48;
+      const sampleH = 48;
+      const sampleCanvas = new OffscreenCanvas(sampleW, sampleH);
+      const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+      sampleCtx.drawImage(canvasRef, 0, 0, sampleW, sampleH);
+      const pixels = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+      let minLum = 255;
+      let maxLum = 0;
+      let highContrastEdges = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+        if (lum < minLum) minLum = lum;
+        if (lum > maxLum) maxLum = lum;
+        if (i >= 4) {
+          const prevLum = 0.299 * pixels[i - 4] + 0.587 * pixels[i - 3] + 0.114 * pixels[i - 2];
+          if (Math.abs(lum - prevLum) > 28) highContrastEdges++;
+        }
+      }
+      return maxLum - minLum < 24 || highContrastEdges < 6;
+    } catch {
+      return false;
+    }
+  };
+
+  // Resize oversized webtoon images using OffscreenCanvas; optionally slice tall strips (> 2200px) & create grayscale AI copies
   if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') {
     try {
       const bitmap = await createImageBitmap(blob);
@@ -707,51 +745,53 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78, g
       const colorBuf = await colorBlob.arrayBuffer();
       const dataUrl = `data:image/jpeg;base64,${arrayBufferToBase64(colorBuf)}`;
 
+      const isBlankPanel = checkCanvasBlank(colorCanvas);
+
+      // Slice tall vertical webtoon strips (> 2200px) into overlapping slices for razor-sharp OCR
+      let aiSlices = null;
+      const slicePlans = allowSlice && !isBlankPanel ? planVerticalSlices(outH) : [];
+      if (slicePlans.length > 1) {
+        aiSlices = [];
+        for (const sl of slicePlans) {
+          const slCanvas = new OffscreenCanvas(outW, sl.height);
+          const slCtx = slCanvas.getContext('2d');
+          if (grayscaleForAi) {
+            slCtx.filter = 'grayscale(100%) contrast(115%)';
+          }
+          slCtx.drawImage(colorCanvas, 0, sl.yStart, outW, sl.height, 0, 0, outW, sl.height);
+          const slBlank = checkCanvasBlank(slCanvas);
+          const slBlob = await slCanvas.convertToBlob({
+            type: 'image/jpeg',
+            quality: Math.max(0.72, quality - 0.04)
+          });
+          const slBuf = await slBlob.arrayBuffer();
+          aiSlices.push({
+            slice: sl,
+            aiDataUrl: `data:image/jpeg;base64,${arrayBufferToBase64(slBuf)}`,
+            isBlankPanel: slBlank
+          });
+        }
+      }
+
       let aiDataUrl = dataUrl;
-      if (grayscaleForAi) {
-        // Grayscale + mild contrast boost reduces false-positive red-blood filters & improves OCR clarity
+      if (!aiSlices && grayscaleForAi && !isBlankPanel) {
         const grayCanvas = new OffscreenCanvas(outW, outH);
         const grayCtx = grayCanvas.getContext('2d');
         grayCtx.filter = 'grayscale(100%) contrast(115%)';
         grayCtx.drawImage(bitmap, 0, 0, outW, outH);
-        const grayBlob = await grayCanvas.convertToBlob({ type: 'image/jpeg', quality: Math.max(0.72, quality - 0.04) });
+        const grayBlob = await grayCanvas.convertToBlob({
+          type: 'image/jpeg',
+          quality: Math.max(0.72, quality - 0.04)
+        });
         const grayBuf = await grayBlob.arrayBuffer();
         aiDataUrl = `data:image/jpeg;base64,${arrayBufferToBase64(grayBuf)}`;
-      }
-
-      let isBlankPanel = false;
-      try {
-        // Fast local blank/spacer panel check (48x48 downsample, <2ms) to skip white/black transition strips
-        const sampleW = 48;
-        const sampleH = 48;
-        const sampleCanvas = new OffscreenCanvas(sampleW, sampleH);
-        const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-        sampleCtx.drawImage(bitmap, 0, 0, sampleW, sampleH);
-        const pixels = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
-        let minLum = 255;
-        let maxLum = 0;
-        let highContrastEdges = 0;
-        for (let i = 0; i < pixels.length; i += 4) {
-          const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
-          if (lum < minLum) minLum = lum;
-          if (lum > maxLum) maxLum = lum;
-          if (i >= 4) {
-            const prevLum = 0.299 * pixels[i - 4] + 0.587 * pixels[i - 3] + 0.114 * pixels[i - 2];
-            if (Math.abs(lum - prevLum) > 28) highContrastEdges++;
-          }
-        }
-        // Almost uniform solid color or smooth gradient with virtually zero sharp text strokes
-        if (maxLum - minLum < 24 || highContrastEdges < 6) {
-          isBlankPanel = true;
-        }
-      } catch {
-        // ignore sampling error
       }
 
       bitmap.close?.();
       return {
         dataUrl,
         aiDataUrl,
+        aiSlices,
         isBlankPanel,
         mimeType: 'image/jpeg',
         width: outW,
@@ -767,6 +807,8 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78, g
   return {
     dataUrl,
     aiDataUrl: dataUrl,
+    aiSlices: null,
+    isBlankPanel: false,
     mimeType: rawMime
   };
 }
@@ -1032,11 +1074,22 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
   }
 }
 
-async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs = 120000, expectMangaJson = false, expectedImageCount = 1, shouldAbort = null } = {}) {
+async function waitForGeminiCompleteResponse(
+  geminiTabId,
+  prevCount,
+  {
+    timeoutMs = 120000,
+    expectMangaJson = false,
+    expectedImageCount = 1,
+    shouldAbort = null,
+    onImageReady = null
+  } = {}
+) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const startedAt = Date.now();
   let lastText = '';
   let stableTicks = 0;
+  const emittedIndexes = new Set();
 
   while (Date.now() - startedAt < timeoutMs) {
     if (shouldAbort && shouldAbort()) {
@@ -1055,6 +1108,25 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
       continue;
     }
 
+    // Live Per-Image Streaming: emit each completed imageIndex while Gemini is still typing the rest of the batch!
+    if (expectMangaJson && typeof onImageReady === 'function') {
+      const streamSource =
+        Array.isArray(snap.codeBlocks) && snap.codeBlocks.length > 0
+          ? snap.codeBlocks.join('\n')
+          : snap.text;
+      const readyList = extractCompletedImagesFromStream(streamSource);
+      for (const imgObj of readyList) {
+        if (!emittedIndexes.has(imgObj.imageIndex)) {
+          emittedIndexes.add(imgObj.imageIndex);
+          try {
+            onImageReady(imgObj);
+          } catch {
+            // ignore callback errors
+          }
+        }
+      }
+    }
+
     // Fast early-exit for Manga JSON: as soon as generation stops AND valid JSON parses cleanly, return immediately!
     if (expectMangaJson && !snap.generating && (snap.text.includes('}') || (snap.codeBlocks && snap.codeBlocks.length > 0))) {
       const parsed = parseMangaBatchResponse(snap.text, expectedImageCount, snap.codeBlocks);
@@ -1068,7 +1140,7 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
       stableTicks = 0;
     } else if (!snap.generating) {
       stableTicks++;
-      // Require 6 stable ticks (~2.7s) for non-JSON responses so brief tab-switch render pauses never cut off generation
+      // Require 6 stable ticks (~1.5s) for non-JSON responses so brief tab-switch render pauses never cut off generation
       const requiredTicks = expectMangaJson ? 6 : 3;
       if (stableTicks >= requiredTicks) {
         return { ok: true, text: snap.text, codeBlocks: snap.codeBlocks };
@@ -1150,7 +1222,8 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     timeoutMs: 120000,
     expectMangaJson: true,
     expectedImageCount: imageDataUrls.length,
-    shouldAbort: payload.shouldAbort
+    shouldAbort: payload.shouldAbort,
+    onImageReady: payload.onImageReady
   });
   if (waitRes.aborted) {
     return { aborted: true, images: [] };
@@ -1229,17 +1302,20 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
           const res = await fetchImageAsDataUrl(src, {
             maxWidth: 960,
             quality: 0.78,
-            grayscaleForAi
+            grayscaleForAi,
+            allowSlice: true
           });
           return {
             src,
             dataUrl: res.dataUrl,
             aiDataUrl: res.aiDataUrl || res.dataUrl,
+            aiSlices: res.aiSlices || null,
+            fullHeight: res.height || 0,
             isBlankPanel: Boolean(res.isBlankPanel)
           };
         } catch (err) {
           console.warn('[NovelLens] Failed to fetch manga image:', src, err);
-          return { src, dataUrl: null, aiDataUrl: null, isBlankPanel: false };
+          return { src, dataUrl: null, aiDataUrl: null, aiSlices: null, fullHeight: 0, isBlankPanel: false };
         }
       })
     );
@@ -1247,9 +1323,8 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   };
 
   /**
-   * Sends a batch to Gemini; if rejected (e.g. safety filter on 1 action panel) or JSON is malformed,
-   * automatically splits the batch in half (e.g. 4 -> 2+2 -> 1+1) WITHOUT creating new Gemini chats
-   * mid-chapter so the experience stays fast, smooth, and uninterrupted.
+   * Sends a batch to Gemini (auto-slicing tall >2200px strips & live-streaming each completed image
+   * directly onto the page Canvas as Gemini types). If rejected or malformed, splits in the same chat.
    */
   const translateValidBatchWithFallback = async (
     validItems,
@@ -1257,13 +1332,45 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   ) => {
     if (job.abort || validItems.length === 0) return [];
 
-    // Filter out locally detected blank/solid transition panels (0 AI cost!)
-    const nonBlankItems = validItems.filter((it) => !it.isBlankPanel);
-    const blankCount = validItems.length - nonBlankItems.length;
-    if (blankCount > 0) {
-      appendDebugLog('SKIP_BLANK', `batch=${batchIndex + 1}/${totalBatches} skipped ${blankCount} blank panels locally`);
+    // Expand images into AI upload units (tall >2200px webtoon images become overlapping slices)
+    const aiUnits = [];
+    let skippedBlankCount = 0;
+    for (const entry of validItems) {
+      if (entry.isBlankPanel) {
+        skippedBlankCount++;
+        continue;
+      }
+      if (Array.isArray(entry.aiSlices) && entry.aiSlices.length > 1) {
+        appendDebugLog(
+          'TALL_SLICE',
+          `src sliced into ${entry.aiSlices.length} vertical parts (h=${entry.fullHeight}px)`
+        );
+        for (const slObj of entry.aiSlices) {
+          if (slObj.isBlankPanel) {
+            skippedBlankCount++;
+            continue;
+          }
+          aiUnits.push({
+            parentEntry: entry,
+            aiDataUrl: slObj.aiDataUrl,
+            slice: slObj.slice,
+            fullHeight: entry.fullHeight
+          });
+        }
+      } else {
+        aiUnits.push({
+          parentEntry: entry,
+          aiDataUrl: entry.aiDataUrl || entry.dataUrl,
+          slice: null,
+          fullHeight: entry.fullHeight
+        });
+      }
     }
-    if (nonBlankItems.length === 0) {
+
+    if (skippedBlankCount > 0) {
+      appendDebugLog('SKIP_BLANK', `batch=${batchIndex + 1}/${totalBatches} skipped ${skippedBlankCount} blank panels/slices locally`);
+    }
+    if (aiUnits.length === 0) {
       return validItems.map((entry) => ({
         src: entry.src,
         dataUrl: null,
@@ -1272,11 +1379,21 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       }));
     }
 
+    // Track per-image accumulated regions for live streaming!
+    const liveRegionsBySrc = new Map();
+    const mapUnitRegions = (unit, rawRegions) => {
+      if (!Array.isArray(rawRegions) || rawRegions.length === 0) return [];
+      if (unit.slice && unit.fullHeight > 0) {
+        return remapSliceRegionsToFullImage(rawRegions, unit.slice, unit.fullHeight);
+      }
+      return rawRegions;
+    };
+
     let batchRes = null;
     try {
       batchRes = await handleTranslateMangaBatchUltra(
         {
-          imageDataUrls: nonBlankItems.map((b) => b.aiDataUrl || b.dataUrl),
+          imageDataUrls: aiUnits.map((u) => u.aiDataUrl),
           sourceLang: settings.mangaSourceLang || 'auto',
           targetLang: settings.mangaTargetLang || 'vi',
           novelProfile: activeNovel,
@@ -1286,13 +1403,32 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
           totalChapterImages: job.total,
           batchIndex,
           totalBatches,
-          shouldAbort: () => job.abort
+          shouldAbort: () => job.abort,
+          onImageReady: (imgObj) => {
+            const unit = aiUnits[imgObj.imageIndex];
+            if (!unit || !Array.isArray(imgObj.regions) || imgObj.regions.length === 0) return;
+            const remapped = mapUnitRegions(unit, imgObj.regions);
+            if (remapped.length === 0) return;
+            const src = unit.parentEntry.src;
+            const merged = deduplicateOverlappingRegions([...(liveRegionsBySrc.get(src) || []), ...remapped]);
+            liveRegionsBySrc.set(src, merged);
+            // Stream live onto the manga page immediately while Gemini is still typing the next image!
+            notifyTab({
+              items: [{ src, dataUrl: unit.parentEntry.dataUrl, regions: merged }],
+              maskMode,
+              done: job.done,
+              total: job.total,
+              translatedRegions: job.translatedRegions + merged.length,
+              streaming: true,
+              finished: false
+            });
+          }
         },
         { tab: { id: sourceTabId, url: pageUrl } }
       );
     } catch (err) {
-      appendDebugLog('BATCH_ERR', `batch=${batchIndex + 1}/${totalBatches} n=${nonBlankItems.length} err=${err?.message || err}`);
-      console.warn(`[NovelLens] Batch (${nonBlankItems.length} imgs) error:`, err?.message || err);
+      appendDebugLog('BATCH_ERR', `batch=${batchIndex + 1}/${totalBatches} units=${aiUnits.length} err=${err?.message || err}`);
+      console.warn(`[NovelLens] Batch (${aiUnits.length} units) error:`, err?.message || err);
     }
 
     if (job.abort || batchRes?.aborted) return [];
@@ -1302,10 +1438,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     const rawStr = String(batchRes?.rawText || '').trim();
     appendDebugLog(
       'BATCH_RES',
-      `batch=${batchIndex + 1}/${totalBatches} n=${nonBlankItems.length} parsedImgs=${parsedList.length} regions=${totalRegions} rawLen=${rawStr.length}`
+      `batch=${batchIndex + 1}/${totalBatches} units=${aiUnits.length} parsedImgs=${parsedList.length} regions=${totalRegions} rawLen=${rawStr.length}`
     );
 
-    // Check if Gemini explicitly confirmed there is NO text in these images (e.g. {"images":[]} or "không có chữ")
     const isExplicitNoText =
       batchRes &&
       parsedList.length === 0 &&
@@ -1316,13 +1451,16 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       if (isExplicitNoText) {
         appendDebugLog('NO_TEXT_OK', `batch=${batchIndex + 1}/${totalBatches} Gemini confirmed no text — skipping retries`);
       }
-      const mapped = new Map();
-      nonBlankItems.forEach((entry, idx) => {
+      const combinedBySrc = new Map();
+      aiUnits.forEach((unit, idx) => {
         const match = parsedList.find((p) => p.imageIndex === idx) || parsedList[idx];
-        mapped.set(entry.src, Array.isArray(match?.regions) ? match.regions : []);
+        const remapped = mapUnitRegions(unit, match?.regions || []);
+        const prev = combinedBySrc.get(unit.parentEntry.src) || [];
+        combinedBySrc.set(unit.parentEntry.src, [...prev, ...remapped]);
       });
+
       return validItems.map((entry) => {
-        const regions = mapped.get(entry.src) || [];
+        const regions = deduplicateOverlappingRegions(combinedBySrc.get(entry.src) || []);
         return {
           src: entry.src,
           dataUrl: regions.length > 0 ? entry.dataUrl : null,
@@ -1333,14 +1471,15 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     }
 
     // Batch genuinely failed or returned refused/malformed response -> Smart Split Fallback in SAME chat!
-    if (nonBlankItems.length > 1) {
+    const nonBlankEntries = validItems.filter((it) => !it.isBlankPanel);
+    if (nonBlankEntries.length > 1) {
       appendDebugLog(
         'SPLIT_FALLBACK',
-        `batch=${batchIndex + 1}/${totalBatches} splitting ${nonBlankItems.length} imgs (same chat); rawSample=${rawStr.slice(0, 120)}`
+        `batch=${batchIndex + 1}/${totalBatches} splitting ${nonBlankEntries.length} imgs (same chat); rawSample=${rawStr.slice(0, 120)}`
       );
-      const mid = Math.ceil(nonBlankItems.length / 2);
-      const left = nonBlankItems.slice(0, mid);
-      const right = nonBlankItems.slice(mid);
+      const mid = Math.ceil(nonBlankEntries.length / 2);
+      const left = nonBlankEntries.slice(0, mid);
+      const right = nonBlankEntries.slice(mid);
       await new Promise((r) => setTimeout(r, 600));
       const leftOut = await translateValidBatchWithFallback(left, {
         forceFresh: false,
@@ -1359,9 +1498,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     }
 
     // Single image failed once -> retry once in the SAME chat
-    if (!retried) {
+    if (!retried && nonBlankEntries.length === 1) {
       await new Promise((r) => setTimeout(r, 800));
-      return translateValidBatchWithFallback(nonBlankItems, {
+      return translateValidBatchWithFallback(nonBlankEntries, {
         forceFresh: false,
         batchIndex,
         totalBatches,
@@ -1369,7 +1508,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       });
     }
 
-    return [{ src: nonBlankItems[0].src, dataUrl: null, regions: [], ok: false }];
+    return nonBlankEntries.map((e) => ({ src: e.src, dataUrl: null, regions: [], ok: false }));
   };
 
   try {

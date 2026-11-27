@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeBBoxToPixels } from '../src/manga/types.js';
-import { MangaTranslatorPipeline, parseMangaBatchResponse } from '../src/manga/pipeline.js';
+import {
+  MangaTranslatorPipeline,
+  parseMangaBatchResponse,
+  extractCompletedImagesFromStream
+} from '../src/manga/pipeline.js';
+import {
+  planVerticalSlices,
+  remapSliceRegionsToFullImage,
+  deduplicateOverlappingRegions
+} from '../src/manga/slicer.js';
 
 test('normalizeBBoxToPixels converts Gemini 0..1000 bbox to clamped pixel coordinates', () => {
   const rect = normalizeBBoxToPixels([100, 200, 300, 600], 1000, 2000, 10);
@@ -131,4 +140,37 @@ test('parseMangaBatchResponse merges separate DOM codeBlocks and accepts box2d/t
   assert.equal(parsed[1].imageIndex, 1);
   assert.equal(parsed[1].regions[0].translatedText, 'Cẩn thận!');
   assert.deepEqual(parsed[1].regions[0].box_2d, [50, 60, 180, 400]);
+});
+
+test('planVerticalSlices, remapSliceRegionsToFullImage, and deduplicateOverlappingRegions handle tall webtoons', () => {
+  const shortSlices = planVerticalSlices(1800);
+  assert.equal(shortSlices.length, 1);
+
+  const tallSlices = planVerticalSlices(4000, { thresholdPx: 2200, maxSliceHeightPx: 1600, overlapPx: 140 });
+  assert.equal(tallSlices.length, 3);
+  assert.equal(tallSlices[0].yStart, 0);
+  assert.equal(tallSlices[tallSlices.length - 1].yEnd, 4000);
+
+  const remapped = remapSliceRegionsToFullImage(
+    [{ box_2d: [500, 100, 750, 500], translatedText: 'Này!', kind: 'speech' }],
+    { yStart: 2000, yEnd: 4000, height: 2000 },
+    4000
+  );
+  assert.deepEqual(remapped[0].box_2d, [750, 100, 875, 500]);
+
+  const deduped = deduplicateOverlappingRegions([
+    { box_2d: [400, 100, 500, 400], translatedText: 'Đi', kind: 'speech' },
+    { box_2d: [405, 105, 498, 398], translatedText: 'Đi thôi nào!', kind: 'speech' },
+    { box_2d: [700, 200, 800, 500], translatedText: 'Đợi đã!', kind: 'speech' }
+  ]);
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0].translatedText, 'Đi thôi nào!');
+});
+
+test('extractCompletedImagesFromStream extracts finished image objects from partial streaming JSON', () => {
+  const partialStream = `{"images":[{"imageIndex":0,"regions":[{"box_2d":[100,100,200,400],"translatedText":"Chào!","kind":"speech"}]},{"imageIndex":1,"regions":[{"box_2d":[300,200,400,600],"translatedText":"Đang gõ dở`;
+  const ready = extractCompletedImagesFromStream(partialStream);
+  assert.equal(ready.length, 1);
+  assert.equal(ready[0].imageIndex, 0);
+  assert.equal(ready[0].regions[0].translatedText, 'Chào!');
 });

@@ -280,3 +280,61 @@ export function parseMangaBatchResponse(rawText, expectedImageCount = 1, codeBlo
 
   return normalizeParsed(parsed);
 }
+
+/**
+ * Extracts already-completed `{ "imageIndex": k, "regions": [...] }` objects from a
+ * partial streaming JSON response while Gemini is still typing subsequent images.
+ * Enables live per-image Canvas rendering without waiting for the entire batch to finish.
+ */
+export function extractCompletedImagesFromStream(rawText) {
+  if (!rawText || typeof rawText !== 'string') return [];
+
+  const results = [];
+  const seen = new Set();
+  const markerRegex = /\{\s*"imageIndex"\s*:\s*(\d+)/g;
+  let match;
+
+  while ((match = markerRegex.exec(rawText)) !== null) {
+    const startIdx = match.index;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let endIdx = -1;
+
+    for (let i = startIdx; i < rawText.length; i++) {
+      const ch = rawText[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\' && inString) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (endIdx > startIdx) {
+      const slice = rawText.slice(startIdx, endIdx + 1);
+      const parsed = parseMangaBatchResponse(slice, 1);
+      if (parsed.length === 1 && !seen.has(parsed[0].imageIndex)) {
+        seen.add(parsed[0].imageIndex);
+        results.push(parsed[0]);
+      }
+    }
+  }
+
+  return results;
+}

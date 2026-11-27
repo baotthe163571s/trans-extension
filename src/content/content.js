@@ -36,7 +36,8 @@
     CONTENT_TOGGLE_MANGA_OVERLAY: 'CONTENT_TOGGLE_MANGA_OVERLAY',
     CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY',
     CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH',
-    CONTENT_TRANSLATE_SINGLE_IMAGE: 'CONTENT_TRANSLATE_SINGLE_IMAGE'
+    CONTENT_TRANSLATE_SINGLE_IMAGE: 'CONTENT_TRANSLATE_SINGLE_IMAGE',
+    CONTENT_EXPORT_MANGA_CHAPTER: 'CONTENT_EXPORT_MANGA_CHAPTER'
   };
 
   let customContainer = null;
@@ -1013,6 +1014,22 @@
         }
         sendResponse({ ok: true });
         return false;
+      }
+
+      case ACTIONS.CONTENT_EXPORT_MANGA_CHAPTER: {
+        const imgs = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
+        const fetchFn = async (src) => {
+          const r = await sendBackgroundMessage(ACTIONS.FETCH_IMAGE_DATA_URL, {
+            url: src,
+            maxWidth: 960,
+            quality: 0.85
+          });
+          return r?.dataUrl || null;
+        };
+        MangaRenderer.exportTranslatedChapter(imgs, fetchFn, document.title)
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) => sendResponse({ ok: false, error: err.message }));
+        return true;
       }
 
       default:

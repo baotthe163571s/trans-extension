@@ -653,6 +653,19 @@ function wireEvents() {
     }
   });
 
+  $('btnExportMangaChapter')?.addEventListener('click', async () => {
+    setMangaStatus('⏳ Đang tổng hợp các trang đã dịch để xuất PDF...');
+    try {
+      const res = await sendToActiveTab({ action: ACTIONS.CONTENT_EXPORT_MANGA_CHAPTER });
+      if (!res?.ok || !res?.data) {
+        throw new Error(res?.error || 'Không thể xuất chapter đã dịch.');
+      }
+      setMangaStatus(`✓ Đã mở bản in/lưu PDF gồm ${res.data.exportedPages} ảnh!`);
+    } catch (err) {
+      setMangaStatus(err.message, true);
+    }
+  });
+
   // Web Novel in-page "Vô hiệu hóa" switch
   const setWebNovelPaused = async (paused) => {
     const domain = extractNormalizedDomain(currentTab?.url || '');

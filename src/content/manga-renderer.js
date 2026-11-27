@@ -391,12 +391,110 @@
     };
   }
 
+  /**
+   * Composites original chapter images + translated Canvas overlays into a clean print-to-PDF
+   * offline reader tab (0 server, 0 API).
+   */
+  async function exportTranslatedChapter(chapterImages = [], fetchDataUrlFn = null, title = '') {
+    const ordered = Array.isArray(chapterImages) && chapterImages.length > 0
+      ? chapterImages
+      : Array.from(overlays.keys()).map((el) => ({ element: el, src: el.currentSrc || el.src }));
+
+    if (ordered.length === 0) {
+      throw new Error('Không tìm thấy ảnh nào để xuất.');
+    }
+
+    const pages = [];
+    for (const item of ordered) {
+      const entry = overlays.get(item.element);
+      let baseDataUrl = entry?.dataUrl || null;
+      if (!baseDataUrl && typeof fetchDataUrlFn === 'function' && item.src) {
+        try {
+          baseDataUrl = await fetchDataUrlFn(item.src);
+        } catch {
+          baseDataUrl = null;
+        }
+      }
+      if (!baseDataUrl) continue;
+
+      if (entry?.canvas && entry.canvas.width > 0 && entry.canvas.height > 0) {
+        try {
+          const bitmap = await loadImageFromDataUrl(baseDataUrl);
+          const comp = document.createElement('canvas');
+          comp.width = entry.canvas.width;
+          comp.height = entry.canvas.height;
+          const ctx = comp.getContext('2d');
+          ctx.drawImage(bitmap, 0, 0, comp.width, comp.height);
+          ctx.drawImage(entry.canvas, 0, 0, comp.width, comp.height);
+          pages.push(comp.toDataURL('image/jpeg', 0.9));
+          continue;
+        } catch {
+          // fallback to raw image
+        }
+      }
+      pages.push(baseDataUrl);
+    }
+
+    if (pages.length === 0) {
+      throw new Error('Không thể tổng hợp ảnh để xuất chap.');
+    }
+
+    const safeTitle = String(title || document.title || 'NovelLens-Chapter')
+      .replace(/[<>&"]/g, '');
+    const imgTags = pages
+      .map((src, i) => `<img src="${src}" alt="Page ${i + 1}" class="page-img" />`)
+      .join('\n');
+
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>${safeTitle} — NovelLens AI</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #111827; color: #f8fafc; font-family: system-ui, sans-serif; }
+    .bar {
+      position: sticky; top: 0; z-index: 10; background: #1c1917; border-bottom: 1px solid #334155;
+      padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .bar h1 { font-size: 14px; font-weight: 700; color: #fde68a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .btn {
+      background: #d97706; color: #fff; border: none; border-radius: 8px; padding: 8px 14px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: #f59e0b; }
+    .pages { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; align-items: center; background: #000; }
+    .page-img { width: 100%; height: auto; display: block; }
+    @media print {
+      body { background: #fff; }
+      .bar { display: none !important; }
+      .pages { max-width: 100%; background: #fff; }
+      .page-img { page-break-inside: avoid; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <h1>📚 ${safeTitle} (${pages.length} ảnh — NovelLens AI v2.1)</h1>
+    <button class="btn" onclick="window.print()">🖨️ Lưu thành PDF / In</button>
+  </div>
+  <main class="pages">${imgTags}</main>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank', 'noopener');
+    return { exportedPages: pages.length };
+  }
+
   window.NovelLens.MangaRenderer = {
     renderImageOverlay,
     setOverlayVisible,
     toggleOverlayVisible,
     clearAll,
     syncAllPositions,
+    exportTranslatedChapter,
     getStats
   };
 })();
