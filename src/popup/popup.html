@@ -73,10 +73,10 @@
           <div class="mode-card-body">
             <div class="mode-card-top">
               <strong>Trans Truyện Tranh</strong>
-              <span class="badge-roadmap">Coming Soon</span>
+              <span class="badge-mini">Sẵn sàng • 0 API</span>
             </div>
             <p class="muted small-text">
-              Nhận diện khung thoại trên ảnh bằng Gemini Vision, làm mờ chữ gốc và chèn chữ dịch đúng xưng hô nhân vật (v2.0).
+              Dịch cả chapter Manga/Manhwa/Webtoon (Naver, Kakao, Tapas...) bằng Gemini Web (0 API) + đắp Canvas thông minh cho cả chữ không bong bóng.
             </p>
           </div>
           <span class="mode-card-arrow">→</span>
@@ -88,27 +88,100 @@
       </div>
     </section>
 
-    <!-- SCREEN 2A: MANGA COMING SOON -->
+    <!-- SCREEN 2A: MANGA / WEBTOON WORKSPACE (0 API) -->
     <section id="mangaScreen" class="screen hidden">
       <div class="subbar">
-        <button id="btnBackFromManga" class="link-btn small">← Đổi chế độ</button>
-        <span class="badge-roadmap">Coming Soon (v2.0)</span>
-      </div>
-      <div class="card roadmap-card">
-        <div class="card-head">
-          <span class="card-label">🖼️ Trans Truyện Tranh (Manga / Manhwa)</span>
+        <div class="subbar-left">
+          <button id="btnBackFromManga" class="link-btn small">← Đổi chế độ</button>
+          <span id="mangaDomainPill" class="badge-optional"></span>
         </div>
-        <p class="muted small-text">
-          Tính năng dịch trực tiếp trên ảnh truyện tranh đang được phát triển cho phiên bản v2.0:
-        </p>
-        <ul class="feature-list">
-          <li>Nhận diện khung thoại &amp; SFX bằng Gemini Vision</li>
-          <li>Làm mờ chữ gốc trực tiếp trên ảnh bằng Canvas</li>
-          <li>Chèn bản dịch tiếng Việt tự căn cỡ chữ theo đúng xưng hô</li>
-        </ul>
-        <button id="btnGoWebNovelFromManga" class="btn btn-primary btn-lg mt-8">
-          📖 Chuyển sang dịch Web Novel ngay
-        </button>
+        <button id="btnFocusGeminiManga" class="link-btn small" title="Mở lại tab/cửa sổ Gemini đang chạy ngầm">👁️ Hiện Gemini</button>
+      </div>
+
+      <div class="workspace-stack">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">1. Ngữ cảnh &amp; Ngôn ngữ</span>
+            <span id="mangaImageCountBadge" class="badge-optional">0 ảnh</span>
+          </div>
+
+          <div class="select-row">
+            <select id="mangaNovelSelect" class="select-input">
+              <option value="">— Không dùng hồ sơ ngữ cảnh riêng —</option>
+            </select>
+          </div>
+
+          <div class="lang-grid mt-8">
+            <div class="field">
+              <label for="mangaSourceLangSelect">Ngôn ngữ gốc</label>
+              <select id="mangaSourceLangSelect" class="select-input"></select>
+            </div>
+            <button id="btnSwapMangaLang" class="swap-btn" title="Đảo ngôn ngữ">⇄</button>
+            <div class="field">
+              <label for="mangaTargetLangSelect">Dịch sang</label>
+              <select id="mangaTargetLangSelect" class="select-input"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">2. Đắp Canvas &amp; Chạy ngầm (0 API)</span>
+          </div>
+
+          <div class="lang-grid" style="grid-template-columns: 1.7fr 1fr;">
+            <div class="field">
+              <label for="mangaMaskModeSelect">Kiểu che chữ gốc</label>
+              <select id="mangaMaskModeSelect" class="select-input">
+                <option value="smart">Thông minh (Bong bóng + Chữ tự do)</option>
+                <option value="blur">Làm mờ mềm toàn bộ (Blur)</option>
+                <option value="solid-fill">Phủ màu nền (Solid Fill)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="mangaBatchSizeSelect">Số ảnh / lô</label>
+              <select id="mangaBatchSizeSelect" class="select-input">
+                <option value="2">2 ảnh</option>
+                <option value="3">3 ảnh (Khuyên dùng)</option>
+                <option value="4">4 ảnh</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="switch-row mt-8" for="chkMangaTranslateSfx">
+            <span class="switch-label">Dịch cả suy nghĩ không bong bóng &amp; chữ tự do/SFX</span>
+            <span class="switch">
+              <input type="checkbox" id="chkMangaTranslateSfx" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <label class="switch-row" for="chkMangaHideGemini">
+            <span class="switch-label">Ẩn tab/cửa sổ Gemini sau lần đầu dịch</span>
+            <span class="switch">
+              <input type="checkbox" id="chkMangaHideGemini" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="actions-stack">
+          <div class="input-row">
+            <button id="btnTranslateManga" class="btn btn-primary btn-lg flex-1">
+              💎 Dịch Chapter Ảnh (0 tốn API)
+            </button>
+            <button id="btnStopManga" class="btn btn-danger-ghost hidden" title="Dừng dịch chapter ảnh">
+              ⏹ Dừng
+            </button>
+          </div>
+
+          <div class="actions-sub">
+            <button id="btnToggleMangaOverlay" class="btn btn-ghost">👁️ Ẩn/Hiện bản dịch</button>
+            <button id="btnRetranslateManga" class="btn btn-ghost">↻ Dịch lại chap</button>
+          </div>
+        </div>
+
+        <div id="mangaStatus" class="status-bar"></div>
       </div>
     </section>
 
@@ -313,6 +386,20 @@
               <span class="switch-slider"></span>
             </span>
           </label>
+
+          <label class="switch-row" for="chkHideGeminiAfterFirst">
+            <span class="switch-label">Ẩn tab/cửa sổ Gemini sau lần đầu dịch</span>
+            <span class="switch">
+              <input type="checkbox" id="chkHideGeminiAfterFirst" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <div class="mt-8">
+            <button id="btnFocusGeminiSettings" type="button" class="btn btn-ghost small-btn full-width">
+              👁️ Hiện lại tab/cửa sổ Gemini đang chạy ngầm
+            </button>
+          </div>
         </div>
 
         <div class="card">

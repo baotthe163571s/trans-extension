@@ -91,6 +91,7 @@ export const DEFAULT_SETTINGS = {
   geminiResetEvery: 3,
   geminiAutoPasteSend: true,
   geminiAutoPullBack: true,
+  geminiHideAfterFirst: true,
   // Automation on Next / Back chapter & Domain Guard (0 API quota)
   extensionEnabled: true,
   readerType: null, // null (mode picker) | 'web-novel' | 'manga'
@@ -102,9 +103,11 @@ export const DEFAULT_SETTINGS = {
   autoDisableOnDomainChange: true,
   activeReadingDomain: '',
   lastAutoDisableNote: '',
-  // Future manga feature flags (architecture ready)
-  mangaFeatureEnabled: false,
-  mangaMaskMode: 'blur'
+  // Manga / Webtoon image translation settings (0 API via Gemini Web)
+  mangaFeatureEnabled: true,
+  mangaMaskMode: 'smart', // 'smart' | 'blur' | 'solid-fill'
+  mangaBatchSize: 3,
+  mangaTranslateSfx: true
 };
 
 export const STORAGE_KEYS = {
@@ -112,6 +115,7 @@ export const STORAGE_KEYS = {
   NOVELS: 'novellens_novels',
   SITE_BINDINGS: 'novellens_site_bindings',
   TRANSLATION_CACHE: 'novellens_cache',
+  MANGA_CHAPTER_CACHE: 'novellens_manga_chapter_cache',
   ULTRA_SESSION: 'novellens_ultra_session'
 };
 
@@ -128,8 +132,13 @@ export const ACTIONS = {
   BIND_SITE_TO_NOVEL: 'BIND_SITE_TO_NOVEL',
   CLEAR_CACHE: 'CLEAR_CACHE',
   OPEN_GEMINI_ULTRA: 'OPEN_GEMINI_ULTRA',
+  FOCUS_GEMINI_ULTRA: 'FOCUS_GEMINI_ULTRA',
   RESET_GEMINI_ULTRA_SESSION: 'RESET_GEMINI_ULTRA_SESSION',
   PULL_GEMINI_ULTRA_TRANSLATION: 'PULL_GEMINI_ULTRA_TRANSLATION',
+  FETCH_IMAGE_DATA_URL: 'FETCH_IMAGE_DATA_URL',
+  TRANSLATE_MANGA_BATCH_ULTRA: 'TRANSLATE_MANGA_BATCH_ULTRA',
+  GET_MANGA_CHAPTER_CACHE: 'GET_MANGA_CHAPTER_CACHE',
+  SAVE_MANGA_CHAPTER_CACHE: 'SAVE_MANGA_CHAPTER_CACHE',
 
   // Content script actions
   CONTENT_PING: 'CONTENT_PING',
@@ -142,7 +151,11 @@ export const ACTIONS = {
   CONTENT_UPDATE_TOOLBAR: 'CONTENT_UPDATE_TOOLBAR',
   CONTENT_TRANSLATE_SELECTION: 'CONTENT_TRANSLATE_SELECTION',
   CONTENT_EXTRACT_FOR_GEMINI_ULTRA: 'CONTENT_EXTRACT_FOR_GEMINI_ULTRA',
-  CONTENT_APPLY_ULTRA_TRANSLATION: 'CONTENT_APPLY_ULTRA_TRANSLATION'
+  CONTENT_APPLY_ULTRA_TRANSLATION: 'CONTENT_APPLY_ULTRA_TRANSLATION',
+  CONTENT_START_MANGA_TRANSLATE: 'CONTENT_START_MANGA_TRANSLATE',
+  CONTENT_STOP_MANGA_TRANSLATE: 'CONTENT_STOP_MANGA_TRANSLATE',
+  CONTENT_TOGGLE_MANGA_OVERLAY: 'CONTENT_TOGGLE_MANGA_OVERLAY',
+  CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY'
 };
 
 export function getLanguageName(code) {

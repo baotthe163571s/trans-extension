@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeBBoxToPixels } from '../src/manga/types.js';
-import { MangaTranslatorPipeline } from '../src/manga/pipeline.js';
+import { MangaTranslatorPipeline, parseMangaBatchResponse } from '../src/manga/pipeline.js';
 
 test('normalizeBBoxToPixels converts Gemini 0..1000 bbox to clamped pixel coordinates', () => {
   const rect = normalizeBBoxToPixels([100, 200, 300, 600], 1000, 2000, 10);
@@ -22,6 +22,7 @@ test('MangaTranslatorPipeline builds contextual Vision prompt and plans Canvas b
   });
   assert.match(prompt, /box_2d/);
   assert.match(prompt, /Solo Leveling/);
+  assert.match(prompt, /floating/);
 
   const ops = pipeline.planOverlayOperations(
     [
@@ -41,6 +42,63 @@ test('MangaTranslatorPipeline builds contextual Vision prompt and plans Canvas b
   assert.equal(ops[0].translatedText, 'Trỗi dậy đi.');
   assert.ok(ops[0].rect.width > 0 && ops[0].rect.height > 0);
 
-  const stubResult = await pipeline.processImage();
-  assert.equal(stubResult.planned, true);
+  const statusResult = await pipeline.processImage();
+  assert.equal(statusResult.ok, true);
+  assert.equal(statusResult.planned, false);
+});
+
+test('buildBatchVisionPrompt requests bubble-less thoughts, floating text, and indexed JSON', () => {
+  const pipeline = new MangaTranslatorPipeline();
+  const prompt = pipeline.buildBatchVisionPrompt({
+    imageCount: 3,
+    sourceLang: 'ko',
+    targetLang: 'vi',
+    translateSfx: true
+  });
+  assert.match(prompt, /3 ảnh/);
+  assert.match(prompt, /imageIndex/);
+  assert.match(prompt, /floating/);
+  assert.match(prompt, /suy nghĩ/);
+});
+
+test('parseMangaBatchResponse parses markdown-fenced multi-image JSON with floating and thought kinds', () => {
+  const raw = [
+    'Dưới đây là kết quả dịch:',
+    '```json',
+    JSON.stringify({
+      images: [
+        {
+          imageIndex: 0,
+          regions: [
+            {
+              box_2d: [500, 50, 640, 280],
+              originalText: '촤하하!',
+              translatedText: 'Chahaha!',
+              kind: 'floating'
+            },
+            {
+              box_2d: [120, 300, 240, 700],
+              originalText: 'Tên này thật kỳ lạ...',
+              translatedText: 'Tên này thật kỳ lạ...',
+              kind: 'thought'
+            }
+          ]
+        },
+        {
+          imageIndex: 1,
+          regions: []
+        }
+      ]
+    }),
+    '```'
+  ].join('\n');
+
+  const parsed = parseMangaBatchResponse(raw, 2);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].imageIndex, 0);
+  assert.equal(parsed[0].regions.length, 2);
+  assert.equal(parsed[0].regions[0].kind, 'floating');
+  assert.equal(parsed[0].regions[0].translatedText, 'Chahaha!');
+  assert.equal(parsed[0].regions[1].kind, 'thought');
+  assert.equal(parsed[1].regions.length, 0);
 });

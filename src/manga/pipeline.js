@@ -30,16 +30,53 @@ export class MangaTranslatorPipeline {
 
     return [
       `Bạn là chuyên gia dịch truyện tranh (Manga / Manhwa / Manhua / Webtoon) sang ${targetName}.`,
-      `Hãy phát hiện tất cả các khung thoại và vùng chữ trong ảnh (ngôn ngữ gốc: ${sourceLang}).`,
+      `Hãy phát hiện TẤT CẢ các khung thoại và vùng chữ trong ảnh (ngôn ngữ gốc: ${sourceLang}), bao gồm cả chữ KHÔNG CÓ BONG BÓNG (suy nghĩ nhân vật, dẫn chuyện ngoài khung, chữ lơ lửng/tiếng động SFX).`,
       'Với mỗi vùng chữ, trả về JSON gồm:',
       '- box_2d: [ymin, xmin, ymax, xmax] theo thang chuẩn 0..1000',
       '- originalText: chữ gốc đọc được',
       `- translatedText: bản dịch ${targetName} ngắn gọn, tự nhiên, phù hợp độ dài khung thoại`,
-      '- kind: "speech" | "thought" | "narration" | "sfx"',
+      '- kind: "speech" | "thought" | "narration" | "floating" | "sfx"',
       contextBlock
     ]
       .filter(Boolean)
       .join('\n\n');
+  }
+
+  /**
+   * Builds a batch Gemini Web Vision prompt for multiple sequential webtoon/manga images
+   * attached in a single message (0 API quota).
+   */
+  buildBatchVisionPrompt({
+    imageCount = 1,
+    sourceLang = 'auto',
+    targetLang = 'vi',
+    novelProfile = null,
+    translateSfx = true
+  } = {}) {
+    const targetName = getLanguageName(targetLang);
+    const contextBlock = formatNovelContextBlock(novelProfile);
+    const sfxRule = translateSfx
+      ? 'BAO GỒM cả chữ tự do không có bong bóng (suy nghĩ nhân vật, lời dẫn ngoài khung, chữ viết tay/tiếng động SFX như tiếng cười, cảm thán).'
+      : 'Ưu tiên thoại, suy nghĩ và lời dẫn chuyện (có hoặc không có bong bóng); có thể bỏ qua tiếng động SFX trang trí nhỏ.';
+
+    return [
+      `Bạn là chuyên gia dịch Manga / Manhwa / Webtoon sang ${targetName}.`,
+      `Tôi vừa đính kèm ${imageCount} ảnh liên tiếp của cùng một chương truyện theo thứ tự từ trên xuống dưới (chỉ số imageIndex từ 0 đến ${Math.max(0, imageCount - 1)}).`,
+      `Nhiệm vụ: Phát hiện TẤT CẢ các vùng chữ (ngôn ngữ gốc: ${sourceLang}) trên từng ảnh và dịch sang ${targetName} mượt mà, đúng ngữ cảnh, đúng xưng hô.`,
+      sfxRule,
+      'QUY TẮC ĐỊNH DẠNG BẮT BUỘC:',
+      '- CHỈ trả về DUY NHẤT một khối JSON hợp lệ (không giải thích, không viết thêm văn bản ngoài JSON).',
+      '- Cấu trúc JSON chính xác:',
+      '```json',
+      '{"images":[{"imageIndex":0,"regions":[{"box_2d":[ymin,xmin,ymax,xmax],"originalText":"...","translatedText":"...","kind":"speech"}]}]}',
+      '```',
+      '- `box_2d` là mảng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang chuẩn 0..1000 ôm khít vùng chữ.',
+      '- `kind` nhận một trong 5 giá trị: "speech" (bong bóng thoại), "thought" (suy nghĩ, kể cả không có bong bóng), "narration" (hộp/dòng dẫn chuyện), "floating" (chữ tự do ngoài viền khung hoặc đè lên nền), "sfx" (tiếng động).',
+      '- Nếu ảnh nào không có chữ, trả về `"regions": []` cho ảnh đó.',
+      contextBlock
+    ]
+      .filter(Boolean)
+      .join('\n');
   }
 
   /**
@@ -83,15 +120,102 @@ export class MangaTranslatorPipeline {
       .filter((op) => op.rect.width > 4 && op.rect.height > 4);
   }
 
-  /**
-   * Entry point reserved for v2 activation.
-   */
   async processImage() {
     return {
-      ok: false,
-      planned: true,
-      message:
-        'Tính năng dịch truyện tranh trên ảnh (làm mờ chữ gốc & chèn chữ dịch) đã được chuẩn bị sẵn kiến trúc cho phiên bản 2.0.'
+      ok: true,
+      planned: false,
+      message: 'Manga Vision pipeline (v2.0 — 0 API Gemini Web) is active.'
     };
   }
+}
+
+/**
+ * Resiliently extracts per-image regions from Gemini Web Vision JSON output.
+ * Handles markdown code fences, prose wrappers, and single-image arrays.
+ */
+export function parseMangaBatchResponse(rawText, expectedImageCount = 1) {
+  if (!rawText || typeof rawText !== 'string') return [];
+
+  let candidate = rawText.trim();
+  const fenceMatch = candidate.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch) {
+    candidate = fenceMatch[1].trim();
+  }
+
+  const tryParse = (str) => {
+    try {
+      return JSON.parse(str);
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed = tryParse(candidate);
+  if (!parsed) {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      parsed = tryParse(candidate.slice(firstBrace, lastBrace + 1));
+    }
+  }
+  if (!parsed) {
+    const firstBracket = candidate.indexOf('[');
+    const lastBracket = candidate.lastIndexOf(']');
+    if (firstBracket >= 0 && lastBracket > firstBracket) {
+      parsed = tryParse(candidate.slice(firstBracket, lastBracket + 1));
+    }
+  }
+  if (!parsed) return [];
+
+  const sanitizeRegion = (r) => {
+    if (!r || !Array.isArray(r.box_2d) || r.box_2d.length !== 4) return null;
+    const translatedText = String(r.translatedText || r.translated || r.text || '').trim();
+    if (!translatedText) return null;
+    return {
+      box_2d: r.box_2d.map((n) => Math.max(0, Math.min(1000, Number(n) || 0))),
+      originalText: String(r.originalText || r.original || '').trim(),
+      translatedText,
+      kind: ['speech', 'thought', 'narration', 'floating', 'sfx'].includes(r.kind)
+        ? r.kind
+        : 'speech'
+    };
+  };
+
+  // Format 1: { images: [{ imageIndex, regions: [...] }] }
+  if (Array.isArray(parsed.images)) {
+    return parsed.images.map((item, idx) => ({
+      imageIndex: typeof item?.imageIndex === 'number' ? item.imageIndex : idx,
+      regions: Array.isArray(item?.regions) ? item.regions.map(sanitizeRegion).filter(Boolean) : []
+    }));
+  }
+
+  // Format 2: { regions: [...] } (single image fallback)
+  if (Array.isArray(parsed.regions)) {
+    return [
+      {
+        imageIndex: 0,
+        regions: parsed.regions.map(sanitizeRegion).filter(Boolean)
+      }
+    ];
+  }
+
+  // Format 3: top-level array of image objects OR flat array of regions
+  if (Array.isArray(parsed)) {
+    if (parsed.length > 0 && Array.isArray(parsed[0]?.regions)) {
+      return parsed.map((item, idx) => ({
+        imageIndex: typeof item?.imageIndex === 'number' ? item.imageIndex : idx,
+        regions: item.regions.map(sanitizeRegion).filter(Boolean)
+      }));
+    }
+    if (expectedImageCount === 1) {
+      return [
+        {
+          imageIndex: 0,
+          regions: parsed.map(sanitizeRegion).filter(Boolean)
+        }
+      ];
+    }
+  }
+
+  return [];
 }

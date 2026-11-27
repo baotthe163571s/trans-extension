@@ -7,8 +7,17 @@
  */
 
 export const MANGA_MASK_MODES = {
+  SMART: 'smart',
   BLUR: 'blur',
   SOLID_FILL: 'solid-fill'
+};
+
+export const MANGA_TEXT_KINDS = {
+  SPEECH: 'speech',
+  THOUGHT: 'thought',
+  NARRATION: 'narration',
+  FLOATING: 'floating',
+  SFX: 'sfx'
 };
 
 /**

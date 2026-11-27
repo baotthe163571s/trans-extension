@@ -31,14 +31,19 @@
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",
-    "https://gemini.google.com/*"
+    "https://gemini.google.com/*",
+    "http://*/*",
+    "https://*/*"
   ],
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["https://gemini.google.com/*"],
       "js": [
         "src/content/extractor.js",
         "src/content/renderer.js",
+        "src/content/manga-extractor.js",
+        "src/content/manga-renderer.js",
         "src/content/toolbar.js",
         "src/content/content.js"
       ],

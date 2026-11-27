@@ -208,7 +208,45 @@ export async function putCachedTranslations(entries) {
   await area.set({ [STORAGE_KEYS.TRANSLATION_CACHE]: cache });
 }
 
+const MAX_MANGA_CHAPTER_CACHE = 5;
+
+export async function getMangaChapterCache(chapterUrl) {
+  if (!chapterUrl) return null;
+  const area = getStorageArea();
+  const data = await area.get(STORAGE_KEYS.MANGA_CHAPTER_CACHE);
+  const cache = data[STORAGE_KEYS.MANGA_CHAPTER_CACHE] || {};
+  const key = hashString(chapterUrl.split('#')[0]);
+  const entry = cache[key];
+  if (!entry || !entry.images) return null;
+  return entry;
+}
+
+export async function saveMangaChapterCache(chapterUrl, imagesMap) {
+  if (!chapterUrl || !imagesMap) return;
+  const area = getStorageArea();
+  const data = await area.get(STORAGE_KEYS.MANGA_CHAPTER_CACHE);
+  const cache = data[STORAGE_KEYS.MANGA_CHAPTER_CACHE] || {};
+  const key = hashString(chapterUrl.split('#')[0]);
+  cache[key] = {
+    url: chapterUrl.split('#')[0],
+    images: imagesMap,
+    ts: Date.now()
+  };
+
+  const keys = Object.keys(cache);
+  if (keys.length > MAX_MANGA_CHAPTER_CACHE) {
+    keys
+      .sort((a, b) => (cache[a].ts || 0) - (cache[b].ts || 0))
+      .slice(0, keys.length - MAX_MANGA_CHAPTER_CACHE)
+      .forEach((k) => delete cache[k]);
+  }
+  await area.set({ [STORAGE_KEYS.MANGA_CHAPTER_CACHE]: cache });
+}
+
 export async function clearTranslationCache() {
   const area = getStorageArea();
-  await area.set({ [STORAGE_KEYS.TRANSLATION_CACHE]: {} });
+  await area.set({
+    [STORAGE_KEYS.TRANSLATION_CACHE]: {},
+    [STORAGE_KEYS.MANGA_CHAPTER_CACHE]: {}
+  });
 }

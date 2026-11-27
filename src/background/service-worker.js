@@ -11,10 +11,12 @@ import {
   clearTranslationCache,
   deleteNovel,
   getCachedTranslations,
+  getMangaChapterCache,
   getNovels,
   getSettings,
   putCachedTranslations,
   resolveNovelForUrl,
+  saveMangaChapterCache,
   saveNovel,
   saveSettings
 } from '../shared/storage.js';
@@ -24,6 +26,7 @@ import {
   translateParagraphBatch
 } from '../shared/gemini-client.js';
 import { extractNormalizedDomain } from '../shared/dom-utils.js';
+import { MangaTranslatorPipeline, parseMangaBatchResponse } from '../manga/pipeline.js';
 
 // Register right-click context menu on install/update
 chrome.runtime.onInstalled.addListener(() => {
@@ -396,24 +399,14 @@ async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCou
   }
 }
 
-async function handleOpenGeminiUltra(payload = {}, sender = null) {
-  const sourceDomain = extractNormalizedDomain(payload.pageUrl || sender?.tab?.url || '');
-  if (sourceDomain) {
-    await saveSettings({ activeReadingDomain: sourceDomain, lastAutoDisableNote: '' });
-  }
-  const settings = await getSettings();
+async function ensureGeminiSessionTab(settings, payload = {}) {
   const gemUrl = (payload.gemUrl || settings.geminiGemUrl || 'https://gemini.google.com/app').trim();
   const openMode = payload.openMode || settings.geminiOpenMode || 'popup';
   const resetEvery = Math.max(1, Number(payload.resetEvery || settings.geminiResetEvery) || 3);
-  const autoPasteSend =
-    typeof payload.autoPasteSend === 'boolean'
-      ? payload.autoPasteSend
-      : settings.geminiAutoPasteSend !== false;
-  const autoPullBack =
-    typeof payload.autoPullBack === 'boolean'
-      ? payload.autoPullBack
-      : settings.geminiAutoPullBack !== false;
-  const sourceTabId = payload.sourceTabId || sender?.tab?.id || null;
+  const hideAfterFirst =
+    typeof payload.hideAfterFirst === 'boolean'
+      ? payload.hideAfterFirst
+      : settings.geminiHideAfterFirst !== false;
 
   const stored = await chrome.storage.local.get(STORAGE_KEYS.ULTRA_SESSION);
   const session = stored[STORAGE_KEYS.ULTRA_SESSION] || {
@@ -434,9 +427,10 @@ async function handleOpenGeminiUltra(payload = {}, sender = null) {
   let nextCount = session.sendCount + 1;
   let startedFreshChat = false;
   let targetTabId = null;
+  let hiddenInBackground = false;
 
   if (!existingTab) {
-    // First time or user closed the previous Gemini window/tab
+    // First time or user closed the previous Gemini window/tab -> always show once so user sees it
     nextCount = 1;
     startedFreshChat = true;
 
@@ -486,15 +480,21 @@ async function handleOpenGeminiUltra(payload = {}, sender = null) {
   } else {
     // Reuse the existing Gemini tab/window!
     targetTabId = existingTab.id;
+    const shouldFocus = !hideAfterFirst;
+    hiddenInBackground = hideAfterFirst;
+
     if (payload.forceFresh || nextCount > resetEvery) {
       nextCount = 1;
       startedFreshChat = true;
-      await chrome.tabs.update(existingTab.id, { url: gemUrl, active: true });
-    } else {
+      await chrome.tabs.update(
+        existingTab.id,
+        shouldFocus ? { url: gemUrl, active: true } : { url: gemUrl }
+      );
+    } else if (shouldFocus) {
       await chrome.tabs.update(existingTab.id, { active: true });
     }
 
-    if (existingTab.windowId) {
+    if (shouldFocus && existingTab.windowId) {
       await chrome.windows.update(existingTab.windowId, { focused: true }).catch(() => {});
     }
 
@@ -506,6 +506,59 @@ async function handleOpenGeminiUltra(payload = {}, sender = null) {
       }
     });
   }
+
+  return {
+    targetTabId,
+    nextCount,
+    resetEvery,
+    startedFreshChat,
+    openMode,
+    gemUrl,
+    hiddenInBackground
+  };
+}
+
+async function handleFocusGeminiUltra() {
+  const settings = await getSettings();
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.ULTRA_SESSION);
+  const session = stored[STORAGE_KEYS.ULTRA_SESSION];
+  if (session?.tabId) {
+    try {
+      const tab = await chrome.tabs.get(session.tabId);
+      if (tab?.id) {
+        await chrome.tabs.update(tab.id, { active: true });
+        if (tab.windowId) {
+          await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        }
+        return { focused: true, reopened: false };
+      }
+    } catch {
+      // Fall through and open fresh
+    }
+  }
+  await ensureGeminiSessionTab(settings, { hideAfterFirst: false });
+  return { focused: true, reopened: true };
+}
+
+async function handleOpenGeminiUltra(payload = {}, sender = null) {
+  const sourceDomain = extractNormalizedDomain(payload.pageUrl || sender?.tab?.url || '');
+  if (sourceDomain) {
+    await saveSettings({ activeReadingDomain: sourceDomain, lastAutoDisableNote: '' });
+  }
+  const settings = await getSettings();
+  const autoPasteSend =
+    typeof payload.autoPasteSend === 'boolean'
+      ? payload.autoPasteSend
+      : settings.geminiAutoPasteSend !== false;
+  const autoPullBack =
+    typeof payload.autoPullBack === 'boolean'
+      ? payload.autoPullBack
+      : settings.geminiAutoPullBack !== false;
+  const sourceTabId = payload.sourceTabId || sender?.tab?.id || null;
+
+  const sessionRes = await ensureGeminiSessionTab(settings, payload);
+  const { targetTabId, nextCount, resetEvery, startedFreshChat, openMode, gemUrl, hiddenInBackground } =
+    sessionRes;
 
   let autoSent = false;
   let pullingBack = false;
@@ -531,7 +584,269 @@ async function handleOpenGeminiUltra(payload = {}, sender = null) {
     openMode,
     gemUrl,
     autoSent,
-    pullingBack
+    pullingBack,
+    hiddenInBackground
+  };
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return btoa(binary);
+}
+
+async function fetchImageAsDataUrl(imageUrl, { maxWidth = 1280 } = {}) {
+  if (!imageUrl || typeof imageUrl !== 'string') {
+    throw new Error('Thiếu URL ảnh để tải.');
+  }
+  if (imageUrl.startsWith('data:image/')) {
+    return { dataUrl: imageUrl, mimeType: 'image/jpeg' };
+  }
+
+  const res = await fetch(imageUrl, { credentials: 'include' });
+  if (!res.ok) {
+    throw new Error(`Không thể tải ảnh (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  const rawMime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+
+  // Resize oversized webtoon images using OffscreenCanvas to keep Gemini upload fast & crisp
+  if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
+      const outW = Math.max(1, Math.round(bitmap.width * scale));
+      const outH = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = new OffscreenCanvas(outW, outH);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, outW, outH);
+      bitmap.close?.();
+      const jpegBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
+      const buf = await jpegBlob.arrayBuffer();
+      return {
+        dataUrl: `data:image/jpeg;base64,${arrayBufferToBase64(buf)}`,
+        mimeType: 'image/jpeg',
+        width: outW,
+        height: outH
+      };
+    } catch {
+      // Fallback to raw blob base64
+    }
+  }
+
+  const buf = await blob.arrayBuffer();
+  return {
+    dataUrl: `data:${rawMime};base64,${arrayBufferToBase64(buf)}`,
+    mimeType: rawMime
+  };
+}
+
+async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptText) {
+  if (!tabId || !Array.isArray(imageDataUrls) || imageDataUrls.length === 0) {
+    return { autoSent: false, reason: 'no-images' };
+  }
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [imageDataUrls, promptText],
+      func: async (dataUrls, textToSend) => {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const findEditor = () =>
+          document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+          document.querySelector('div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('[role="textbox"][contenteditable="true"]');
+
+        const findSendBtn = () =>
+          document.querySelector('button.send-button:not([disabled])') ||
+          document.querySelector('button[aria-label*="Send"]:not([disabled])') ||
+          document.querySelector('button[aria-label*="Gửi"]:not([disabled])') ||
+          document.querySelector('button[data-test-id="send-button"]:not([disabled])');
+
+        let editor = null;
+        for (let i = 0; i < 30; i++) {
+          editor = findEditor();
+          if (editor) break;
+          await sleep(300);
+        }
+        if (!editor) return { ok: false, reason: 'no-editor' };
+
+        // Convert DataURLs into File objects for DataTransfer
+        const dt = new DataTransfer();
+        for (let i = 0; i < dataUrls.length; i++) {
+          const url = dataUrls[i];
+          const res = await fetch(url);
+          const blob = await res.blob();
+          const mime = blob.type || 'image/jpeg';
+          const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+          const file = new File([blob], `manga_page_${i}.${ext}`, { type: mime });
+          dt.items.add(file);
+        }
+
+        // Method 1: Dispatch synthetic paste event with image files onto the Gemini editor
+        editor.focus();
+        const pasteEvt = new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt
+        });
+        editor.dispatchEvent(pasteEvt);
+
+        await sleep(900);
+
+        // Method 2 fallback: populate hidden <input type="file"> if paste didn't attach previews
+        const hasPreview = Boolean(
+          document.querySelector('uploader-file-preview, .file-preview-container, img[src^="blob:"]')
+        );
+        if (!hasPreview) {
+          const fileInput = document.querySelector('input[type="file"]');
+          if (fileInput) {
+            try {
+              fileInput.files = dt.files;
+              fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+              await sleep(1000);
+            } catch {
+              // ignore restricted file input
+            }
+          }
+        }
+
+        // Wait a bit for image upload preview chips to finish attaching
+        await sleep(1200);
+
+        // Insert batch prompt text
+        editor.focus();
+        editor.textContent = '';
+        const lines = String(textToSend || '').split('\n');
+        for (const line of lines) {
+          const p = document.createElement('p');
+          if (line.length > 0) {
+            p.textContent = line;
+          } else {
+            p.appendChild(document.createElement('br'));
+          }
+          editor.appendChild(p);
+        }
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        editor.dispatchEvent(new Event('change', { bubbles: true }));
+
+        await sleep(500);
+
+        let sendBtn = null;
+        for (let i = 0; i < 15; i++) {
+          sendBtn = findSendBtn();
+          if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') break;
+          await sleep(250);
+        }
+
+        if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') {
+          sendBtn.click();
+          return { ok: true, method: 'button' };
+        }
+
+        editor.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+        );
+        return { ok: true, method: 'enter' };
+      }
+    });
+    const res = results?.[0]?.result;
+    return { autoSent: Boolean(res?.ok), method: res?.method || null, reason: res?.reason || null };
+  } catch (err) {
+    console.warn('[NovelLens] Auto-attach manga images into Gemini failed:', err);
+    return { autoSent: false, reason: err?.message || 'script-error' };
+  }
+}
+
+async function waitForGeminiCompleteResponse(geminiTabId, prevCount, timeoutMs = 120000) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const startedAt = Date.now();
+  let lastText = '';
+  let stableTicks = 0;
+
+  while (Date.now() - startedAt < timeoutMs) {
+    await sleep(900);
+    const snap = await readGeminiSnapshot(geminiTabId);
+    if (!snap.ok) continue;
+
+    const hasNew = snap.count > prevCount && snap.text.length >= 2;
+    if (!hasNew) continue;
+
+    if (snap.text !== lastText) {
+      lastText = snap.text;
+      stableTicks = 0;
+    } else if (!snap.generating) {
+      stableTicks++;
+      if (stableTicks >= 2) {
+        return { ok: true, text: snap.text };
+      }
+    }
+  }
+  return { ok: false, text: lastText, error: 'Hết thời gian chờ Gemini phản hồi bản dịch ảnh.' };
+}
+
+async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
+  const sourceDomain = extractNormalizedDomain(payload.pageUrl || sender?.tab?.url || '');
+  if (sourceDomain) {
+    await saveSettings({ activeReadingDomain: sourceDomain, lastAutoDisableNote: '' });
+  }
+
+  const settings = await getSettings();
+  const imageDataUrls = Array.isArray(payload.imageDataUrls) ? payload.imageDataUrls : [];
+  if (imageDataUrls.length === 0) {
+    throw new Error('Không có ảnh nào trong lô để gửi lên Gemini.');
+  }
+
+  const pipeline = new MangaTranslatorPipeline({
+    style: { maskMode: settings.mangaMaskMode || 'smart' }
+  });
+  const promptText = pipeline.buildBatchVisionPrompt({
+    imageCount: imageDataUrls.length,
+    sourceLang: payload.sourceLang || settings.sourceLang || 'auto',
+    targetLang: payload.targetLang || settings.targetLang || 'vi',
+    novelProfile: payload.novelProfile || null,
+    translateSfx: settings.mangaTranslateSfx !== false
+  });
+
+  const sessionRes = await ensureGeminiSessionTab(settings, {
+    ...payload,
+    forceFresh: Boolean(payload.forceFresh)
+  });
+  const { targetTabId, nextCount, resetEvery, startedFreshChat, hiddenInBackground } = sessionRes;
+
+  if (!targetTabId) {
+    throw new Error('Không mở được cửa sổ/tab Gemini.');
+  }
+
+  if (startedFreshChat) {
+    await waitForTabComplete(targetTabId, 15000);
+  }
+
+  const prevSnap = startedFreshChat ? { count: 0 } : await readGeminiSnapshot(targetTabId);
+  const sendRes = await autoAttachImagesAndSendToGeminiTab(targetTabId, imageDataUrls, promptText);
+  if (!sendRes.autoSent) {
+    throw new Error(
+      `Không tự đính kèm & gửi ảnh lên Gemini được (${sendRes.reason || 'unknown'}). Hãy bấm "Hiện Gemini" để kiểm tra đăng nhập.`
+    );
+  }
+
+  const waitRes = await waitForGeminiCompleteResponse(targetTabId, prevSnap.count || 0, 120000);
+  if (!waitRes.ok && !waitRes.text) {
+    throw new Error(waitRes.error || 'Gemini không trả về dữ liệu bản dịch ảnh.');
+  }
+
+  const parsedImages = parseMangaBatchResponse(waitRes.text, imageDataUrls.length);
+  return {
+    images: parsedImages,
+    rawText: waitRes.text,
+    sendCount: nextCount,
+    resetEvery,
+    startedFreshChat,
+    hiddenInBackground
   };
 }
 
@@ -614,6 +929,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.OPEN_GEMINI_ULTRA: {
         const result = await handleOpenGeminiUltra(payload, sender);
         return { ok: true, data: result };
+      }
+
+      case ACTIONS.FOCUS_GEMINI_ULTRA: {
+        const result = await handleFocusGeminiUltra();
+        return { ok: true, data: result };
+      }
+
+      case ACTIONS.FETCH_IMAGE_DATA_URL: {
+        const result = await fetchImageAsDataUrl(payload.url, {
+          maxWidth: payload.maxWidth || 1280
+        });
+        return { ok: true, data: result };
+      }
+
+      case ACTIONS.TRANSLATE_MANGA_BATCH_ULTRA: {
+        const result = await handleTranslateMangaBatchUltra(payload, sender);
+        return { ok: true, data: result };
+      }
+
+      case ACTIONS.GET_MANGA_CHAPTER_CACHE: {
+        const entry = await getMangaChapterCache(payload.url || sender?.tab?.url || '');
+        return { ok: true, data: entry };
+      }
+
+      case ACTIONS.SAVE_MANGA_CHAPTER_CACHE: {
+        await saveMangaChapterCache(payload.url || sender?.tab?.url || '', payload.images || {});
+        return { ok: true, data: { saved: true } };
       }
 
       case ACTIONS.PULL_GEMINI_ULTRA_TRANSLATION: {

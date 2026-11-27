@@ -45,6 +45,9 @@ async function sendToActiveTab(message) {
   if (!currentTab?.id || !isInjectableUrl(currentTab.url)) {
     throw new Error('Hãy mở một trang web đọc truyện (http/https) để dịch.');
   }
+  if (/^https?:\/\/gemini\.google\.com/i.test(currentTab.url)) {
+    throw new Error('Bạn đang đứng trên trang Gemini — hãy chuyển sang tab truyện để dịch.');
+  }
 
   try {
     return await chrome.tabs.sendMessage(currentTab.id, message);
@@ -59,6 +62,8 @@ async function sendToActiveTab(message) {
       files: [
         'src/content/extractor.js',
         'src/content/renderer.js',
+        'src/content/manga-extractor.js',
+        'src/content/manga-renderer.js',
         'src/content/toolbar.js',
         'src/content/content.js'
       ]
@@ -83,6 +88,13 @@ function setPageStatus(text, isError = false) {
   el.className = `status-bar${isError ? ' error' : ''}`;
 }
 
+function setMangaStatus(text, isError = false) {
+  const el = $('mangaStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = `status-bar${isError ? ' error' : ''}`;
+}
+
 function switchTab(tabName) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
@@ -93,23 +105,21 @@ function switchTab(tabName) {
 }
 
 function populateStaticSelects() {
-  const srcSelect = $('sourceLangSelect');
-  srcSelect.textContent = '';
-  for (const lang of SOURCE_LANGUAGES) {
-    const opt = document.createElement('option');
-    opt.value = lang.code;
-    opt.textContent = `${lang.name}`;
-    srcSelect.appendChild(opt);
-  }
+  const fillLangSelect = (el, list) => {
+    if (!el) return;
+    el.textContent = '';
+    for (const lang of list) {
+      const opt = document.createElement('option');
+      opt.value = lang.code;
+      opt.textContent = `${lang.name}`;
+      el.appendChild(opt);
+    }
+  };
 
-  const tgtSelect = $('targetLangSelect');
-  tgtSelect.textContent = '';
-  for (const lang of TARGET_LANGUAGES) {
-    const opt = document.createElement('option');
-    opt.value = lang.code;
-    opt.textContent = `${lang.name}`;
-    tgtSelect.appendChild(opt);
-  }
+  fillLangSelect($('sourceLangSelect'), SOURCE_LANGUAGES);
+  fillLangSelect($('targetLangSelect'), TARGET_LANGUAGES);
+  fillLangSelect($('mangaSourceLangSelect'), SOURCE_LANGUAGES);
+  fillLangSelect($('mangaTargetLangSelect'), TARGET_LANGUAGES);
 
   const styleSelect = $('styleSelect');
   styleSelect.textContent = '';
@@ -254,6 +264,7 @@ function renderState() {
   const domain = extractNormalizedDomain(currentTab?.url || '') || 'Trang cục bộ';
   $('pickerDomainPill').textContent = domain;
   $('currentDomainPill').textContent = domain;
+  if ($('mangaDomainPill')) $('mangaDomainPill').textContent = domain;
 
   // Web Novel in-page "Vô hiệu hóa" switch
   $('chkWebNovelDisabled').checked = paused;
@@ -267,23 +278,27 @@ function renderState() {
   // API key banner stays hidden by default since Gemini Web mode requires no API key
   $('apiKeyBanner').classList.add('hidden');
 
-  // Novel select
-  const novelSelect = $('activeNovelSelect');
-  novelSelect.textContent = '';
-  const noneOpt = document.createElement('option');
-  noneOpt.value = '';
-  noneOpt.textContent = '— Không dùng hồ sơ ngữ cảnh riêng —';
-  novelSelect.appendChild(noneOpt);
+  // Novel select (shared between Web Novel and Manga screens)
+  const populateNovelSelect = (selectEl) => {
+    if (!selectEl) return;
+    selectEl.textContent = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '— Không dùng hồ sơ ngữ cảnh riêng —';
+    selectEl.appendChild(noneOpt);
 
-  for (const n of novels) {
-    const opt = document.createElement('option');
-    opt.value = n.id;
-    opt.textContent = n.vietnameseTitle
-      ? `${n.vietnameseTitle} (${n.canonicalTitle})`
-      : n.canonicalTitle;
-    novelSelect.appendChild(opt);
-  }
-  novelSelect.value = activeNovel ? activeNovel.id : '';
+    for (const n of novels) {
+      const opt = document.createElement('option');
+      opt.value = n.id;
+      opt.textContent = n.vietnameseTitle
+        ? `${n.vietnameseTitle} (${n.canonicalTitle})`
+        : n.canonicalTitle;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = activeNovel ? activeNovel.id : '';
+  };
+  populateNovelSelect($('activeNovelSelect'));
+  populateNovelSelect($('mangaNovelSelect'));
 
   renderActiveNovelSummary(activeNovel, isSiteBound);
   renderLibrary(novels, activeNovel?.id || null);
@@ -292,6 +307,14 @@ function renderState() {
   $('sourceLangSelect').value = settings.sourceLang || 'auto';
   $('targetLangSelect').value = settings.targetLang || 'vi';
   $('styleSelect').value = settings.translationStyle || 'natural-ln';
+
+  // Manga screen controls
+  if ($('mangaSourceLangSelect')) $('mangaSourceLangSelect').value = settings.sourceLang || 'auto';
+  if ($('mangaTargetLangSelect')) $('mangaTargetLangSelect').value = settings.targetLang || 'vi';
+  if ($('mangaMaskModeSelect')) $('mangaMaskModeSelect').value = settings.mangaMaskMode || 'smart';
+  if ($('mangaBatchSizeSelect')) $('mangaBatchSizeSelect').value = String(settings.mangaBatchSize || 3);
+  if ($('chkMangaTranslateSfx')) $('chkMangaTranslateSfx').checked = settings.mangaTranslateSfx !== false;
+  if ($('chkMangaHideGemini')) $('chkMangaHideGemini').checked = settings.geminiHideAfterFirst !== false;
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -303,6 +326,9 @@ function renderState() {
   $('geminiResetEveryInput').value = settings.geminiResetEvery || 3;
   $('chkAutoPasteSend').checked = settings.geminiAutoPasteSend !== false;
   $('chkAutoPullBack').checked = settings.geminiAutoPullBack !== false;
+  if ($('chkHideGeminiAfterFirst')) {
+    $('chkHideGeminiAfterFirst').checked = settings.geminiHideAfterFirst !== false;
+  }
   $('chkAutoDetectNav').checked = settings.autoDetectChapterNav !== false;
   $('chkAutoInfiniteScroll').checked = settings.autoTranslateInfiniteScroll !== false;
   $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
@@ -343,7 +369,7 @@ async function loadState() {
   renderState();
 
   // Try to read status and title hint from active tab
-  if (currentTab?.id && isInjectableUrl(currentTab.url)) {
+  if (currentTab?.id && isInjectableUrl(currentTab.url) && !/^https?:\/\/gemini\.google\.com/i.test(currentTab.url)) {
     try {
       const res = await chrome.tabs.sendMessage(currentTab.id, {
         action: ACTIONS.CONTENT_GET_STATUS
@@ -357,6 +383,20 @@ async function loadState() {
           setPageStatus(`Đang dịch ${st.progress?.done || 0}/${st.progress?.total || 0} đoạn...`);
         } else if (st.isShowingTranslation) {
           setPageStatus(`Đã dịch ${st.translatedCount} đoạn trên trang này.`);
+        }
+
+        if ($('mangaImageCountBadge')) {
+          $('mangaImageCountBadge').textContent = `${st.mangaImageCount || 0} ảnh`;
+        }
+        if ($('btnStopManga')) {
+          $('btnStopManga').classList.toggle('hidden', !st.mangaTranslating);
+        }
+        if (st.mangaTranslating) {
+          setMangaStatus(
+            `⏳ Đang dịch ảnh ${st.mangaProgress?.done || 0}/${st.mangaProgress?.total || 0}...`
+          );
+        } else if (st.renderedImages > 0) {
+          setMangaStatus(`✓ Đã đắp lớp dịch lên ${st.renderedImages} ảnh trong chapter này.`);
         }
       }
     } catch {
@@ -394,7 +434,7 @@ function wireEvents() {
   const chooseMode = async (mode) => {
     const domain = extractNormalizedDomain(currentTab?.url || '');
     const patch = { readerType: mode };
-    if (mode === 'web-novel') {
+    if (mode === 'web-novel' || mode === 'manga') {
       patch.webNovelPaused = false;
       patch.lastAutoDisableNote = '';
       if (domain) patch.activeReadingDomain = domain;
@@ -407,8 +447,108 @@ function wireEvents() {
   $('cardChooseWebNovel').addEventListener('click', () => chooseMode('web-novel'));
   $('cardChooseManga').addEventListener('click', () => chooseMode('manga'));
   $('btnBackFromManga').addEventListener('click', () => chooseMode(null));
-  $('btnGoWebNovelFromManga').addEventListener('click', () => chooseMode('web-novel'));
   $('btnChangeMode').addEventListener('click', () => chooseMode(null));
+
+  // Focus hidden Gemini window/tab buttons
+  const focusGemini = async (statusSetter) => {
+    try {
+      await sendBg(ACTIONS.FOCUS_GEMINI_ULTRA);
+      statusSetter?.('Đã mở lại cửa sổ/tab Gemini.');
+    } catch (err) {
+      statusSetter?.(err.message, true);
+    }
+  };
+  $('btnFocusGeminiManga')?.addEventListener('click', () => focusGemini(setMangaStatus));
+  $('btnFocusGeminiSettings')?.addEventListener('click', () =>
+    focusGemini((msg, isErr) => showInlineStatus($('settingsStatus'), msg, isErr ? 'error' : 'ok'))
+  );
+
+  // Manga screen controls
+  $('mangaNovelSelect')?.addEventListener('change', async (e) => {
+    await bindNovel(e.target.value || null);
+  });
+
+  $('mangaSourceLangSelect')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { sourceLang: e.target.value });
+    await loadState();
+  });
+
+  $('mangaTargetLangSelect')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { targetLang: e.target.value });
+    await loadState();
+  });
+
+  $('btnSwapMangaLang')?.addEventListener('click', async () => {
+    const src = $('mangaSourceLangSelect').value;
+    const tgt = $('mangaTargetLangSelect').value;
+    if (src === 'auto') return;
+    await sendBg(ACTIONS.SAVE_SETTINGS, { sourceLang: tgt, targetLang: src });
+    await loadState();
+  });
+
+  $('mangaMaskModeSelect')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaMaskMode: e.target.value });
+  });
+
+  $('mangaBatchSizeSelect')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaBatchSize: Number(e.target.value) || 3 });
+  });
+
+  $('chkMangaTranslateSfx')?.addEventListener('change', async (e) => {
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaTranslateSfx: Boolean(e.target.checked) });
+  });
+
+  $('chkMangaHideGemini')?.addEventListener('change', async (e) => {
+    const val = Boolean(e.target.checked);
+    await sendBg(ACTIONS.SAVE_SETTINGS, { geminiHideAfterFirst: val });
+    if ($('chkHideGeminiAfterFirst')) $('chkHideGeminiAfterFirst').checked = val;
+  });
+
+  const runMangaTranslate = async (forceFresh = false) => {
+    setMangaStatus('⏳ Đang quét ảnh chapter & gửi sang Gemini (0 API)...');
+    $('btnStopManga')?.classList.remove('hidden');
+    try {
+      const res = await sendToActiveTab({
+        action: ACTIONS.CONTENT_START_MANGA_TRANSLATE,
+        forceFresh
+      });
+      if (!res?.ok || !res?.data?.ok) {
+        throw new Error(res?.error || res?.data?.error || 'Không thể dịch chapter truyện tranh.');
+      }
+      setMangaStatus(
+        res.data.fromCache
+          ? `✓ Đã khôi phục tức thì ${res.data.total} ảnh từ bộ nhớ đệm!`
+          : `✓ Hoàn tất dịch ${res.data.done || res.data.total}/${res.data.total} ảnh!`
+      );
+    } catch (err) {
+      setMangaStatus(err.message, true);
+    } finally {
+      $('btnStopManga')?.classList.add('hidden');
+    }
+  };
+
+  $('btnTranslateManga')?.addEventListener('click', () => runMangaTranslate(false));
+  $('btnRetranslateManga')?.addEventListener('click', () => runMangaTranslate(true));
+
+  $('btnStopManga')?.addEventListener('click', async () => {
+    try {
+      await sendToActiveTab({ action: ACTIONS.CONTENT_STOP_MANGA_TRANSLATE });
+      setMangaStatus('Đã gửi lệnh dừng dịch ảnh.');
+      $('btnStopManga')?.classList.add('hidden');
+    } catch (err) {
+      setMangaStatus(err.message, true);
+    }
+  });
+
+  $('btnToggleMangaOverlay')?.addEventListener('click', async () => {
+    try {
+      const res = await sendToActiveTab({ action: ACTIONS.CONTENT_TOGGLE_MANGA_OVERLAY });
+      const visible = res?.data?.visible !== false;
+      setMangaStatus(visible ? 'Đang hiện bản dịch trên ảnh.' : 'Đang ẩn bản dịch (soi ảnh gốc).');
+    } catch (err) {
+      setMangaStatus(err.message, true);
+    }
+  });
 
   // Web Novel in-page "Vô hiệu hóa" switch
   const setWebNovelPaused = async (paused) => {
@@ -676,6 +816,7 @@ function wireEvents() {
         geminiResetEvery: resetEvery,
         geminiAutoPasteSend: $('chkAutoPasteSend').checked,
         geminiAutoPullBack: $('chkAutoPullBack').checked,
+        geminiHideAfterFirst: $('chkHideGeminiAfterFirst') ? $('chkHideGeminiAfterFirst').checked : true,
         autoDetectChapterNav: $('chkAutoDetectNav').checked,
         autoTranslateInfiniteScroll: $('chkAutoInfiniteScroll').checked,
         autoTranslateGemini: autoGemini,

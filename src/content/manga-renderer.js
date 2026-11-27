@@ -1,0 +1,374 @@
+/**
+ * NovelLens AI — Manga / Webtoon Canvas Overlay Renderer.
+ * Draws adaptive masking (solid background fill for clean speech bubbles & white margins,
+ * soft blur backdrop for bubble-less thoughts / floating text / SFX over artwork)
+ * and auto-fitted Vietnamese/target typesetting on a synchronized <canvas> over each <img>.
+ */
+(() => {
+  window.NovelLens = window.NovelLens || {};
+
+  // Map<HTMLImageElement, { canvas, resizeObserver, dataUrl, regions, maskMode }>
+  const overlays = new Map();
+  let overlaysVisible = true;
+  let globalScrollResizeBound = false;
+
+  function loadImageFromDataUrl(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Không thể giải mã ảnh để đắp Canvas.'));
+      img.src = dataUrl;
+    });
+  }
+
+  function normalizeBox(bbox, imgW, imgH, pad = 4) {
+    const [ymin, xmin, ymax, xmax] = bbox.map((v) => Math.max(0, Math.min(1000, Number(v) || 0)));
+    const x1 = Math.max(0, Math.floor((xmin / 1000) * imgW) - pad);
+    const y1 = Math.max(0, Math.floor((ymin / 1000) * imgH) - pad);
+    const x2 = Math.min(imgW, Math.ceil((xmax / 1000) * imgW) + pad);
+    const y2 = Math.min(imgH, Math.ceil((ymax / 1000) * imgH) + pad);
+    return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
+  }
+
+  /**
+   * Samples border pixels around a bounding box to estimate background color & uniformity.
+   */
+  function sampleBorderColor(srcCtx, rect, maxW, maxH) {
+    const samples = [];
+    const pushPx = (px, py) => {
+      const cx = Math.max(0, Math.min(maxW - 1, Math.round(px)));
+      const cy = Math.max(0, Math.min(maxH - 1, Math.round(py)));
+      const d = srcCtx.getImageData(cx, cy, 1, 1).data;
+      samples.push([d[0], d[1], d[2]]);
+    };
+
+    const steps = 6;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      pushPx(rect.x + rect.width * t, rect.y);
+      pushPx(rect.x + rect.width * t, rect.y + rect.height);
+      pushPx(rect.x, rect.y + rect.height * t);
+      pushPx(rect.x + rect.width, rect.y + rect.height * t);
+    }
+
+    if (samples.length === 0) {
+      return { r: 255, g: 255, b: 255, variance: 0, isDark: false };
+    }
+
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (const [r, g, b] of samples) {
+      sumR += r;
+      sumG += g;
+      sumB += b;
+    }
+    const r = Math.round(sumR / samples.length);
+    const g = Math.round(sumG / samples.length);
+    const b = Math.round(sumB / samples.length);
+
+    let diffSum = 0;
+    for (const [sr, sg, sb] of samples) {
+      diffSum += Math.abs(sr - r) + Math.abs(sg - g) + Math.abs(sb - b);
+    }
+    const variance = diffSum / (samples.length * 3);
+    const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+    return { r, g, b, variance, isDark: luminance < 128 };
+  }
+
+  function wrapLines(ctx, text, maxWidth) {
+    const paragraphs = String(text || '').split(/\n+/);
+    const lines = [];
+    for (const para of paragraphs) {
+      const words = para.trim().split(/\s+/).filter(Boolean);
+      if (words.length === 0) continue;
+      let current = words[0];
+      for (let i = 1; i < words.length; i++) {
+        const test = `${current} ${words[i]}`;
+        if (ctx.measureText(test).width <= maxWidth) {
+          current = test;
+        } else {
+          lines.push(current);
+          current = words[i];
+        }
+      }
+      lines.push(current);
+    }
+    return lines;
+  }
+
+  function fitTextToBox(ctx, text, maxW, maxH, fontStyle, fontWeight, fontFamily) {
+    const minSize = 11;
+    const maxSize = Math.min(28, Math.max(14, Math.floor(Math.min(maxW, maxH) * 0.42)));
+
+    for (let size = maxSize; size >= minSize; size--) {
+      ctx.font = `${fontStyle} ${fontWeight} ${size}px ${fontFamily}`;
+      const lines = wrapLines(ctx, text, Math.max(24, maxW - 8));
+      const lineHeight = size * 1.24;
+      const totalH = lines.length * lineHeight;
+      const widest = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
+      if (totalH <= maxH - 4 && widest <= maxW - 4) {
+        return { fontSize: size, lines, lineHeight };
+      }
+    }
+
+    ctx.font = `${fontStyle} ${fontWeight} ${minSize}px ${fontFamily}`;
+    return {
+      fontSize: minSize,
+      lines: wrapLines(ctx, text, Math.max(24, maxW - 6)),
+      lineHeight: minSize * 1.2
+    };
+  }
+
+  function drawRoundedRect(ctx, x, y, w, h, radius) {
+    const r = Math.min(radius, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function syncCanvasPosition(imgEl, canvas) {
+    if (!imgEl || !canvas || !imgEl.isConnected) return;
+    const rect = imgEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    canvas.style.left = `${rect.left + window.scrollX}px`;
+    canvas.style.top = `${rect.top + window.scrollY}px`;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+  }
+
+  function syncAllPositions() {
+    for (const [imgEl, entry] of overlays.entries()) {
+      if (!imgEl.isConnected) {
+        entry.canvas.remove();
+        entry.resizeObserver?.disconnect();
+        overlays.delete(imgEl);
+        continue;
+      }
+      syncCanvasPosition(imgEl, entry.canvas);
+    }
+  }
+
+  function ensureGlobalSync() {
+    if (globalScrollResizeBound) return;
+    globalScrollResizeBound = true;
+    window.addEventListener('resize', syncAllPositions, { passive: true });
+    window.addEventListener('scroll', syncAllPositions, { passive: true });
+  }
+
+  function getOrCreateOverlayLayer() {
+    let layer = document.getElementById('novellens-manga-overlay-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'novellens-manga-overlay-layer';
+      layer.style.position = 'absolute';
+      layer.style.left = '0';
+      layer.style.top = '0';
+      layer.style.width = '0';
+      layer.style.height = '0';
+      layer.style.pointerEvents = 'none';
+      layer.style.zIndex = '2147483640';
+      document.body.appendChild(layer);
+    }
+    return layer;
+  }
+
+  async function renderImageOverlay(imgEl, dataUrl, regions, { maskMode = 'smart' } = {}) {
+    if (!imgEl || !Array.isArray(regions) || regions.length === 0) return false;
+    ensureGlobalSync();
+
+    const bitmap = dataUrl ? await loadImageFromDataUrl(dataUrl) : null;
+    const w = bitmap ? bitmap.naturalWidth : imgEl.naturalWidth || Math.round(imgEl.clientWidth);
+    const h = bitmap ? bitmap.naturalHeight : imgEl.naturalHeight || Math.round(imgEl.clientHeight);
+    if (w <= 0 || h <= 0) return false;
+
+    // Offscreen source canvas for pixel sampling & Gaussian blur clipping
+    let srcCanvas = null;
+    let srcCtx = null;
+    if (bitmap) {
+      srcCanvas = document.createElement('canvas');
+      srcCanvas.width = w;
+      srcCanvas.height = h;
+      srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+      srcCtx.drawImage(bitmap, 0, 0, w, h);
+    }
+
+    let entry = overlays.get(imgEl);
+    if (!entry) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'nl-manga-canvas';
+      canvas.style.position = 'absolute';
+      canvas.style.pointerEvents = 'none';
+      canvas.style.display = overlaysVisible ? 'block' : 'none';
+      getOrCreateOverlayLayer().appendChild(canvas);
+
+      const resizeObserver =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => syncCanvasPosition(imgEl, canvas))
+          : null;
+      resizeObserver?.observe(imgEl);
+
+      entry = { canvas, resizeObserver, dataUrl, regions, maskMode };
+      overlays.set(imgEl, entry);
+    } else {
+      entry.dataUrl = dataUrl;
+      entry.regions = regions;
+      entry.maskMode = maskMode;
+    }
+
+    const canvas = entry.canvas;
+    canvas.width = w;
+    canvas.height = h;
+    syncCanvasPosition(imgEl, canvas);
+
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+
+    const fontFamily = '"Be Vietnam Pro", "Segoe UI", "Roboto", system-ui, sans-serif';
+
+    for (const region of regions) {
+      if (!region?.box_2d || !region?.translatedText) continue;
+      const kind = region.kind || 'speech';
+      const pad = kind === 'speech' || kind === 'narration' ? 4 : 6;
+      const rect = normalizeBox(region.box_2d, w, h, pad);
+      if (rect.width < 10 || rect.height < 10) continue;
+
+      const sampled = srcCtx
+        ? sampleBorderColor(srcCtx, rect, w, h)
+        : { r: 255, g: 255, b: 255, variance: 0, isDark: false };
+
+      const isBubbleLess = kind === 'thought' || kind === 'floating' || kind === 'sfx';
+      const isUniformBg = sampled.variance < 36;
+
+      let effectiveMask = maskMode;
+      if (maskMode === 'smart') {
+        if (!isBubbleLess || isUniformBg) {
+          effectiveMask = 'solid-fill';
+        } else {
+          effectiveMask = 'blur';
+        }
+      }
+
+      // Stage 1: Mask original source text
+      ctx.save();
+      const radius = kind === 'speech' ? Math.min(18, rect.height * 0.32) : 8;
+      drawRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, radius);
+      ctx.clip();
+
+      if (effectiveMask === 'solid-fill') {
+        const fillRgb = isUniformBg
+          ? `rgb(${sampled.r}, ${sampled.g}, ${sampled.b})`
+          : sampled.isDark
+            ? 'rgba(20, 20, 24, 0.92)'
+            : 'rgba(255, 255, 255, 0.94)';
+        ctx.fillStyle = fillRgb;
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      } else {
+        // Soft Gaussian blur of original artwork region + subtle frosted veil
+        if (srcCanvas) {
+          ctx.filter = 'blur(9px)';
+          ctx.drawImage(
+            srcCanvas,
+            Math.max(0, rect.x - 10),
+            Math.max(0, rect.y - 10),
+            Math.min(w - Math.max(0, rect.x - 10), rect.width + 20),
+            Math.min(h - Math.max(0, rect.y - 10), rect.height + 20),
+            rect.x - 10,
+            rect.y - 10,
+            rect.width + 20,
+            rect.height + 20
+          );
+          ctx.filter = 'none';
+        }
+        ctx.fillStyle = sampled.isDark
+          ? 'rgba(15, 23, 42, 0.42)'
+          : 'rgba(255, 255, 255, 0.56)';
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      }
+      ctx.restore();
+
+      // Stage 2: Typeset translated text cleanly inside region
+      const fontStyle = kind === 'thought' ? 'italic' : 'normal';
+      const fontWeight = kind === 'sfx' || kind === 'floating' ? '800' : '600';
+      const { fontSize, lines, lineHeight } = fitTextToBox(
+        ctx,
+        region.translatedText,
+        rect.width,
+        rect.height,
+        fontStyle,
+        fontWeight,
+        fontFamily
+      );
+
+      ctx.save();
+      ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+
+      const textColor = sampled.isDark ? '#f8fafc' : '#111827';
+      const strokeColor = sampled.isDark ? '#0f172a' : '#ffffff';
+      const strokeW = kind === 'sfx' || kind === 'floating' ? 4 : effectiveMask === 'blur' ? 3.2 : 1.5;
+
+      const totalTextH = lines.length * lineHeight;
+      const startY = rect.y + (rect.height - totalTextH) / 2 + lineHeight / 2;
+      const centerX = rect.x + rect.width / 2;
+
+      for (let i = 0; i < lines.length; i++) {
+        const y = startY + i * lineHeight;
+        if (strokeW > 0) {
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = strokeW;
+          ctx.strokeText(lines[i], centerX, y);
+        }
+        ctx.fillStyle = textColor;
+        ctx.fillText(lines[i], centerX, y);
+      }
+      ctx.restore();
+    }
+
+    canvas.style.display = overlaysVisible ? 'block' : 'none';
+    return true;
+  }
+
+  function setOverlayVisible(visible) {
+    overlaysVisible = Boolean(visible);
+    for (const entry of overlays.values()) {
+      entry.canvas.style.display = overlaysVisible ? 'block' : 'none';
+    }
+    return overlaysVisible;
+  }
+
+  function toggleOverlayVisible() {
+    return setOverlayVisible(!overlaysVisible);
+  }
+
+  function clearAll() {
+    for (const entry of overlays.values()) {
+      entry.canvas.remove();
+      entry.resizeObserver?.disconnect();
+    }
+    overlays.clear();
+  }
+
+  function getStats() {
+    return {
+      renderedImages: overlays.size,
+      overlaysVisible
+    };
+  }
+
+  window.NovelLens.MangaRenderer = {
+    renderImageOverlay,
+    setOverlayVisible,
+    toggleOverlayVisible,
+    clearAll,
+    syncAllPositions,
+    getStats
+  };
+})();
