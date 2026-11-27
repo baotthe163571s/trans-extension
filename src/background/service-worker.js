@@ -1042,7 +1042,7 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
     if (shouldAbort && shouldAbort()) {
       return { ok: false, aborted: true, text: lastText };
     }
-    await sleep(450);
+    await sleep(250);
     const snap = await readGeminiSnapshot(geminiTabId);
     if (!snap.ok) continue;
 

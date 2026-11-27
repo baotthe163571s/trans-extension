@@ -604,19 +604,24 @@
     const items = Array.isArray(msg.items) ? msg.items : [];
     const maskMode = msg.maskMode || cachedState?.settings?.mangaMaskMode || 'smart';
 
+    const tasks = [];
     for (const item of items) {
       if (!item?.src || !Array.isArray(item.regions) || item.regions.length === 0) continue;
       let els = mangaSrcToElements.get(item.src);
       if (!els || els.length === 0) {
-        // Re-scan if DOM refreshed
         const fresh = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
         els = fresh.filter((f) => f.src === item.src).map((f) => f.element);
       }
       for (const imgEl of els || []) {
-        await MangaRenderer.renderImageOverlay(imgEl, item.dataUrl || null, item.regions, {
-          maskMode
-        }).catch(() => {});
+        tasks.push(
+          MangaRenderer.renderImageOverlay(imgEl, item.dataUrl || null, item.regions, {
+            maskMode
+          }).catch(() => {})
+        );
       }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
 
     if (typeof msg.done === 'number' && typeof msg.total === 'number') {
