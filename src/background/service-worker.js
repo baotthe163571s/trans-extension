@@ -57,24 +57,41 @@ async function checkDomainChangeGuard(tabId, rawUrl) {
   if (!newDomain) return;
 
   const settings = await getSettings();
-  if (!settings.autoDisableOnDomainChange) return;
+  const isMangaMode = settings.readerType === 'manga';
+  const guardEnabled = isMangaMode
+    ? settings.mangaAutoDisableOnDomainChange !== false
+    : settings.autoDisableOnDomainChange !== false;
+
+  if (!guardEnabled) return;
   if (!settings.activeReadingDomain) return;
   if (newDomain === settings.activeReadingDomain) return;
 
-  const wasActive =
-    !settings.webNovelPaused ||
-    Boolean(settings.autoTranslateGemini) ||
-    Boolean(settings.autoTranslateApi);
+  if (isMangaMode) {
+    const wasMangaActive = !settings.mangaPaused || Boolean(settings.mangaAutoTranslateGemini);
+    if (!wasMangaActive) return;
 
-  if (!wasActive) return;
+    const note = `Tự động tắt dịch truyện tranh khi đổi web (${settings.activeReadingDomain} → ${newDomain})`;
+    await saveSettings({
+      mangaPaused: true,
+      mangaAutoTranslateGemini: false,
+      lastAutoDisableNote: note
+    });
+  } else {
+    const wasActive =
+      !settings.webNovelPaused ||
+      Boolean(settings.autoTranslateGemini) ||
+      Boolean(settings.autoTranslateApi);
 
-  const note = `Tự động tắt dịch khi đổi web truyện (${settings.activeReadingDomain} → ${newDomain})`;
-  await saveSettings({
-    webNovelPaused: true,
-    autoTranslateGemini: false,
-    autoTranslateApi: false,
-    lastAutoDisableNote: note
-  });
+    if (!wasActive) return;
+
+    const note = `Tự động tắt dịch khi đổi web truyện (${settings.activeReadingDomain} → ${newDomain})`;
+    await saveSettings({
+      webNovelPaused: true,
+      autoTranslateGemini: false,
+      autoTranslateApi: false,
+      lastAutoDisableNote: note
+    });
+  }
 
   if (tabId) {
     chrome.tabs.sendMessage(tabId, { action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
@@ -883,15 +900,18 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
   }
 
   const compactPrompt = Boolean(settings.mangaCompactPrompt);
-  const mangaGemUrl = (settings.mangaGemUrl || '').trim();
+  const mangaGemUrl = (settings.mangaGemUrl || settings.geminiGemUrl || 'https://gemini.google.com/app').trim();
+  const mangaOpenMode = settings.mangaOpenMode || 'popup';
+  const mangaResetEvery = Math.max(1, Number(settings.mangaResetEvery) || 4);
+  const mangaHideAfterFirst = settings.mangaHideAfterFirst !== false;
 
   const pipeline = new MangaTranslatorPipeline({
     style: { maskMode: settings.mangaMaskMode || 'smart' }
   });
   const promptText = pipeline.buildBatchVisionPrompt({
     imageCount: imageDataUrls.length,
-    sourceLang: payload.sourceLang || settings.sourceLang || 'auto',
-    targetLang: payload.targetLang || settings.targetLang || 'vi',
+    sourceLang: payload.sourceLang || settings.mangaSourceLang || 'auto',
+    targetLang: payload.targetLang || settings.mangaTargetLang || 'vi',
     novelProfile: payload.novelProfile || null,
     translateSfx: settings.mangaTranslateSfx !== false,
     compactPrompt
@@ -899,7 +919,10 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
 
   const sessionRes = await ensureGeminiSessionTab(settings, {
     ...payload,
-    ...(mangaGemUrl ? { gemUrl: mangaGemUrl } : {}),
+    gemUrl: mangaGemUrl,
+    openMode: mangaOpenMode,
+    resetEvery: mangaResetEvery,
+    hideAfterFirst: mangaHideAfterFirst,
     forceFresh: Boolean(payload.forceFresh)
   });
   const { targetTabId, nextCount, resetEvery, startedFreshChat, hiddenInBackground } = sessionRes;
@@ -1074,8 +1097,8 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       const batchRes = await handleTranslateMangaBatchUltra(
         {
           imageDataUrls: validBatch.map((b) => b.dataUrl),
-          sourceLang: settings.sourceLang || 'auto',
-          targetLang: settings.targetLang || 'vi',
+          sourceLang: settings.mangaSourceLang || 'auto',
+          targetLang: settings.mangaTargetLang || 'vi',
           novelProfile: activeNovel,
           pageUrl,
           shouldAbort: () => job.abort

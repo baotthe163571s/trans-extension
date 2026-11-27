@@ -96,11 +96,20 @@ function setMangaStatus(text, isError = false) {
 }
 
 function switchTab(tabName) {
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
+  document.querySelectorAll('#webNovelScreen .tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
-  document.querySelectorAll('.tab-panel').forEach((panel) => {
+  document.querySelectorAll('#webNovelScreen .tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `tab-${tabName}`);
+  });
+}
+
+function switchMangaTab(tabName) {
+  document.querySelectorAll('#mangaScreen .manga-tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mangaTab === tabName);
+  });
+  document.querySelectorAll('#mangaScreen .manga-tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `manga-tab-${tabName}`);
   });
 }
 
@@ -308,15 +317,30 @@ function renderState() {
   $('targetLangSelect').value = settings.targetLang || 'vi';
   $('styleSelect').value = settings.translationStyle || 'natural-ln';
 
-  // Manga screen controls
-  if ($('mangaSourceLangSelect')) $('mangaSourceLangSelect').value = settings.sourceLang || 'auto';
-  if ($('mangaTargetLangSelect')) $('mangaTargetLangSelect').value = settings.targetLang || 'vi';
+  // Manga screen controls (independent from Web Novel settings)
+  const mangaPaused = Boolean(settings.mangaPaused);
+  if ($('chkMangaDisabled')) $('chkMangaDisabled').checked = mangaPaused;
+  if ($('mangaPausedNotice')) $('mangaPausedNotice').classList.toggle('hidden', !mangaPaused);
+  if ($('mangaControls')) $('mangaControls').classList.toggle('disabled-dim', mangaPaused);
+  if ($('mangaDomainGuardBanner')) {
+    $('mangaDomainGuardBanner').classList.toggle('hidden', !(note && readerType === 'manga'));
+  }
+  if ($('mangaDomainGuardText')) $('mangaDomainGuardText').textContent = note;
+
+  if ($('mangaSourceLangSelect')) $('mangaSourceLangSelect').value = settings.mangaSourceLang || 'auto';
+  if ($('mangaTargetLangSelect')) $('mangaTargetLangSelect').value = settings.mangaTargetLang || 'vi';
   if ($('mangaMaskModeSelect')) $('mangaMaskModeSelect').value = settings.mangaMaskMode || 'smart';
-  if ($('mangaBatchSizeSelect')) $('mangaBatchSizeSelect').value = String(settings.mangaBatchSize || 3);
+  if ($('mangaBatchSizeSelect')) $('mangaBatchSizeSelect').value = String(settings.mangaBatchSize || 4);
   if ($('chkMangaTranslateSfx')) $('chkMangaTranslateSfx').checked = settings.mangaTranslateSfx !== false;
-  if ($('chkMangaHideGemini')) $('chkMangaHideGemini').checked = settings.geminiHideAfterFirst !== false;
+  if ($('mangaGemUrlInput')) $('mangaGemUrlInput').value = settings.mangaGemUrl || 'https://gemini.google.com/app';
+  if ($('mangaOpenModeSelect')) $('mangaOpenModeSelect').value = settings.mangaOpenMode || 'popup';
+  if ($('mangaResetEveryInput')) $('mangaResetEveryInput').value = settings.mangaResetEvery || 4;
+  if ($('chkMangaHideGemini')) $('chkMangaHideGemini').checked = settings.mangaHideAfterFirst !== false;
   if ($('chkMangaCompactPrompt')) $('chkMangaCompactPrompt').checked = Boolean(settings.mangaCompactPrompt);
-  if ($('mangaGemUrlInput')) $('mangaGemUrlInput').value = settings.mangaGemUrl || '';
+  if ($('chkMangaAutoDetectNav')) $('chkMangaAutoDetectNav').checked = settings.mangaAutoDetectNav !== false;
+  if ($('chkMangaAutoTranslateGemini')) $('chkMangaAutoTranslateGemini').checked = Boolean(settings.mangaAutoTranslateGemini);
+  if ($('chkMangaAutoDisableDomain')) $('chkMangaAutoDisableDomain').checked = settings.mangaAutoDisableOnDomainChange !== false;
+  if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -436,8 +460,12 @@ function wireEvents() {
   const chooseMode = async (mode) => {
     const domain = extractNormalizedDomain(currentTab?.url || '');
     const patch = { readerType: mode };
-    if (mode === 'web-novel' || mode === 'manga') {
+    if (mode === 'web-novel') {
       patch.webNovelPaused = false;
+      patch.lastAutoDisableNote = '';
+      if (domain) patch.activeReadingDomain = domain;
+    } else if (mode === 'manga') {
+      patch.mangaPaused = false;
       patch.lastAutoDisableNote = '';
       if (domain) patch.activeReadingDomain = domain;
     }
@@ -451,6 +479,23 @@ function wireEvents() {
   $('btnBackFromManga').addEventListener('click', () => chooseMode(null));
   $('btnChangeMode').addEventListener('click', () => chooseMode(null));
 
+  // Manga internal tabs (Dịch ảnh | Cài đặt riêng)
+  document.querySelectorAll('#mangaScreen .manga-tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchMangaTab(btn.dataset.mangaTab));
+  });
+
+  // Manga in-page "Vô hiệu hóa" switch
+  const setMangaPaused = async (paused) => {
+    const domain = extractNormalizedDomain(currentTab?.url || '');
+    const patch = { mangaPaused: paused, lastAutoDisableNote: '' };
+    if (!paused && domain) patch.activeReadingDomain = domain;
+    await sendBg(ACTIONS.SAVE_SETTINGS, patch);
+    await loadState();
+    sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+  };
+  $('chkMangaDisabled')?.addEventListener('change', (e) => setMangaPaused(Boolean(e.target.checked)));
+  $('btnReenableMangaDomain')?.addEventListener('click', () => setMangaPaused(false));
+
   // Focus hidden Gemini window/tab buttons
   const focusGemini = async (statusSetter) => {
     try {
@@ -460,23 +505,25 @@ function wireEvents() {
       statusSetter?.(err.message, true);
     }
   };
-  $('btnFocusGeminiManga')?.addEventListener('click', () => focusGemini(setMangaStatus));
+  $('btnFocusGeminiManga')?.addEventListener('click', () =>
+    focusGemini((msg, isErr) => showInlineStatus($('mangaSettingsStatus'), msg, isErr ? 'error' : 'ok'))
+  );
   $('btnFocusGeminiSettings')?.addEventListener('click', () =>
     focusGemini((msg, isErr) => showInlineStatus($('settingsStatus'), msg, isErr ? 'error' : 'ok'))
   );
 
-  // Manga screen controls
+  // Manga screen controls (all save to independent manga* settings)
   $('mangaNovelSelect')?.addEventListener('change', async (e) => {
     await bindNovel(e.target.value || null);
   });
 
   $('mangaSourceLangSelect')?.addEventListener('change', async (e) => {
-    await sendBg(ACTIONS.SAVE_SETTINGS, { sourceLang: e.target.value });
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaSourceLang: e.target.value });
     await loadState();
   });
 
   $('mangaTargetLangSelect')?.addEventListener('change', async (e) => {
-    await sendBg(ACTIONS.SAVE_SETTINGS, { targetLang: e.target.value });
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaTargetLang: e.target.value });
     await loadState();
   });
 
@@ -484,7 +531,7 @@ function wireEvents() {
     const src = $('mangaSourceLangSelect').value;
     const tgt = $('mangaTargetLangSelect').value;
     if (src === 'auto') return;
-    await sendBg(ACTIONS.SAVE_SETTINGS, { sourceLang: tgt, targetLang: src });
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaSourceLang: tgt, mangaTargetLang: src });
     await loadState();
   });
 
@@ -493,26 +540,40 @@ function wireEvents() {
   });
 
   $('mangaBatchSizeSelect')?.addEventListener('change', async (e) => {
-    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaBatchSize: Number(e.target.value) || 3 });
+    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaBatchSize: Number(e.target.value) || 4 });
   });
 
   $('chkMangaTranslateSfx')?.addEventListener('change', async (e) => {
     await sendBg(ACTIONS.SAVE_SETTINGS, { mangaTranslateSfx: Boolean(e.target.checked) });
   });
 
-  $('chkMangaHideGemini')?.addEventListener('change', async (e) => {
-    const val = Boolean(e.target.checked);
-    await sendBg(ACTIONS.SAVE_SETTINGS, { geminiHideAfterFirst: val });
-    if ($('chkHideGeminiAfterFirst')) $('chkHideGeminiAfterFirst').checked = val;
+  $('btnSaveMangaSettings')?.addEventListener('click', async () => {
+    try {
+      const gemUrl = $('mangaGemUrlInput').value.trim() || 'https://gemini.google.com/app';
+      const openMode = $('mangaOpenModeSelect').value || 'popup';
+      const resetEvery = Math.max(1, Math.min(20, Number($('mangaResetEveryInput').value) || 4));
+      await sendBg(ACTIONS.SAVE_SETTINGS, {
+        mangaGemUrl: gemUrl,
+        mangaOpenMode: openMode,
+        mangaResetEvery: resetEvery,
+        mangaHideAfterFirst: $('chkMangaHideGemini').checked,
+        mangaCompactPrompt: $('chkMangaCompactPrompt').checked,
+        mangaAutoDetectNav: $('chkMangaAutoDetectNav').checked,
+        mangaAutoTranslateGemini: $('chkMangaAutoTranslateGemini').checked,
+        mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
+        mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked
+      });
+      await loadState();
+      showInlineStatus($('mangaSettingsStatus'), '✓ Đã lưu cài đặt Truyện Tranh!', 'ok');
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('mangaSettingsStatus'), err.message, 'error');
+    }
   });
 
-  $('chkMangaCompactPrompt')?.addEventListener('change', async (e) => {
-    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaCompactPrompt: Boolean(e.target.checked) });
-  });
-
-  $('mangaGemUrlInput')?.addEventListener('change', async (e) => {
-    await sendBg(ACTIONS.SAVE_SETTINGS, { mangaGemUrl: e.target.value.trim() });
-    setMangaStatus('✓ Đã lưu Link Gem dịch ảnh riêng.');
+  $('btnClearMangaCache')?.addEventListener('click', async () => {
+    await sendBg(ACTIONS.CLEAR_CACHE);
+    showInlineStatus($('mangaSettingsStatus'), '✓ Đã xóa bộ nhớ đệm bản dịch.', 'ok');
   });
 
   const runMangaTranslate = async (forceFresh = false) => {
@@ -585,8 +646,8 @@ function wireEvents() {
     setWebNovelPaused(false);
   });
 
-  // Tabs
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
+  // Web Novel Tabs
+  document.querySelectorAll('#webNovelScreen .tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 

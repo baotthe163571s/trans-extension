@@ -94,8 +94,13 @@
         url: window.location.href
       });
       const { settings, activeNovel } = cachedState;
-      const isActive = settings.extensionEnabled !== false && !settings.webNovelPaused;
-      const show = isActive && settings.showFloatingToolbar !== false;
+      const isManga = settings.readerType === 'manga';
+      const isActive =
+        settings.extensionEnabled !== false &&
+        (isManga ? !settings.mangaPaused : !settings.webNovelPaused);
+      const show =
+        isActive &&
+        (isManga ? settings.mangaShowFloatingToolbar !== false : settings.showFloatingToolbar !== false);
       Toolbar.setVisible(show);
       if (show) {
         const stats = Renderer.getStats();
@@ -726,14 +731,12 @@
           url: window.location.href
         });
         const s = state?.settings;
-        if (!s || s.extensionEnabled === false || s.webNovelPaused) return;
-        if (s.autoDetectChapterNav === false) return;
-        if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
+        if (!s || s.extensionEnabled === false) return;
         if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
 
-        // Manga chapter auto-translate (Next / Back chapter only — no infinite scroll)
+        // Manga chapter auto-translate (uses independent Manga settings)
         if (s.readerType === 'manga') {
-          if (!s.autoTranslateGemini) return;
+          if (s.mangaPaused || s.mangaAutoDetectNav === false || !s.mangaAutoTranslateGemini) return;
           const imgs = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
           if (imgs.length === 0) {
             if (attempt < 5) scheduleAutoTranslateIfEnabled(attempt + 1);
@@ -743,6 +746,9 @@
           await startMangaChapterTranslation({});
           return;
         }
+
+        if (s.webNovelPaused || s.autoDetectChapterNav === false) return;
+        if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
 
         const { items } = Extractor.extractParagraphNodes(customContainer);
         const totalChars = items.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);

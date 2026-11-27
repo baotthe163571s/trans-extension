@@ -103,13 +103,23 @@ export const DEFAULT_SETTINGS = {
   autoDisableOnDomainChange: true,
   activeReadingDomain: '',
   lastAutoDisableNote: '',
-  // Manga / Webtoon image translation settings (0 API via Gemini Web)
+  // Manga / Webtoon dedicated settings (fully independent from Web Novel settings)
   mangaFeatureEnabled: true,
+  mangaPaused: false,
+  mangaSourceLang: 'auto',
+  mangaTargetLang: 'vi',
   mangaMaskMode: 'smart', // 'smart' | 'blur' | 'solid-fill'
   mangaBatchSize: 4,
   mangaTranslateSfx: true,
-  mangaGemUrl: '', // Optional dedicated Gem URL for Manga; falls back to geminiGemUrl
-  mangaCompactPrompt: false // Set true when user has loaded GEM_MANGA_INSTRUCTIONS.md into their Gem
+  mangaGemUrl: 'https://gemini.google.com/app',
+  mangaOpenMode: 'popup', // 'popup' | 'tab'
+  mangaResetEvery: 4,
+  mangaHideAfterFirst: true,
+  mangaCompactPrompt: false,
+  mangaAutoDetectNav: true,
+  mangaAutoTranslateGemini: false,
+  mangaAutoDisableOnDomainChange: true,
+  mangaShowFloatingToolbar: true
 };
 
 export const STORAGE_KEYS = {
