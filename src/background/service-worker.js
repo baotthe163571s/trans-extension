@@ -1090,8 +1090,10 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     throw new Error('Không có ảnh nào trong lô để gửi lên Gemini.');
   }
 
-  const compactPrompt = Boolean(settings.mangaCompactPrompt);
   const mangaGemUrl = (settings.mangaGemUrl || settings.geminiGemUrl || 'https://gemini.google.com/app').trim();
+  const isCustomGem = /\/gem\//i.test(mangaGemUrl);
+  // Safety: only use 1-line compact prompt when user is actually using a custom Gem URL with instructions
+  const compactPrompt = Boolean(settings.mangaCompactPrompt) && isCustomGem;
   const mangaOpenMode = settings.mangaOpenMode || 'popup';
   const mangaResetEvery = Math.max(1, Number(payload.resetEvery || settings.mangaResetEvery) || 999);
   const mangaHideAfterFirst = settings.mangaHideAfterFirst !== false;
@@ -1213,7 +1215,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   const notifyTab = (msg) => {
     chrome.tabs
       .sendMessage(sourceTabId, { action: ACTIONS.CONTENT_APPLY_MANGA_BATCH, ...msg })
-      .catch(() => {});
+      .catch((err) => {
+        appendDebugLog('NOTIFY_TAB_ERR', err?.message || String(err));
+      });
   };
 
   const grayscaleForAi = settings.mangaGrayscaleForAi !== false;
@@ -1244,12 +1248,12 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 
   /**
    * Sends a batch to Gemini; if rejected (e.g. safety filter on 1 action panel) or JSON is malformed,
-   * automatically splits the batch in half (e.g. 4 -> 2+2 -> 1+1) to rescue all unaffected images.
-   * Properly recognizes valid "no text in image" responses so textless scenery panels are never retried.
+   * automatically splits the batch in half (e.g. 4 -> 2+2 -> 1+1) WITHOUT creating new Gemini chats
+   * mid-chapter so the experience stays fast, smooth, and uninterrupted.
    */
   const translateValidBatchWithFallback = async (
     validItems,
-    { forceFresh = false, batchIndex = 0, totalBatches = 1 } = {}
+    { forceFresh = false, batchIndex = 0, totalBatches = 1, retried = false } = {}
   ) => {
     if (job.abort || validItems.length === 0) return [];
 
@@ -1262,7 +1266,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     if (nonBlankItems.length === 0) {
       return validItems.map((entry) => ({
         src: entry.src,
-        dataUrl: entry.dataUrl,
+        dataUrl: null,
         regions: [],
         ok: true
       }));
@@ -1317,49 +1321,55 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         const match = parsedList.find((p) => p.imageIndex === idx) || parsedList[idx];
         mapped.set(entry.src, Array.isArray(match?.regions) ? match.regions : []);
       });
-      return validItems.map((entry) => ({
-        src: entry.src,
-        dataUrl: entry.dataUrl,
-        regions: mapped.get(entry.src) || [],
-        ok: true
-      }));
+      return validItems.map((entry) => {
+        const regions = mapped.get(entry.src) || [];
+        return {
+          src: entry.src,
+          dataUrl: regions.length > 0 ? entry.dataUrl : null,
+          regions,
+          ok: true
+        };
+      });
     }
 
-    // Batch genuinely failed or returned refused/malformed response -> Smart Split Fallback!
+    // Batch genuinely failed or returned refused/malformed response -> Smart Split Fallback in SAME chat!
     if (nonBlankItems.length > 1) {
       appendDebugLog(
         'SPLIT_FALLBACK',
-        `batch=${batchIndex + 1}/${totalBatches} splitting ${nonBlankItems.length} imgs; rawSample=${rawStr.slice(0, 120)}`
+        `batch=${batchIndex + 1}/${totalBatches} splitting ${nonBlankItems.length} imgs (same chat); rawSample=${rawStr.slice(0, 120)}`
       );
       const mid = Math.ceil(nonBlankItems.length / 2);
       const left = nonBlankItems.slice(0, mid);
       const right = nonBlankItems.slice(mid);
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 600));
       const leftOut = await translateValidBatchWithFallback(left, {
-        forceFresh: true,
+        forceFresh: false,
         batchIndex,
-        totalBatches
+        totalBatches,
+        retried: true
       });
       if (job.abort) return leftOut;
       const rightOut = await translateValidBatchWithFallback(right, {
         forceFresh: false,
         batchIndex,
-        totalBatches
+        totalBatches,
+        retried: true
       });
       return [...leftOut, ...rightOut];
     }
 
-    // Single image failed once -> retry once with a fresh chat if we haven't already
-    if (!forceFresh) {
-      await new Promise((r) => setTimeout(r, 1000));
+    // Single image failed once -> retry once in the SAME chat
+    if (!retried) {
+      await new Promise((r) => setTimeout(r, 800));
       return translateValidBatchWithFallback(nonBlankItems, {
-        forceFresh: true,
+        forceFresh: false,
         batchIndex,
-        totalBatches
+        totalBatches,
+        retried: true
       });
     }
 
-    return [{ src: nonBlankItems[0].src, dataUrl: nonBlankItems[0].dataUrl, regions: [], ok: false }];
+    return [{ src: nonBlankItems[0].src, dataUrl: null, regions: [], ok: false }];
   };
 
   try {

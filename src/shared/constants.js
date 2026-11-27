@@ -98,7 +98,7 @@ export const DEFAULT_SETTINGS = {
   webNovelPaused: false,
   autoDetectChapterNav: true,
   autoTranslateInfiniteScroll: true,
-  autoTranslateGemini: false,
+  autoTranslateGemini: true,
   autoTranslateApi: false,
   autoDisableOnDomainChange: true,
   activeReadingDomain: '',
@@ -117,7 +117,7 @@ export const DEFAULT_SETTINGS = {
   mangaHideAfterFirst: true,
   mangaCompactPrompt: false,
   mangaAutoDetectNav: true,
-  mangaAutoTranslateGemini: false,
+  mangaAutoTranslateGemini: true,
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,
   mangaGrayscaleForAi: true

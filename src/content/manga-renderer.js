@@ -158,7 +158,8 @@
     if (globalScrollResizeBound) return;
     globalScrollResizeBound = true;
     window.addEventListener('resize', syncAllPositions, { passive: true });
-    window.addEventListener('scroll', syncAllPositions, { passive: true });
+    // Capture-phase scroll catches both window scroll AND inner overflow-y scroll containers (Kakao/Tapas)
+    window.addEventListener('scroll', syncAllPositions, { passive: true, capture: true });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
         requestAnimationFrame(syncAllPositions);
@@ -217,6 +218,7 @@
           ? new ResizeObserver(() => syncCanvasPosition(imgEl, canvas))
           : null;
       resizeObserver?.observe(imgEl);
+      imgEl.addEventListener('load', () => syncCanvasPosition(imgEl, canvas), { passive: true });
 
       entry = { canvas, resizeObserver, dataUrl, regions, maskMode };
       overlays.set(imgEl, entry);
