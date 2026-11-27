@@ -369,9 +369,13 @@
   }
 
   let lastUltraItems = [];
+  let lastAppliedUltraMap = new Map();
 
   function parseIndexedUltraResponse(rawText, expectedCount) {
-    const cleanedFull = rawText.replace(/(^|\n)\s*\[P\d+\]\s*/g, '$1').trim();
+    if (!rawText || !rawText.trim()) return {};
+    // Strip markdown bold/bullet wrappers around [P0] / 【P0】 markers when cleaning
+    const tagStripRegex = /(^|\n)\s*(?:[-*•]\s*)?(?:\*\*|__)?\s*(?:\[|【)\s*P\s*\d+\s*(?:\]|】)\s*(?:\*\*|__)?\s*:?\s*/gi;
+    const cleanedFull = rawText.replace(tagStripRegex, '$1').trim();
 
     // If the site renders the entire chapter inside 1 single DOM block (e.g. Novellunar pre-line div),
     // keep ALL translated paragraphs intact instead of slicing only the first block!
@@ -379,28 +383,53 @@
       return cleanedFull ? { 0: cleanedFull } : {};
     }
 
+    // Match [P0], **[P0]**, 【P0】, [P 0], - [P0]: robustly across streaming chunks
     const map = {};
-    const regex = /\[P(\d+)\]\s*([\s\S]*?)(?=(?:\n\s*\[P\d+\])|$)/g;
-    let match;
-    while ((match = regex.exec(rawText)) !== null) {
-      const idx = Number(match[1]);
-      const val = match[2].trim();
-      if (!Number.isNaN(idx) && val) {
-        map[idx] = val;
-      }
-    }
-    if (Object.keys(map).length >= Math.min(2, expectedCount)) {
-      return map;
+    const markerRegex =
+      /(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*|__)?\s*(?:\[|【)\s*P\s*(\d+)\s*(?:\]|】)\s*(?:\*\*|__)?\s*:?\s*/gi;
+    const markers = [];
+    let m;
+    while ((m = markerRegex.exec(rawText)) !== null) {
+      markers.push({
+        idx: Number(m[1]),
+        contentStart: m.index + m[0].length,
+        matchStart: m.index
+      });
     }
 
-    // Fallback: paragraph alignment if Gemini omitted [P0] markers
-    const blocks = cleanedFull
+    if (markers.length > 0) {
+      for (let i = 0; i < markers.length; i++) {
+        const cur = markers[i];
+        const nextStart = i + 1 < markers.length ? markers[i + 1].matchStart : rawText.length;
+        const val = rawText.slice(cur.contentStart, nextStart).trim();
+        if (!Number.isNaN(cur.idx) && val) {
+          map[cur.idx] = val;
+        }
+      }
+      if (Object.keys(map).length >= 1) {
+        return map;
+      }
+    }
+
+    // Fallback: paragraph alignment if Gemini omitted [P0] markers completely
+    let blocks = cleanedFull
       .split(/\n{2,}/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0 && !/^(-{3,}|={3,})$/.test(s));
+
+    // If Gemini separated paragraphs with single newlines (very common for Chinese/Qidian novels), split by single \n
+    if (blocks.length < Math.min(3, expectedCount) && cleanedFull.includes('\n')) {
+      const lineBlocks = cleanedFull
+        .split(/\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !/^(-{3,}|={3,})$/.test(s));
+      if (lineBlocks.length > blocks.length) {
+        blocks = lineBlocks;
+      }
+    }
+
     const fallbackMap = {};
     for (let i = 0; i < Math.min(blocks.length, expectedCount); i++) {
-      // If there are leftover blocks at the last DOM element, append them so nothing is lost
       if (i === expectedCount - 1 && blocks.length > expectedCount) {
         fallbackMap[i] = blocks.slice(i).join('\n\n');
       } else {
@@ -410,19 +439,20 @@
     return fallbackMap;
   }
 
-  async function applyUltraTranslationToPage(rawText) {
+  async function applyUltraTranslationToPage(rawText, { streaming = false } = {}) {
     if (!rawText || !rawText.trim()) return { applied: 0 };
     let items = lastUltraItems;
     if (!items || items.length === 0 || !items[0].element?.isConnected) {
       const extracted = Extractor.extractParagraphNodes(customContainer);
       items = extracted.items;
       lastUltraItems = items;
+      lastAppliedUltraMap.clear();
     }
     if (items.length === 0) return { applied: 0 };
 
-    const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
+    const state = cachedState || (await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
       url: window.location.href
-    });
+    }));
     const mode = state?.settings?.displayMode || 'replace';
 
     const parsedMap = parseIndexedUltraResponse(rawText, items.length);
@@ -430,20 +460,36 @@
     for (let i = 0; i < items.length; i++) {
       const translated = parsedMap[i];
       if (translated) {
-        Renderer.renderTranslation(items[i].element, translated, mode);
         applied++;
+        // Differential update: skip re-writing identical DOM text during fast 300ms streaming ticks
+        if (!streaming || lastAppliedUltraMap.get(i) !== translated) {
+          Renderer.renderTranslation(items[i].element, translated, mode);
+          lastAppliedUltraMap.set(i, translated);
+        }
       }
     }
 
-    Toolbar.update({
-      status: applied > 0 ? 'translated' : 'error',
-      displayMode: mode,
-      progressText:
-        applied > 0
-          ? `✓ Đã đắp ${applied}/${items.length} đoạn dịch từ Gemini Ultra lên trang!`
-          : 'Không khớp được đoạn dịch nào từ Gemini Ultra.',
-      errorText: applied > 0 ? '' : 'Hãy thử bấm "⬇ Kéo về trang" sau khi Gemini dịch xong.'
-    });
+    if (streaming) {
+      Toolbar.update({
+        status: 'translating',
+        displayMode: mode,
+        progressText:
+          applied > 0
+            ? `⚡ Đang đắp trực tiếp ${applied}/${items.length} đoạn...`
+            : '⏳ Gemini đang dịch, chuẩn bị đắp lên trang...',
+        errorText: ''
+      });
+    } else {
+      Toolbar.update({
+        status: applied > 0 ? 'translated' : 'error',
+        displayMode: mode,
+        progressText:
+          applied > 0
+            ? `✓ Đã đắp ${applied}/${items.length} đoạn dịch từ Gemini lên trang!`
+            : 'Không khớp được đoạn dịch nào từ Gemini.',
+        errorText: applied > 0 ? '' : 'Hãy thử bấm "Đắp về" sau khi Gemini dịch xong.'
+      });
+    }
 
     return { applied, total: items.length };
   }
@@ -451,16 +497,16 @@
   async function pullFromGeminiUltraManual() {
     Toolbar.update({
       status: 'translating',
-      progressText: 'Đang kéo bản dịch mới nhất từ Gemini Ultra...',
+      progressText: 'Đang kéo bản dịch mới nhất từ Gemini...',
       errorText: ''
     });
     try {
       const res = await sendBackgroundMessage(ACTIONS.PULL_GEMINI_ULTRA_TRANSLATION, {});
-      await applyUltraTranslationToPage(res.text);
+      await applyUltraTranslationToPage(res.text, { streaming: Boolean(res.streaming) });
     } catch (err) {
       Toolbar.update({
         status: 'error',
-        errorText: err.message || 'Không kéo được bản dịch từ Gemini Ultra.',
+        errorText: err.message || 'Không kéo được bản dịch từ Gemini.',
         expand: true
       });
     }
@@ -481,55 +527,84 @@
       return { ok: false, error: msg };
     }
     lastUltraItems = items;
+    lastAppliedUltraMap.clear();
     ultraSending = true;
     try {
+      const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
+        url: window.location.href
+      });
+      cachedState = state;
+      const { settings, activeNovel } = state;
 
-    const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
-      url: window.location.href
-    });
-    const { settings, activeNovel } = state;
+      const headerLines = [];
+      const gemUrl = (settings?.geminiGemUrl || 'https://gemini.google.com/app').trim();
+      const isCustomGem = /\/gem\//i.test(gemUrl);
+      if (!isCustomGem) {
+        headerLines.push(
+          '[Yêu cầu: Dịch mượt sang Tiếng Việt theo văn phong tiểu thuyết. BẮT BUỘC giữ nguyên mã [P0], [P1], [P2]... ở đầu mỗi đoạn, KHÔNG thêm lời mở đầu hay giải thích.]'
+        );
+      }
 
-    const headerLines = [];
-    if (activeNovel) {
-      headerLines.push(
-        `[Truyện: ${activeNovel.vietnameseTitle || activeNovel.canonicalTitle}${activeNovel.genre ? ` (${activeNovel.genre})` : ''}]`
-      );
-      if (activeNovel.toneAndStyle) headerLines.push(`[Giọng văn: ${activeNovel.toneAndStyle}]`);
-      if (activeNovel.pronounRules) headerLines.push(`[Xưng hô: ${activeNovel.pronounRules}]`);
-    }
+      if (activeNovel) {
+        headerLines.push(
+          `[Truyện: ${activeNovel.vietnameseTitle || activeNovel.canonicalTitle}${activeNovel.genre ? ` (${activeNovel.genre})` : ''}]`
+        );
+        if (activeNovel.toneAndStyle) headerLines.push(`[Giọng văn: ${activeNovel.toneAndStyle}]`);
+        if (activeNovel.pronounRules) headerLines.push(`[Xưng hô: ${activeNovel.pronounRules}]`);
+        if (Array.isArray(activeNovel.characters) && activeNovel.characters.length > 0) {
+          const charsText = activeNovel.characters
+            .slice(0, 15)
+            .map((c) => {
+              const name = c.vietnameseName || c.name || '';
+              const note = c.pronouns || c.role || '';
+              return note ? `${name} (${note})` : name;
+            })
+            .filter(Boolean)
+            .join('; ');
+          if (charsText) headerLines.push(`[Nhân vật: ${charsText}]`);
+        }
+        if (Array.isArray(activeNovel.glossary) && activeNovel.glossary.length > 0) {
+          const glossText = activeNovel.glossary
+            .slice(0, 25)
+            .map((g) => (g.term && g.translation ? `${g.term} = ${g.translation}` : g.translation || g.term || ''))
+            .filter(Boolean)
+            .join('; ');
+          if (glossText) headerLines.push(`[Thuật ngữ: ${glossText}]`);
+        }
+      }
 
-    const numberedBody = items.map((it, idx) => `[P${idx}] ${it.text}`).join('\n\n');
-    const fullText = headerLines.length > 0
-      ? `${headerLines.join('\n')}\n---\n\n${numberedBody}`
-      : numberedBody;
+      const numberedBody = items.map((it, idx) => `[P${idx}] ${it.text}`).join('\n\n');
+      const fullText = headerLines.length > 0
+        ? `${headerLines.join('\n')}\n---\n\n${numberedBody}`
+        : numberedBody;
 
-    // When triggered from Popup, return fullText so Popup (which owns focus) copies it reliably before opening Gemini
-    if (fromPopup) {
-      return { ok: true, count: items.length, fullText };
-    }
+      // When triggered from Popup, return fullText so Popup (which owns focus) copies it reliably before opening Gemini
+      if (fromPopup) {
+        return { ok: true, count: items.length, fullText };
+      }
 
-    const copied = await copyTextToClipboard(fullText);
-    const openRes = await sendBackgroundMessage(ACTIONS.OPEN_GEMINI_ULTRA, {
-      forceFresh,
-      promptText: fullText,
-      pageUrl: window.location.href
-    });
-    const freshNote = openRes.startedFreshChat ? ' (đã mở chat mới)' : '';
-    const statusMsg = openRes.pullingBack
-      ? `⏳ Đã gửi ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} — đang chờ Gemini dịch để tự đắp lên trang...`
-      : openRes.autoSent
-        ? `✓ Đã tự dán & gửi ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} sang Gemini Ultra!`
-        : copied
-          ? `✓ Đã copy ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} → Dán Ctrl+V vào Gemini Ultra!`
-          : `Đã mở Gemini Ultra (${openRes.sendCount}/${openRes.resetEvery})${freshNote}.`;
+      const copied = await copyTextToClipboard(fullText);
+      const openRes = await sendBackgroundMessage(ACTIONS.OPEN_GEMINI_ULTRA, {
+        forceFresh,
+        promptText: fullText,
+        pageUrl: window.location.href
+      });
+      const freshNote = openRes.startedFreshChat ? ' (đã mở chat mới)' : '';
+      const statusMsg = openRes.pullingBack
+        ? `⏳ Đã gửi ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} — đang đắp trực tiếp từng đoạn...`
+        : openRes.autoSent
+          ? `✓ Đã tự dán & gửi ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} sang Gemini!`
+          : copied
+            ? `✓ Đã copy ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} → Dán Ctrl+V vào Gemini!`
+            : `Đã mở Gemini (${openRes.sendCount}/${openRes.resetEvery})${freshNote}.`;
 
-    Toolbar.update({
-      status: openRes.pullingBack ? 'translating' : 'translated',
-      progressText: statusMsg,
-      errorText: ''
-    });
+      Toolbar.update({
+        status: openRes.pullingBack ? 'translating' : 'translated',
+        progressText: statusMsg,
+        errorText: ''
+      });
 
-    return { ok: true, count: items.length, fullText, ...openRes, copied };
+      return { ok: true, count: items.length, fullText, ...openRes, copied };
     } finally {
       ultraSending = false;
     }

@@ -448,39 +448,56 @@ async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCou
   let lastText = '';
   let stableTicks = 0;
 
-  while (Date.now() - startedAt < 120000) {
-    await sleep(800);
-    const snap = await readGeminiSnapshot(geminiTabId);
-    if (!snap.ok) continue;
+  // Keep MV3 Service Worker alive during long chapter streaming
+  const keepalive = setInterval(() => {
+    chrome.runtime.getPlatformInfo(() => {});
+  }, 20000);
 
-    const hasNew = snap.count > prevCount && snap.text.length >= 10;
-    if (!hasNew) continue;
+  try {
+    while (Date.now() - startedAt < 180000) {
+      await sleep(300);
+      const snap = await readGeminiSnapshot(geminiTabId);
+      if (!snap.ok) continue;
 
-    if (snap.text !== lastText) {
-      lastText = snap.text;
-      stableTicks = 0;
-      // Live-stream partial translation onto the novel page as Gemini types!
-      chrome.tabs
-        .sendMessage(sourceTabId, {
-          action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
-          text: snap.text,
-          streaming: true
-        })
-        .catch(() => {});
-    } else if (!snap.generating) {
-      stableTicks++;
-      if (stableTicks >= 2) {
-        // Final complete apply
+      const hasNew = snap.count > prevCount && snap.text.length >= 4;
+      if (!hasNew) continue;
+
+      // Ignore intermediate "Thinking..." placeholder text so it never cuts off streaming
+      if (/^(show thinking|thinking|đang suy nghĩ|hiển thị quá trình suy nghĩ)[\s.]*$/i.test(snap.text)) {
+        stableTicks = 0;
+        continue;
+      }
+
+      if (snap.text !== lastText) {
+        lastText = snap.text;
+        stableTicks = 0;
+        // Live-stream partial translation onto the novel page immediately as Gemini types each paragraph!
         chrome.tabs
           .sendMessage(sourceTabId, {
             action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
             text: snap.text,
-            streaming: false
+            streaming: true
           })
           .catch(() => {});
-        return;
+      } else if (!snap.generating) {
+        stableTicks++;
+        // Wait ~3.0s (10 x 300ms) of complete silence after !generating so brief pauses after chapter title [P0] never abort the body
+        if (stableTicks >= 10) {
+          chrome.tabs
+            .sendMessage(sourceTabId, {
+              action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
+              text: snap.text,
+              streaming: false
+            })
+            .catch(() => {});
+          return;
+        }
+      } else {
+        stableTicks = 0;
       }
     }
+  } finally {
+    clearInterval(keepalive);
   }
 }
 

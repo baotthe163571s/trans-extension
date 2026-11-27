@@ -128,10 +128,36 @@
               <span id="mangaImageCountBadge" class="badge-optional">0 ảnh</span>
             </div>
 
-            <div class="select-row">
-              <select id="mangaNovelSelect" class="select-input">
+            <div class="input-row">
+              <select id="mangaNovelSelect" class="select-input flex-1">
                 <option value="">— Không dùng hồ sơ ngữ cảnh riêng —</option>
               </select>
+              <button id="btnToggleMangaManualContext" type="button" class="btn btn-ghost small-btn" title="Tự nạp ngữ cảnh, nhân vật, xưng hô (0 tốn API)">
+                ✍️ Thủ công
+              </button>
+            </div>
+
+            <div id="mangaManualContextForm" class="manual-context-form hidden">
+              <div class="field">
+                <label for="mangaManualTitle">Tên truyện *</label>
+                <input type="text" id="mangaManualTitle" class="text-input" placeholder="VD: Hoa Sơn Tái Khởi / Cuồng Ma Tái Thế" />
+              </div>
+              <div class="field">
+                <label for="mangaManualTone">Giọng văn &amp; Xưng hô</label>
+                <textarea id="mangaManualTone" class="textarea-input" placeholder="VD: Võ hiệp, Thanh Minh xưng ta/ngươi, gọi chưởng môn là sư huynh..."></textarea>
+              </div>
+              <div class="field">
+                <label for="mangaManualGlossary">Thuật ngữ / Tên riêng (mỗi dòng hoặc cách nhau dấu phẩy)</label>
+                <textarea id="mangaManualGlossary" class="textarea-input" placeholder="VD: 화산 = Hoa Sơn&#10;매화검법 = Mai Hoa Kiếm Pháp"></textarea>
+              </div>
+              <div class="input-row">
+                <button id="btnSaveMangaManualContext" type="button" class="btn btn-primary flex-1">
+                  💾 Lưu &amp; Áp dụng
+                </button>
+                <button id="btnCancelMangaManualContext" type="button" class="btn btn-ghost">
+                  Hủy
+                </button>
+              </div>
             </div>
 
             <div class="lang-grid mt-8">
@@ -382,6 +408,36 @@
               <button id="btnResearchNovel" class="btn btn-accent" title="Dùng Gemini + Google Search tìm nhân vật, xưng hô & thuật ngữ">
                 Tìm AI
               </button>
+              <button id="btnToggleManualContext" type="button" class="btn btn-ghost small-btn" title="Tự nhập ngữ cảnh, nhân vật, xưng hô, thuật ngữ (0 tốn API)">
+                ✍️ Thủ công
+              </button>
+            </div>
+
+            <div id="manualContextForm" class="manual-context-form hidden">
+              <div class="field">
+                <label for="manualNovelTitle">Tên truyện *</label>
+                <input type="text" id="manualNovelTitle" class="text-input" placeholder="VD: Đấu La Đại Lục 3 — Long Vương Truyền Thuyết" />
+              </div>
+              <div class="field">
+                <label for="manualNovelTone">Thể loại &amp; Giọng văn</label>
+                <input type="text" id="manualNovelTone" class="text-input" placeholder="VD: Huyền huyễn, Hán Việt mượt, giữ thuật ngữ Đấu La" />
+              </div>
+              <div class="field">
+                <label for="manualNovelPronouns">Nhân vật &amp; Quy tắc xưng hô</label>
+                <textarea id="manualNovelPronouns" class="textarea-input" placeholder="VD: Đường Vũ Lân (ta/con); Cổ Nguyệt (nàng/ta); Đường Tư Nhiên (cha)..."></textarea>
+              </div>
+              <div class="field">
+                <label for="manualNovelGlossary">Thuật ngữ cố định (mỗi dòng: Từ gốc = Từ dịch, hoặc cách nhau dấu phẩy)</label>
+                <textarea id="manualNovelGlossary" class="textarea-input" placeholder="VD: 武魂 = Võ Hồn&#10;魂力 = Hồn Lực&#10;传灵师 = Truyền Linh Sư"></textarea>
+              </div>
+              <div class="input-row">
+                <button id="btnSaveManualContext" type="button" class="btn btn-primary flex-1">
+                  💾 Lưu &amp; Áp dụng ngay
+                </button>
+                <button id="btnCancelManualContext" type="button" class="btn btn-ghost">
+                  Hủy
+                </button>
+              </div>
             </div>
 
             <div class="select-row">

@@ -753,6 +753,151 @@ function wireEvents() {
     if (e.key === 'Enter') $('btnResearchNovel').click();
   });
 
+  // 0-API Manual Context Input helper (shared for Web Novel & Manga)
+  const parseManualGlossary = (raw) => {
+    if (!raw || !raw.trim()) return [];
+    const lines = raw
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return lines.map((line) => {
+      const sep = line.match(/^([^=:->]+?)\s*(?:=|->|:)\s*(.+)$/);
+      if (sep) {
+        return { term: sep[1].trim(), translation: sep[2].trim(), note: '' };
+      }
+      return { term: line, translation: line, note: '' };
+    });
+  };
+
+  // Web Novel Manual Context toggle & save
+  $('btnToggleManualContext')?.addEventListener('click', () => {
+    const form = $('manualContextForm');
+    const opening = form.classList.toggle('hidden') === false;
+    if (opening) {
+      const active = appState?.activeNovel;
+      if (active) {
+        $('manualNovelTitle').value = active.vietnameseTitle || active.canonicalTitle || '';
+        $('manualNovelTone').value = active.toneAndStyle || '';
+        $('manualNovelPronouns').value = active.pronounRules || '';
+        $('manualNovelGlossary').value = (active.glossary || [])
+          .map((g) => (g.term && g.translation && g.term !== g.translation ? `${g.term} = ${g.translation}` : g.translation || g.term || ''))
+          .filter(Boolean)
+          .join('\n');
+      } else {
+        $('manualNovelTitle').value = $('novelTitleInput').value.trim();
+        $('manualNovelTone').value = '';
+        $('manualNovelPronouns').value = '';
+        $('manualNovelGlossary').value = '';
+      }
+      $('manualNovelTitle').focus();
+    }
+  });
+
+  $('btnCancelManualContext')?.addEventListener('click', () => {
+    $('manualContextForm')?.classList.add('hidden');
+  });
+
+  $('btnSaveManualContext')?.addEventListener('click', async () => {
+    const title = $('manualNovelTitle').value.trim();
+    if (!title) {
+      showInlineStatus($('researchStatus'), 'Hãy nhập Tên truyện để lưu ngữ cảnh.', 'error');
+      return;
+    }
+    const existing =
+      appState?.activeNovel &&
+      (appState.activeNovel.vietnameseTitle === title || appState.activeNovel.canonicalTitle === title)
+        ? appState.activeNovel
+        : null;
+
+    const novelPayload = {
+      ...(existing ? { id: existing.id, createdAt: existing.createdAt, characters: existing.characters } : {}),
+      queryTitle: title,
+      canonicalTitle: title,
+      vietnameseTitle: title,
+      toneAndStyle: $('manualNovelTone').value.trim(),
+      pronounRules: $('manualNovelPronouns').value.trim(),
+      glossary: parseManualGlossary($('manualNovelGlossary').value)
+    };
+
+    try {
+      await sendBg(ACTIONS.SAVE_NOVEL, {
+        novel: novelPayload,
+        setActive: true,
+        bindUrl: currentTab?.url && isInjectableUrl(currentTab.url) ? currentTab.url : ''
+      });
+      $('manualContextForm')?.classList.add('hidden');
+      await loadState();
+      showInlineStatus($('researchStatus'), `✓ Đã nạp ngữ cảnh thủ công "${title}" (0 tốn API)!`, 'ok');
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('researchStatus'), err.message, 'error');
+    }
+  });
+
+  // Manga Manual Context toggle & save
+  $('btnToggleMangaManualContext')?.addEventListener('click', () => {
+    const form = $('mangaManualContextForm');
+    const opening = form.classList.toggle('hidden') === false;
+    if (opening) {
+      const active = appState?.activeNovel;
+      if (active) {
+        $('mangaManualTitle').value = active.vietnameseTitle || active.canonicalTitle || '';
+        $('mangaManualTone').value = [active.toneAndStyle, active.pronounRules].filter(Boolean).join('\n');
+        $('mangaManualGlossary').value = (active.glossary || [])
+          .map((g) => (g.term && g.translation && g.term !== g.translation ? `${g.term} = ${g.translation}` : g.translation || g.term || ''))
+          .filter(Boolean)
+          .join('\n');
+      } else {
+        $('mangaManualTitle').value = '';
+        $('mangaManualTone').value = '';
+        $('mangaManualGlossary').value = '';
+      }
+      $('mangaManualTitle').focus();
+    }
+  });
+
+  $('btnCancelMangaManualContext')?.addEventListener('click', () => {
+    $('mangaManualContextForm')?.classList.add('hidden');
+  });
+
+  $('btnSaveMangaManualContext')?.addEventListener('click', async () => {
+    const title = $('mangaManualTitle').value.trim();
+    if (!title) {
+      setMangaStatus('Hãy nhập Tên truyện để lưu ngữ cảnh.', true);
+      return;
+    }
+    const existing =
+      appState?.activeNovel &&
+      (appState.activeNovel.vietnameseTitle === title || appState.activeNovel.canonicalTitle === title)
+        ? appState.activeNovel
+        : null;
+
+    const toneAndPronouns = $('mangaManualTone').value.trim();
+    const novelPayload = {
+      ...(existing ? { id: existing.id, createdAt: existing.createdAt, characters: existing.characters } : {}),
+      queryTitle: title,
+      canonicalTitle: title,
+      vietnameseTitle: title,
+      toneAndStyle: toneAndPronouns,
+      pronounRules: toneAndPronouns,
+      glossary: parseManualGlossary($('mangaManualGlossary').value)
+    };
+
+    try {
+      await sendBg(ACTIONS.SAVE_NOVEL, {
+        novel: novelPayload,
+        setActive: true,
+        bindUrl: currentTab?.url && isInjectableUrl(currentTab.url) ? currentTab.url : ''
+      });
+      $('mangaManualContextForm')?.classList.add('hidden');
+      await loadState();
+      setMangaStatus(`✓ Đã nạp ngữ cảnh thủ công "${title}" cho truyện tranh!`);
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      setMangaStatus(err.message, true);
+    }
+  });
+
   // Switch active novel dropdown
   $('activeNovelSelect').addEventListener('change', async (e) => {
     await bindNovel(e.target.value || null);

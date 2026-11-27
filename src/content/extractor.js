@@ -6,6 +6,9 @@
   window.NovelLens = window.NovelLens || {};
 
   const KNOWN_CHAPTER_SELECTORS = [
+    '.read-content',        // Qidian / Chinese novels
+    'main.content',         // Qidian new reader
+    '.j_readContent',       // Qidian legacy
     '#chapter-content',
     '.chapter-content',
     '#chr-content',
@@ -20,6 +23,8 @@
     '.post-content',
     '.story-content',
     '.storytext',
+    '.txt-content',
+    '#content',
     '#novel_honbun',        // Syosetsu (Narou)
     '.widget-episodeBody',  // Kakuyomu
     '.userstuff',           // AO3
@@ -252,6 +257,26 @@
     container.dataset.nlBrNormalized = '1';
   }
 
+  const INLINE_BADGE_SELECTOR =
+    '.review-count, .comment-count, .review-badge, .paragraph-comment, [class*="review-count"], [class*="comment-num"]';
+
+  function extractCleanParagraphText(el) {
+    if (!el) return '';
+    let raw = '';
+    if (el.querySelector && el.querySelector(INLINE_BADGE_SELECTOR)) {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll(INLINE_BADGE_SELECTOR).forEach((n) => n.remove());
+      raw = clone.innerText || clone.textContent || '';
+    } else {
+      raw = el.innerText || '';
+    }
+    return raw
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   /**
    * Extracts ordered, translatable paragraph elements from the detected or user-picked container.
    */
@@ -277,7 +302,7 @@
     // Also include chapter title h1/h2 immediately above container if outside container
     if (!customContainer) {
       const pageHeading = document.querySelector(
-        '.chapter-title, .chr-title, .entry-title, h1.title, article h1, main h1'
+        '.chapter-title, .chr-title, .entry-title, h1.title, h1.j_chapterName, article h1, main h1'
       );
       if (
         pageHeading &&
@@ -285,7 +310,7 @@
         isVisible(pageHeading) &&
         !pageHeading.closest(EXCLUDED_ANCESTOR_SELECTOR)
       ) {
-        const headingText = (pageHeading.innerText || '').trim();
+        const headingText = extractCleanParagraphText(pageHeading);
         if (isTranslatableText(headingText) && headingText.length < 220) {
           seen.add(pageHeading);
           items.push({ id: `p_${items.length}`, element: pageHeading, text: headingText });
@@ -301,11 +326,7 @@
       // Avoid nested block duplication (e.g. <p> inside <blockquote>)
       if (el.tagName === 'BLOCKQUOTE' && el.querySelector('p')) continue;
       // Avoid link-only navigation paragraphs (preserve internal line breaks for single-block chapters)
-      const text = (el.innerText || '')
-        .replace(/\r\n/g, '\n')
-        .replace(/[ \t]+/g, ' ')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+      const text = extractCleanParagraphText(el);
       if (!isTranslatableText(text)) continue;
 
       const links = el.querySelectorAll('a');
