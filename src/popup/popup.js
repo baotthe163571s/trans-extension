@@ -516,7 +516,7 @@ function wireEvents() {
   });
 
   const runMangaTranslate = async (forceFresh = false) => {
-    setMangaStatus('⏳ Đang quét ảnh chapter & gửi sang Gemini (0 API)...');
+    setMangaStatus('⏳ Đang khởi chạy dịch ngầm chapter ảnh (0 API)...');
     $('btnStopManga')?.classList.remove('hidden');
     try {
       const res = await sendToActiveTab({
@@ -526,15 +526,21 @@ function wireEvents() {
       if (!res?.ok || !res?.data?.ok) {
         throw new Error(res?.error || res?.data?.error || 'Không thể dịch chapter truyện tranh.');
       }
-      setMangaStatus(
-        res.data.fromCache
-          ? `✓ Đã khôi phục tức thì ${res.data.total} ảnh từ bộ nhớ đệm!`
-          : `✓ Hoàn tất dịch ${res.data.done || res.data.total}/${res.data.total} ảnh!`
-      );
+      if (res.data.started) {
+        setMangaStatus(
+          `🚀 Đang dịch ngầm ${res.data.total} ảnh — bạn có thể đóng popup hoặc chuyển tab khác, truyện vẫn tiếp tục dịch!`
+        );
+      } else {
+        $('btnStopManga')?.classList.add('hidden');
+        setMangaStatus(
+          res.data.fromCache
+            ? `✓ Đã khôi phục tức thì ${res.data.total} ảnh từ bộ nhớ đệm!`
+            : `✓ Hoàn tất dịch ${res.data.done || res.data.total}/${res.data.total} ảnh!`
+        );
+      }
     } catch (err) {
-      setMangaStatus(err.message, true);
-    } finally {
       $('btnStopManga')?.classList.add('hidden');
+      setMangaStatus(err.message, true);
     }
   };
 

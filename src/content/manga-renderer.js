@@ -159,6 +159,11 @@
     globalScrollResizeBound = true;
     window.addEventListener('resize', syncAllPositions, { passive: true });
     window.addEventListener('scroll', syncAllPositions, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        requestAnimationFrame(syncAllPositions);
+      }
+    });
   }
 
   function getOrCreateOverlayLayer() {
@@ -234,7 +239,7 @@
     for (const region of regions) {
       if (!region?.box_2d || !region?.translatedText) continue;
       const kind = region.kind || 'speech';
-      const pad = kind === 'speech' || kind === 'narration' ? 4 : 6;
+      const pad = kind === 'speech' || kind === 'narration' ? 8 : 7;
       const rect = normalizeBox(region.box_2d, w, h, pad);
       if (rect.width < 10 || rect.height < 10) continue;
 

@@ -43,8 +43,16 @@ chrome.runtime.onInstalled.addListener(() => {
   }
 });
 
+// Background-managed Manga chapter jobs (immune to Chrome background tab throttling)
+const activeMangaJobs = new Map();
+
 // Zero-quota Domain Change Guard: pauses auto-translate when switching to a different website
 async function checkDomainChangeGuard(tabId, rawUrl) {
+  // Never interrupt an active background Manga translation job when user switches tabs!
+  for (const job of activeMangaJobs.values()) {
+    if (job.running) return;
+  }
+
   const newDomain = extractNormalizedDomain(rawUrl);
   if (!newDomain) return;
 
@@ -600,7 +608,7 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function fetchImageAsDataUrl(imageUrl, { maxWidth = 1280 } = {}) {
+async function fetchImageAsDataUrl(imageUrl, { maxWidth = 960, quality = 0.78 } = {}) {
   if (!imageUrl || typeof imageUrl !== 'string') {
     throw new Error('Thiếu URL ảnh để tải.');
   }
@@ -626,7 +634,7 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 1280 } = {}) {
       const ctx = canvas.getContext('2d');
       ctx.drawImage(bitmap, 0, 0, outW, outH);
       bitmap.close?.();
-      const jpegBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
+      const jpegBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
       const buf = await jpegBlob.arrayBuffer();
       return {
         dataUrl: `data:image/jpeg;base64,${arrayBufferToBase64(buf)}`,
@@ -646,79 +654,123 @@ async function fetchImageAsDataUrl(imageUrl, { maxWidth = 1280 } = {}) {
   };
 }
 
+/**
+ * Zero-sleep-in-tab image attachment + send orchestration driven entirely by Service Worker timers.
+ * Immune to Chrome background-tab setTimeout throttling when user switches to another tab.
+ */
 async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptText) {
   if (!tabId || !Array.isArray(imageDataUrls) || imageDataUrls.length === 0) {
     return { autoSent: false, reason: 'no-images' };
   }
+  const swSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
   try {
-    const results = await chrome.scripting.executeScript({
+    // Step 1: Wait (from Service Worker!) until Gemini editor exists in DOM
+    let editorReady = false;
+    for (let i = 0; i < 30; i++) {
+      const check = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () =>
+          Boolean(
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+              document.querySelector('div.ql-editor[contenteditable="true"]') ||
+              document.querySelector('[role="textbox"][contenteditable="true"]')
+          )
+      });
+      if (check?.[0]?.result) {
+        editorReady = true;
+        break;
+      }
+      await swSleep(250);
+    }
+    if (!editorReady) return { autoSent: false, reason: 'no-editor' };
+
+    // Step 2: Attach all batch images immediately (no sleep inside tab)
+    await chrome.scripting.executeScript({
       target: { tabId },
-      args: [imageDataUrls, promptText],
-      func: async (dataUrls, textToSend) => {
-        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-        const findEditor = () =>
+      args: [imageDataUrls],
+      func: async (dataUrls) => {
+        const editor =
           document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
           document.querySelector('div.ql-editor[contenteditable="true"]') ||
           document.querySelector('[role="textbox"][contenteditable="true"]');
+        if (!editor) return { ok: false };
 
-        const findSendBtn = () =>
-          document.querySelector('button.send-button:not([disabled])') ||
-          document.querySelector('button[aria-label*="Send"]:not([disabled])') ||
-          document.querySelector('button[aria-label*="Gửi"]:not([disabled])') ||
-          document.querySelector('button[data-test-id="send-button"]:not([disabled])');
-
-        let editor = null;
-        for (let i = 0; i < 30; i++) {
-          editor = findEditor();
-          if (editor) break;
-          await sleep(300);
-        }
-        if (!editor) return { ok: false, reason: 'no-editor' };
-
-        // Convert DataURLs into File objects for DataTransfer
         const dt = new DataTransfer();
         for (let i = 0; i < dataUrls.length; i++) {
-          const url = dataUrls[i];
-          const res = await fetch(url);
+          const res = await fetch(dataUrls[i]);
           const blob = await res.blob();
           const mime = blob.type || 'image/jpeg';
           const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
-          const file = new File([blob], `manga_page_${i}.${ext}`, { type: mime });
-          dt.items.add(file);
+          dt.items.add(new File([blob], `manga_page_${i}.${ext}`, { type: mime }));
         }
 
-        // Method 1: Dispatch synthetic paste event with image files onto the Gemini editor
         editor.focus();
-        const pasteEvt = new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: dt
-        });
-        editor.dispatchEvent(pasteEvt);
-
-        await sleep(900);
-
-        // Method 2 fallback: populate hidden <input type="file"> if paste didn't attach previews
-        const hasPreview = Boolean(
-          document.querySelector('uploader-file-preview, .file-preview-container, img[src^="blob:"]')
+        editor.dispatchEvent(
+          new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: dt
+          })
         );
-        if (!hasPreview) {
-          const fileInput = document.querySelector('input[type="file"]');
-          if (fileInput) {
+        return { ok: true };
+      }
+    });
+
+    // Step 3: Poll from Service Worker (250ms) until image preview appears (usually 300-600ms)
+    let previewFound = false;
+    for (let i = 0; i < 14; i++) {
+      await swSleep(250);
+      const check = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () =>
+          Boolean(
+            document.querySelector('uploader-file-preview, .file-preview-container, img[src^="blob:"]')
+          )
+      });
+      if (check?.[0]?.result) {
+        previewFound = true;
+        break;
+      }
+      // On tick 3 (~750ms), try hidden <input type="file"> fallback once if paste wasn't picked up
+      if (i === 2) {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          args: [imageDataUrls],
+          func: async (dataUrls) => {
+            const fileInput = document.querySelector('input[type="file"]');
+            if (!fileInput) return;
+            const dt = new DataTransfer();
+            for (let k = 0; k < dataUrls.length; k++) {
+              const res = await fetch(dataUrls[k]);
+              const blob = await res.blob();
+              dt.items.add(new File([blob], `manga_page_${k}.jpg`, { type: blob.type || 'image/jpeg' }));
+            }
             try {
               fileInput.files = dt.files;
               fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-              await sleep(1000);
             } catch {
               // ignore restricted file input
             }
           }
-        }
+        });
+      }
+    }
 
-        // Wait a bit for image upload preview chips to finish attaching
-        await sleep(1200);
+    if (previewFound) {
+      await swSleep(300);
+    }
 
-        // Insert batch prompt text
+    // Step 4: Insert prompt text (no sleep inside tab)
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [promptText],
+      func: (textToSend) => {
+        const editor =
+          document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+          document.querySelector('div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('[role="textbox"][contenteditable="true"]');
+        if (!editor) return false;
         editor.focus();
         editor.textContent = '';
         const lines = String(textToSend || '').split('\n');
@@ -733,48 +785,77 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
         }
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
         editor.dispatchEvent(new Event('change', { bubbles: true }));
-
-        await sleep(500);
-
-        let sendBtn = null;
-        for (let i = 0; i < 15; i++) {
-          sendBtn = findSendBtn();
-          if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') break;
-          await sleep(250);
-        }
-
-        if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') {
-          sendBtn.click();
-          return { ok: true, method: 'button' };
-        }
-
-        editor.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
-        );
-        return { ok: true, method: 'enter' };
+        return true;
       }
     });
-    const res = results?.[0]?.result;
-    return { autoSent: Boolean(res?.ok), method: res?.method || null, reason: res?.reason || null };
+
+    // Step 5: Poll from Service Worker (200ms) until Send button is enabled, then click
+    for (let i = 0; i < 15; i++) {
+      await swSleep(200);
+      const sent = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          const btn =
+            document.querySelector('button.send-button:not([disabled])') ||
+            document.querySelector('button[aria-label*="Send"]:not([disabled])') ||
+            document.querySelector('button[aria-label*="Gửi"]:not([disabled])') ||
+            document.querySelector('button[data-test-id="send-button"]:not([disabled])');
+          if (btn && btn.getAttribute('aria-disabled') !== 'true') {
+            btn.click();
+            return { ok: true, method: 'button' };
+          }
+          return { ok: false };
+        }
+      });
+      if (sent?.[0]?.result?.ok) {
+        return { autoSent: true, method: 'button' };
+      }
+    }
+
+    // Fallback: dispatch Enter
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const editor =
+          document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+          document.querySelector('div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('[role="textbox"][contenteditable="true"]');
+        editor?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+        );
+      }
+    });
+    return { autoSent: true, method: 'enter' };
   } catch (err) {
     console.warn('[NovelLens] Auto-attach manga images into Gemini failed:', err);
     return { autoSent: false, reason: err?.message || 'script-error' };
   }
 }
 
-async function waitForGeminiCompleteResponse(geminiTabId, prevCount, timeoutMs = 120000) {
+async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs = 120000, expectMangaJson = false, expectedImageCount = 1, shouldAbort = null } = {}) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const startedAt = Date.now();
   let lastText = '';
   let stableTicks = 0;
 
   while (Date.now() - startedAt < timeoutMs) {
-    await sleep(900);
+    if (shouldAbort && shouldAbort()) {
+      return { ok: false, aborted: true, text: lastText };
+    }
+    await sleep(450);
     const snap = await readGeminiSnapshot(geminiTabId);
     if (!snap.ok) continue;
 
     const hasNew = snap.count > prevCount && snap.text.length >= 2;
     if (!hasNew) continue;
+
+    // Fast early-exit for Manga JSON: as soon as generation stops AND valid JSON parses cleanly, return immediately!
+    if (expectMangaJson && !snap.generating && snap.text.includes('}')) {
+      const parsed = parseMangaBatchResponse(snap.text, expectedImageCount);
+      if (parsed.length > 0) {
+        return { ok: true, text: snap.text, parsed };
+      }
+    }
 
     if (snap.text !== lastText) {
       lastText = snap.text;
@@ -839,12 +920,20 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     );
   }
 
-  const waitRes = await waitForGeminiCompleteResponse(targetTabId, prevSnap.count || 0, 120000);
+  const waitRes = await waitForGeminiCompleteResponse(targetTabId, prevSnap.count || 0, {
+    timeoutMs: 120000,
+    expectMangaJson: true,
+    expectedImageCount: imageDataUrls.length,
+    shouldAbort: payload.shouldAbort
+  });
+  if (waitRes.aborted) {
+    return { aborted: true, images: [] };
+  }
   if (!waitRes.ok && !waitRes.text) {
     throw new Error(waitRes.error || 'Gemini không trả về dữ liệu bản dịch ảnh.');
   }
 
-  const parsedImages = parseMangaBatchResponse(waitRes.text, imageDataUrls.length);
+  const parsedImages = waitRes.parsed || parseMangaBatchResponse(waitRes.text, imageDataUrls.length);
   return {
     images: parsedImages,
     rawText: waitRes.text,
@@ -853,6 +942,197 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     startedFreshChat,
     hiddenInBackground
   };
+}
+
+/**
+ * Full chapter Manga translation job orchestrated inside the Service Worker:
+ * - Keeps running seamlessly even when user switches to other browser tabs
+ * - Pre-fetches & compresses the next batch in parallel while Gemini translates the current batch
+ * - Streams each translated batch back to the manga tab via CONTENT_APPLY_MANGA_BATCH
+ */
+async function runMangaChapterJob(sourceTabId, payload = {}) {
+  const pageUrl = payload.pageUrl || '';
+  const imageUrls = Array.isArray(payload.imageUrls) ? payload.imageUrls : [];
+  if (!sourceTabId || imageUrls.length === 0) {
+    throw new Error('Không có ảnh truyện tranh nào để dịch.');
+  }
+
+  // Cancel any existing job on this tab
+  const prevJob = activeMangaJobs.get(sourceTabId);
+  if (prevJob) prevJob.abort = true;
+
+  const settings = await getSettings();
+  const state = await resolveNovelForUrl(pageUrl);
+  const activeNovel = state?.activeNovel || null;
+  const maskMode = settings.mangaMaskMode || 'smart';
+  const batchSize = Math.max(1, Math.min(6, Number(settings.mangaBatchSize) || 4));
+
+  const job = {
+    abort: false,
+    running: true,
+    url: pageUrl,
+    total: imageUrls.length,
+    done: 0,
+    translatedRegions: 0
+  };
+  activeMangaJobs.set(sourceTabId, job);
+
+  const notifyTab = (msg) => {
+    chrome.tabs
+      .sendMessage(sourceTabId, { action: ACTIONS.CONTENT_APPLY_MANGA_BATCH, ...msg })
+      .catch(() => {});
+  };
+
+  const fetchBatchImages = async (urls) => {
+    const results = await Promise.all(
+      urls.map(async (src) => {
+        try {
+          const res = await fetchImageAsDataUrl(src, { maxWidth: 960, quality: 0.78 });
+          return { src, dataUrl: res.dataUrl };
+        } catch (err) {
+          console.warn('[NovelLens] Failed to fetch manga image:', src, err);
+          return { src, dataUrl: null };
+        }
+      })
+    );
+    return results;
+  };
+
+  try {
+    // 1. Check 5-chapter LRU cache first
+    const cachedMap = {};
+    if (!payload.forceFresh) {
+      const cacheEntry = await getMangaChapterCache(pageUrl).catch(() => null);
+      if (cacheEntry?.images) {
+        Object.assign(cachedMap, cacheEntry.images);
+      }
+    }
+
+    const pendingUrls = [];
+    const cachedToRender = [];
+    for (const src of imageUrls) {
+      if (Array.isArray(cachedMap[src])) {
+        cachedToRender.push({ src, regions: cachedMap[src] });
+      } else {
+        pendingUrls.push(src);
+      }
+    }
+
+    if (cachedToRender.length > 0 && !job.abort) {
+      const withBitmaps = await Promise.all(
+        cachedToRender.map(async (c) => {
+          if (c.regions.length === 0) return { src: c.src, dataUrl: null, regions: [] };
+          try {
+            const fetched = await fetchImageAsDataUrl(c.src, { maxWidth: 960, quality: 0.82 });
+            return { src: c.src, dataUrl: fetched.dataUrl, regions: c.regions };
+          } catch {
+            return { src: c.src, dataUrl: null, regions: c.regions };
+          }
+        })
+      );
+      job.done += cachedToRender.length;
+      job.translatedRegions += cachedToRender.reduce((s, c) => s + c.regions.length, 0);
+      notifyTab({
+        items: withBitmaps,
+        maskMode,
+        done: job.done,
+        total: job.total,
+        translatedRegions: job.translatedRegions,
+        fromCache: pendingUrls.length === 0,
+        finished: pendingUrls.length === 0
+      });
+      if (pendingUrls.length === 0) {
+        return;
+      }
+    }
+
+    // 2. Split remaining URLs into batches and pipeline pre-fetching!
+    const batches = [];
+    for (let i = 0; i < pendingUrls.length; i += batchSize) {
+      batches.push(pendingUrls.slice(i, i + batchSize));
+    }
+
+    let currentFetchPromise = fetchBatchImages(batches[0]);
+
+    for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+      if (job.abort) break;
+
+      const batchUrls = batches[bIdx];
+      const fetchedBatch = await currentFetchPromise;
+
+      // Immediately start pre-fetching the NEXT batch in parallel while Gemini translates this one!
+      if (bIdx + 1 < batches.length && !job.abort) {
+        currentFetchPromise = fetchBatchImages(batches[bIdx + 1]);
+      }
+
+      const validBatch = fetchedBatch.filter((b) => Boolean(b.dataUrl));
+      if (validBatch.length === 0) {
+        job.done += batchUrls.length;
+        continue;
+      }
+
+      const batchRes = await handleTranslateMangaBatchUltra(
+        {
+          imageDataUrls: validBatch.map((b) => b.dataUrl),
+          sourceLang: settings.sourceLang || 'auto',
+          targetLang: settings.targetLang || 'vi',
+          novelProfile: activeNovel,
+          pageUrl,
+          shouldAbort: () => job.abort
+        },
+        { tab: { id: sourceTabId, url: pageUrl } }
+      );
+
+      if (job.abort || batchRes?.aborted) break;
+
+      const parsedList = Array.isArray(batchRes?.images) ? batchRes.images : [];
+      const renderedItems = [];
+
+      for (let i = 0; i < validBatch.length; i++) {
+        const entry = validBatch[i];
+        const match = parsedList.find((p) => p.imageIndex === i) || parsedList[i];
+        const regions = Array.isArray(match?.regions) ? match.regions : [];
+        cachedMap[entry.src] = regions;
+        job.translatedRegions += regions.length;
+        renderedItems.push({ src: entry.src, dataUrl: entry.dataUrl, regions });
+      }
+
+      job.done += batchUrls.length;
+
+      // Save incremental chapter cache
+      saveMangaChapterCache(pageUrl, cachedMap).catch(() => {});
+
+      notifyTab({
+        items: renderedItems,
+        maskMode,
+        done: job.done,
+        total: job.total,
+        translatedRegions: job.translatedRegions,
+        finished: bIdx === batches.length - 1
+      });
+    }
+
+    if (job.abort) {
+      notifyTab({
+        items: [],
+        done: job.done,
+        total: job.total,
+        translatedRegions: job.translatedRegions,
+        aborted: true,
+        finished: true
+      });
+    }
+  } catch (err) {
+    notifyTab({
+      items: [],
+      done: job.done,
+      total: job.total,
+      error: err?.message || 'Lỗi dịch chapter truyện tranh.',
+      finished: true
+    });
+  } finally {
+    job.running = false;
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -943,7 +1223,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case ACTIONS.FETCH_IMAGE_DATA_URL: {
         const result = await fetchImageAsDataUrl(payload.url, {
-          maxWidth: payload.maxWidth || 1280
+          maxWidth: payload.maxWidth || 960,
+          quality: payload.quality || 0.78
         });
         return { ok: true, data: result };
       }
@@ -951,6 +1232,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.TRANSLATE_MANGA_BATCH_ULTRA: {
         const result = await handleTranslateMangaBatchUltra(payload, sender);
         return { ok: true, data: result };
+      }
+
+      case ACTIONS.START_MANGA_CHAPTER_JOB: {
+        const tabId = payload.sourceTabId || sender?.tab?.id;
+        if (!tabId) return { ok: false, error: 'Không xác định được tab truyện tranh.' };
+        // Launch background job asynchronously so it survives tab switches & popup close
+        runMangaChapterJob(tabId, payload).catch((err) => {
+          console.error('[NovelLens Manga Job Error]', err);
+        });
+        return {
+          ok: true,
+          data: { started: true, total: Array.isArray(payload.imageUrls) ? payload.imageUrls.length : 0 }
+        };
+      }
+
+      case ACTIONS.STOP_MANGA_CHAPTER_JOB: {
+        const tabId = payload.sourceTabId || sender?.tab?.id;
+        if (tabId && activeMangaJobs.has(tabId)) {
+          activeMangaJobs.get(tabId).abort = true;
+        } else {
+          for (const job of activeMangaJobs.values()) job.abort = true;
+        }
+        return { ok: true, data: { stopped: true } };
+      }
+
+      case ACTIONS.GET_MANGA_JOB_STATUS: {
+        const tabId = payload.sourceTabId || sender?.tab?.id;
+        const job = tabId ? activeMangaJobs.get(tabId) : null;
+        return {
+          ok: true,
+          data: job
+            ? {
+                running: job.running,
+                done: job.done,
+                total: job.total,
+                translatedRegions: job.translatedRegions
+              }
+            : { running: false, done: 0, total: 0, translatedRegions: 0 }
+        };
       }
 
       case ACTIONS.GET_MANGA_CHAPTER_CACHE: {

@@ -16,6 +16,8 @@
     PULL_GEMINI_ULTRA_TRANSLATION: 'PULL_GEMINI_ULTRA_TRANSLATION',
     FETCH_IMAGE_DATA_URL: 'FETCH_IMAGE_DATA_URL',
     TRANSLATE_MANGA_BATCH_ULTRA: 'TRANSLATE_MANGA_BATCH_ULTRA',
+    START_MANGA_CHAPTER_JOB: 'START_MANGA_CHAPTER_JOB',
+    STOP_MANGA_CHAPTER_JOB: 'STOP_MANGA_CHAPTER_JOB',
     GET_MANGA_CHAPTER_CACHE: 'GET_MANGA_CHAPTER_CACHE',
     SAVE_MANGA_CHAPTER_CACHE: 'SAVE_MANGA_CHAPTER_CACHE',
     CONTENT_PING: 'CONTENT_PING',
@@ -32,7 +34,8 @@
     CONTENT_START_MANGA_TRANSLATE: 'CONTENT_START_MANGA_TRANSLATE',
     CONTENT_STOP_MANGA_TRANSLATE: 'CONTENT_STOP_MANGA_TRANSLATE',
     CONTENT_TOGGLE_MANGA_OVERLAY: 'CONTENT_TOGGLE_MANGA_OVERLAY',
-    CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY'
+    CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY',
+    CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH'
   };
 
   let customContainer = null;
@@ -540,19 +543,12 @@
     }
   }
 
+  let mangaSrcToElements = new Map();
+
   async function startMangaChapterTranslation({ forceFresh = false } = {}) {
-    if (mangaTranslating) return { ok: false, error: 'Đang dịch chapter truyện tranh...' };
     if (!MangaExtractor || !MangaRenderer) {
       return { ok: false, error: 'Module dịch ảnh chưa sẵn sàng.' };
     }
-
-    const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
-      url: window.location.href
-    });
-    cachedState = state;
-    const { settings, activeNovel } = state;
-    const maskMode = settings.mangaMaskMode || 'smart';
-    const batchSize = Math.max(1, Math.min(5, Number(settings.mangaBatchSize) || 3));
 
     const images = MangaExtractor.extractChapterImages();
     if (images.length === 0) {
@@ -561,165 +557,106 @@
       return { ok: false, error: msg };
     }
 
+    // Build src -> [HTMLImageElement] lookup so background batches can render immediately
+    mangaSrcToElements = new Map();
+    const uniqueUrls = [];
+    for (const item of images) {
+      if (!mangaSrcToElements.has(item.src)) {
+        mangaSrcToElements.set(item.src, []);
+        uniqueUrls.push(item.src);
+      }
+      mangaSrcToElements.get(item.src).push(item.element);
+    }
+
     mangaTranslating = true;
     mangaAbortFlag = false;
-    mangaProgress = { done: 0, total: images.length };
+    mangaProgress = { done: 0, total: uniqueUrls.length };
     lastError = '';
 
     Toolbar.update({
       status: 'translating',
-      progressText: `Tìm thấy ${images.length} ảnh — đang chuẩn bị dịch...`,
+      progressText: `Đang dịch ngầm ${uniqueUrls.length} ảnh (chuyển tab vẫn chạy)...`,
       errorText: ''
     });
 
     try {
-      // 1. Try 5-chapter LRU cache first for instant Back/Reload restore
-      const cachedMap = {};
-      if (!forceFresh) {
-        const cacheEntry = await sendBackgroundMessage(ACTIONS.GET_MANGA_CHAPTER_CACHE, {
-          url: window.location.href
-        }).catch(() => null);
-        if (cacheEntry?.images) {
-          Object.assign(cachedMap, cacheEntry.images);
-        }
-      }
-
-      const pendingImages = [];
-      let restoredCount = 0;
-
-      for (const item of images) {
-        if (mangaAbortFlag) break;
-        const cachedRegions = cachedMap[item.src];
-        if (Array.isArray(cachedRegions)) {
-          if (cachedRegions.length > 0) {
-            try {
-              const fetched = await sendBackgroundMessage(ACTIONS.FETCH_IMAGE_DATA_URL, {
-                url: item.src
-              });
-              await MangaRenderer.renderImageOverlay(item.element, fetched.dataUrl, cachedRegions, {
-                maskMode
-              });
-            } catch {
-              await MangaRenderer.renderImageOverlay(item.element, null, cachedRegions, {
-                maskMode
-              });
-            }
-          }
-          restoredCount++;
-          mangaProgress.done = restoredCount;
-        } else {
-          pendingImages.push(item);
-        }
-      }
-
-      if (pendingImages.length === 0 && !mangaAbortFlag) {
-        Toolbar.update({
-          status: 'translated',
-          progressText: `✓ Đã khôi phục tức thì ${images.length} ảnh từ bộ nhớ đệm!`
-        });
-        return { ok: true, total: images.length, fromCache: true };
-      }
-
-      // 2. Translate remaining chapter images progressively in small batches (0 API via Gemini Web)
-      let translatedRegionsTotal = 0;
-      for (let start = 0; start < pendingImages.length; start += batchSize) {
-        if (mangaAbortFlag) break;
-
-        const batch = pendingImages.slice(start, start + batchSize);
-        const batchStartNum = mangaProgress.done + 1;
-        const batchEndNum = Math.min(images.length, mangaProgress.done + batch.length);
-
-        Toolbar.update({
-          status: 'translating',
-          progressText: `Đang tải & gửi ảnh ${batchStartNum}–${batchEndNum}/${images.length} sang Gemini...`
-        });
-
-        // Fetch batch images via service worker (avoids CORS taint on Naver/Kakao/Tapas)
-        const fetchedBatch = await Promise.all(
-          batch.map(async (item) => {
-            try {
-              const res = await sendBackgroundMessage(ACTIONS.FETCH_IMAGE_DATA_URL, {
-                url: item.src,
-                maxWidth: 1280
-              });
-              return { item, dataUrl: res.dataUrl };
-            } catch (err) {
-              console.warn('[NovelLens] Failed to fetch manga image:', item.src, err);
-              return { item, dataUrl: null };
-            }
-          })
-        );
-
-        const validBatch = fetchedBatch.filter((b) => Boolean(b.dataUrl));
-        if (validBatch.length === 0) {
-          mangaProgress.done += batch.length;
-          continue;
-        }
-
-        const batchRes = await sendBackgroundMessage(ACTIONS.TRANSLATE_MANGA_BATCH_ULTRA, {
-          imageDataUrls: validBatch.map((b) => b.dataUrl),
-          sourceLang: settings.sourceLang || 'auto',
-          targetLang: settings.targetLang || 'vi',
-          novelProfile: activeNovel || null,
-          pageUrl: window.location.href
-        });
-
-        const parsedList = Array.isArray(batchRes?.images) ? batchRes.images : [];
-        for (let i = 0; i < validBatch.length; i++) {
-          const entry = validBatch[i];
-          const match = parsedList.find((p) => p.imageIndex === i) || parsedList[i];
-          const regions = Array.isArray(match?.regions) ? match.regions : [];
-          cachedMap[entry.item.src] = regions;
-
-          if (regions.length > 0) {
-            translatedRegionsTotal += regions.length;
-            await MangaRenderer.renderImageOverlay(entry.item.element, entry.dataUrl, regions, {
-              maskMode
-            });
-          }
-        }
-
-        mangaProgress.done += batch.length;
-
-        // Persist chapter cache incrementally after each batch
-        sendBackgroundMessage(ACTIONS.SAVE_MANGA_CHAPTER_CACHE, {
-          url: window.location.href,
-          images: cachedMap
-        }).catch(() => {});
-
-        Toolbar.update({
-          status: 'translating',
-          progressText: `Đã đắp ${mangaProgress.done}/${images.length} ảnh (${translatedRegionsTotal} khung chữ)...`
-        });
-      }
-
-      if (mangaAbortFlag) {
-        Toolbar.update({
-          status: MangaRenderer.getStats().renderedImages > 0 ? 'translated' : 'idle',
-          progressText: `Đã dừng ở ảnh ${mangaProgress.done}/${images.length}.`
-        });
-      } else {
-        Toolbar.update({
-          status: 'translated',
-          progressText: `✓ Hoàn tất ${images.length} ảnh (${translatedRegionsTotal} khung chữ)!`
-        });
-      }
-
-      return { ok: true, total: images.length, done: mangaProgress.done };
+      const res = await sendBackgroundMessage(ACTIONS.START_MANGA_CHAPTER_JOB, {
+        pageUrl: window.location.href,
+        imageUrls: uniqueUrls,
+        forceFresh: Boolean(forceFresh)
+      });
+      return { ok: true, started: true, total: res?.total || uniqueUrls.length };
     } catch (err) {
-      lastError = err?.message || 'Lỗi dịch truyện tranh.';
+      mangaTranslating = false;
+      lastError = err?.message || 'Lỗi khởi chạy dịch truyện tranh.';
       Toolbar.update({ status: 'error', errorText: lastError });
       return { ok: false, error: lastError };
-    } finally {
-      mangaTranslating = false;
     }
+  }
+
+  async function applyMangaBatchFromBackground(msg = {}) {
+    const items = Array.isArray(msg.items) ? msg.items : [];
+    const maskMode = msg.maskMode || cachedState?.settings?.mangaMaskMode || 'smart';
+
+    for (const item of items) {
+      if (!item?.src || !Array.isArray(item.regions) || item.regions.length === 0) continue;
+      let els = mangaSrcToElements.get(item.src);
+      if (!els || els.length === 0) {
+        // Re-scan if DOM refreshed
+        const fresh = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
+        els = fresh.filter((f) => f.src === item.src).map((f) => f.element);
+      }
+      for (const imgEl of els || []) {
+        await MangaRenderer.renderImageOverlay(imgEl, item.dataUrl || null, item.regions, {
+          maskMode
+        }).catch(() => {});
+      }
+    }
+
+    if (typeof msg.done === 'number' && typeof msg.total === 'number') {
+      mangaProgress = { done: msg.done, total: msg.total };
+    }
+
+    if (msg.error) {
+      mangaTranslating = false;
+      lastError = msg.error;
+      Toolbar.update({ status: 'error', errorText: msg.error });
+      return;
+    }
+
+    if (msg.aborted) {
+      mangaTranslating = false;
+      Toolbar.update({
+        status: MangaRenderer?.getStats().renderedImages > 0 ? 'translated' : 'idle',
+        progressText: `Đã dừng ở ảnh ${mangaProgress.done}/${mangaProgress.total}.`
+      });
+      return;
+    }
+
+    if (msg.finished) {
+      mangaTranslating = false;
+      Toolbar.update({
+        status: 'translated',
+        progressText: msg.fromCache
+          ? `✓ Khôi phục tức thì ${mangaProgress.total} ảnh từ bộ nhớ đệm!`
+          : `✓ Hoàn tất ${mangaProgress.done}/${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ)!`
+      });
+      return;
+    }
+
+    Toolbar.update({
+      status: 'translating',
+      progressText: `Đã đắp ${mangaProgress.done}/${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ)...`
+    });
   }
 
   function stopMangaTranslation() {
     mangaAbortFlag = true;
+    mangaTranslating = false;
+    sendBackgroundMessage(ACTIONS.STOP_MANGA_CHAPTER_JOB, {}).catch(() => {});
     Toolbar.update({
       status: MangaRenderer?.getStats().renderedImages > 0 ? 'translated' : 'idle',
-      progressText: 'Đang dừng dịch ảnh...'
+      progressText: 'Đã dừng dịch ảnh.'
     });
   }
 
@@ -1031,6 +968,12 @@
         MangaRenderer?.clearAll();
         sendResponse({ ok: true });
         return false;
+
+      case ACTIONS.CONTENT_APPLY_MANGA_BATCH:
+        applyMangaBatchFromBackground(message)
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: err.message }));
+        return true;
 
       default:
         return false;
