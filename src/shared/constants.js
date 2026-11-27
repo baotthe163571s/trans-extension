@@ -129,7 +129,8 @@ export const STORAGE_KEYS = {
   SITE_BINDINGS: 'novellens_site_bindings',
   TRANSLATION_CACHE: 'novellens_cache',
   MANGA_CHAPTER_CACHE: 'novellens_manga_chapter_cache',
-  ULTRA_SESSION: 'novellens_ultra_session'
+  ULTRA_SESSION: 'novellens_ultra_session',
+  DEBUG_LOGS: 'novellens_debug_logs'
 };
 
 export const ACTIONS = {
@@ -155,6 +156,8 @@ export const ACTIONS = {
   GET_MANGA_JOB_STATUS: 'GET_MANGA_JOB_STATUS',
   GET_MANGA_CHAPTER_CACHE: 'GET_MANGA_CHAPTER_CACHE',
   SAVE_MANGA_CHAPTER_CACHE: 'SAVE_MANGA_CHAPTER_CACHE',
+  GET_DEBUG_LOGS: 'GET_DEBUG_LOGS',
+  CLEAR_DEBUG_LOGS: 'CLEAR_DEBUG_LOGS',
 
   // Content script actions
   CONTENT_PING: 'CONTENT_PING',

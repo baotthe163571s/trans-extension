@@ -577,6 +577,30 @@ function wireEvents() {
     showInlineStatus($('mangaSettingsStatus'), '✓ Đã xóa bộ nhớ đệm bản dịch.', 'ok');
   });
 
+  $('btnCopyDebugLogs')?.addEventListener('click', async () => {
+    try {
+      const res = await sendBg(ACTIONS.GET_DEBUG_LOGS);
+      const logs = Array.isArray(res?.logs) ? res.logs : [];
+      if (logs.length === 0) {
+        showInlineStatus($('mangaSettingsStatus'), 'Chưa có log nào được ghi lại.', 'error');
+        return;
+      }
+      await navigator.clipboard.writeText(logs.join('\n'));
+      showInlineStatus(
+        $('mangaSettingsStatus'),
+        `✓ Đã copy ${logs.length} dòng log! Dán trực tiếp vào khung chat để kiểm tra lỗi.`,
+        'ok'
+      );
+    } catch (err) {
+      showInlineStatus($('mangaSettingsStatus'), err.message, 'error');
+    }
+  });
+
+  $('btnClearDebugLogs')?.addEventListener('click', async () => {
+    await sendBg(ACTIONS.CLEAR_DEBUG_LOGS);
+    showInlineStatus($('mangaSettingsStatus'), '✓ Đã xóa log debug.', 'ok');
+  });
+
   const runMangaTranslate = async (forceFresh = false) => {
     setMangaStatus('⏳ Đang khởi chạy dịch ngầm chapter ảnh (0 API)...');
     $('btnStopManga')?.classList.remove('hidden');

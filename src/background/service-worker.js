@@ -51,6 +51,37 @@ chrome.runtime.onInstalled.addListener(() => {
 // Background-managed Manga chapter jobs (immune to Chrome background tab throttling)
 const activeMangaJobs = new Map();
 
+const MAX_DEBUG_LOGS = 200;
+let debugLogQueue = Promise.resolve();
+
+function appendDebugLog(stage, detail = '') {
+  const ts = new Date().toISOString().slice(11, 23); // HH:MM:SS.mmm
+  const text = typeof detail === 'string' ? detail : JSON.stringify(detail);
+  const line = `[${ts}] [${stage}] ${text}`;
+  debugLogQueue = debugLogQueue
+    .then(async () => {
+      const stored = await chrome.storage.local.get(STORAGE_KEYS.DEBUG_LOGS);
+      const list = Array.isArray(stored[STORAGE_KEYS.DEBUG_LOGS]) ? stored[STORAGE_KEYS.DEBUG_LOGS] : [];
+      list.push(line);
+      if (list.length > MAX_DEBUG_LOGS) {
+        list.splice(0, list.length - MAX_DEBUG_LOGS);
+      }
+      await chrome.storage.local.set({ [STORAGE_KEYS.DEBUG_LOGS]: list });
+    })
+    .catch(() => {});
+}
+
+async function getDebugLogs() {
+  await debugLogQueue;
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.DEBUG_LOGS);
+  return Array.isArray(stored[STORAGE_KEYS.DEBUG_LOGS]) ? stored[STORAGE_KEYS.DEBUG_LOGS] : [];
+}
+
+async function clearDebugLogs() {
+  await debugLogQueue;
+  await chrome.storage.local.set({ [STORAGE_KEYS.DEBUG_LOGS]: [] });
+}
+
 // Zero-quota Domain Change Guard: pauses auto-translate when switching to a different website
 async function checkDomainChangeGuard(tabId, rawUrl) {
   // Never interrupt an active background Manga translation job when user switches tabs!
@@ -845,39 +876,111 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
       }
     });
 
-    // Step 5: Poll from Service Worker (200ms) until Send button is enabled (never click Stop button!), then click
-    for (let i = 0; i < 15; i++) {
-      await swSleep(200);
+    // Step 5: Poll from Service Worker (250ms) until Send button is enabled (including Gemini Hydrogen blue up-arrow ↑), click & verify!
+    let lastButtonsDebug = '';
+    for (let i = 0; i < 16; i++) {
+      await swSleep(250);
       const sent = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
-          const candidates = Array.from(
-            document.querySelectorAll(
-              'button.send-button:not([disabled]), button[aria-label*="Send"]:not([disabled]), button[aria-label*="Gửi"]:not([disabled]), button[data-test-id="send-button"]:not([disabled])'
-            )
-          );
-          const btn = candidates.find((el) => {
-            if (el.getAttribute('aria-disabled') === 'true') return false;
-            const label = (el.getAttribute('aria-label') || '').toLowerCase();
-            if (/stop|dừng|cancel|hủy/.test(label)) return false;
-            if (el.classList.contains('stop') || el.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) {
-              return false;
+          const isStopOrNonSend = (el) => {
+            if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return true;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 16 || rect.height < 16) return true;
+            const label = (el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
+            if (
+              /stop|dừng|cancel|hủy|mic|voice|micro|ghi âm|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa/.test(
+                label
+              )
+            ) {
+              return true;
             }
-            return true;
-          });
-          if (btn) {
-            btn.click();
-            return { ok: true, method: 'button' };
+            if (el.classList.contains('stop') || el.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) {
+              return true;
+            }
+            return false;
+          };
+
+          // 1) Explicit Send selectors
+          const explicit = Array.from(
+            document.querySelectorAll(
+              'button.send-button, button[aria-label*="Send"], button[aria-label*="Gửi"], button[aria-label*="Submit"], button[data-test-id="send-button"]'
+            )
+          ).find((el) => !isStopOrNonSend(el));
+
+          if (explicit) {
+            explicit.click();
+            return {
+              ok: true,
+              method: 'explicit',
+              label: explicit.getAttribute('aria-label') || explicit.className
+            };
           }
-          return { ok: false };
+
+          // 2) Gemini Hydrogen UI fallback: find blue up-arrow / rightmost button inside input area container
+          const editor =
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[role="textbox"][contenteditable="true"]');
+          const inputRoot =
+            editor?.closest('input-area-v2, .input-area-container, .input-area, form') ||
+            editor?.parentElement?.parentElement?.parentElement?.parentElement;
+
+          const areaBtns = inputRoot ? Array.from(inputRoot.querySelectorAll('button')) : [];
+          const validBtns = areaBtns.filter((el) => !isStopOrNonSend(el));
+          const arrowBtn =
+            validBtns.find((el) =>
+              Boolean(
+                el.querySelector(
+                  'mat-icon[fonticon*="arrow"], mat-icon[fonticon*="send"], svg path[d*="M12"], svg'
+                )
+              )
+            ) || validBtns[validBtns.length - 1];
+
+          if (arrowBtn) {
+            arrowBtn.click();
+            return {
+              ok: true,
+              method: 'hydrogen-area-btn',
+              label: arrowBtn.getAttribute('aria-label') || arrowBtn.className
+            };
+          }
+
+          const debugList = areaBtns
+            .map((b) => `${b.getAttribute('aria-label') || ''}|${b.className}|dis=${b.disabled || b.getAttribute('aria-disabled')}`)
+            .join(' ; ');
+          return { ok: false, debugList };
         }
       });
-      if (sent?.[0]?.result?.ok) {
-        return { autoSent: true, method: 'button' };
+
+      const r = sent?.[0]?.result;
+      if (r?.debugList) lastButtonsDebug = r.debugList;
+
+      if (r?.ok) {
+        // Verify after 350ms that the prompt was actually submitted (editor cleared or generating started)
+        await swSleep(350);
+        const verify = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => {
+            const ed =
+              document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+              document.querySelector('div.ql-editor[contenteditable="true"]') ||
+              document.querySelector('[role="textbox"][contenteditable="true"]');
+            const remaining = (ed?.innerText || '').trim().length;
+            return { remaining };
+          }
+        });
+        const remaining = verify?.[0]?.result?.remaining ?? 0;
+        if (remaining === 0) {
+          appendDebugLog('SEND_OK', `method=${r.method} label=${r.label || ''}`);
+          return { autoSent: true, method: r.method };
+        }
+        appendDebugLog('SEND_RETRY', `clicked ${r.method} (${r.label}) but editor still has ${remaining} chars`);
       }
     }
 
     // Fallback: dispatch Enter
+    appendDebugLog('SEND_FALLBACK_ENTER', `buttons=[${lastButtonsDebug.slice(0, 300)}]`);
     await chrome.scripting.executeScript({
       target: { tabId },
       func: () => {
@@ -885,6 +988,7 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
           document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
           document.querySelector('div.ql-editor[contenteditable="true"]') ||
           document.querySelector('[role="textbox"][contenteditable="true"]');
+        editor?.focus();
         editor?.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
         );
@@ -892,6 +996,7 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
     });
     return { autoSent: true, method: 'enter' };
   } catch (err) {
+    appendDebugLog('SEND_ERROR', err?.message || String(err));
     console.warn('[NovelLens] Auto-attach manga images into Gemini failed:', err);
     return { autoSent: false, reason: err?.message || 'script-error' };
   }
@@ -1068,6 +1173,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     translatedRegions: 0
   };
   activeMangaJobs.set(sourceTabId, job);
+  appendDebugLog('JOB_START', `url=${pageUrl} imgs=${imageUrls.length} batchSize=${batchSize} gray=${settings.mangaGrayscaleForAi !== false} compact=${Boolean(settings.mangaCompactPrompt)}`);
 
   // MV3 Service Worker keepalive: prevents Chrome from terminating long 5+ minute chapter jobs (~26+ images)
   const keepaliveTimer = setInterval(() => {
@@ -1131,12 +1237,19 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         { tab: { id: sourceTabId, url: pageUrl } }
       );
     } catch (err) {
+      appendDebugLog('BATCH_ERR', `batch=${batchIndex + 1}/${totalBatches} n=${validItems.length} err=${err?.message || err}`);
       console.warn(`[NovelLens] Batch (${validItems.length} imgs) error:`, err?.message || err);
     }
 
     if (job.abort || batchRes?.aborted) return [];
 
     const parsedList = Array.isArray(batchRes?.images) ? batchRes.images : [];
+    const totalRegions = parsedList.reduce((s, x) => s + (x.regions?.length || 0), 0);
+    appendDebugLog(
+      'BATCH_RES',
+      `batch=${batchIndex + 1}/${totalBatches} n=${validItems.length} parsedImgs=${parsedList.length} regions=${totalRegions} rawLen=${batchRes?.rawText?.length || 0}`
+    );
+
     if (parsedList.length > 0) {
       return validItems.map((entry, idx) => {
         const match = parsedList.find((p) => p.imageIndex === idx) || parsedList[idx];
@@ -1151,6 +1264,10 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 
     // Batch failed or returned empty/refused response -> Smart Split Fallback!
     if (validItems.length > 1) {
+      appendDebugLog(
+        'SPLIT_FALLBACK',
+        `batch=${batchIndex + 1}/${totalBatches} splitting ${validItems.length} imgs; rawSample=${String(batchRes?.rawText || '').slice(0, 120)}`
+      );
       const mid = Math.ceil(validItems.length / 2);
       const left = validItems.slice(0, mid);
       const right = validItems.slice(mid);
@@ -1462,6 +1579,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.SAVE_MANGA_CHAPTER_CACHE: {
         await saveMangaChapterCache(payload.url || sender?.tab?.url || '', payload.images || {});
         return { ok: true, data: { saved: true } };
+      }
+
+      case ACTIONS.GET_DEBUG_LOGS: {
+        const logs = await getDebugLogs();
+        return { ok: true, data: { logs } };
+      }
+
+      case ACTIONS.CLEAR_DEBUG_LOGS: {
+        await clearDebugLogs();
+        return { ok: true, data: { cleared: true } };
       }
 
       case ACTIONS.PULL_GEMINI_ULTRA_TRANSLATION: {
