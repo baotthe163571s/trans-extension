@@ -374,11 +374,15 @@ async function readGeminiSnapshot(tabId) {
             : Array.from(document.querySelectorAll('.model-response-text, .markdown'));
         const count = list.length;
         let text = '';
+        let codeBlocks = [];
         if (count > 0) {
           const latest = list[count - 1];
           const md =
             latest.querySelector('.markdown, .model-response-text, message-content') || latest;
           text = (md.innerText || '').trim();
+          codeBlocks = Array.from(latest.querySelectorAll('pre code, code-block code'))
+            .map((el) => (el.innerText || el.textContent || '').trim())
+            .filter(Boolean);
         }
         const generating = Boolean(
           document.querySelector('button[aria-label*="Stop"]') ||
@@ -389,12 +393,12 @@ async function readGeminiSnapshot(tabId) {
             document.querySelector('button.stop, .stop-icon, mat-icon[fonticon="stop"]') ||
             document.querySelector('model-response:last-of-type .thinking-indicator, model-response:last-of-type mat-progress-bar')
         );
-        return { ok: true, count, text, generating };
+        return { ok: true, count, text, codeBlocks, generating };
       }
     });
-    return res?.[0]?.result || { ok: false, count: 0, text: '', generating: false };
+    return res?.[0]?.result || { ok: false, count: 0, text: '', codeBlocks: [], generating: false };
   } catch (err) {
-    return { ok: false, count: 0, text: '', generating: false, error: err?.message };
+    return { ok: false, count: 0, text: '', codeBlocks: [], generating: false, error: err?.message };
   }
 }
 
@@ -917,10 +921,10 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
     }
 
     // Fast early-exit for Manga JSON: as soon as generation stops AND valid JSON parses cleanly, return immediately!
-    if (expectMangaJson && !snap.generating && snap.text.includes('}')) {
-      const parsed = parseMangaBatchResponse(snap.text, expectedImageCount);
+    if (expectMangaJson && !snap.generating && (snap.text.includes('}') || (snap.codeBlocks && snap.codeBlocks.length > 0))) {
+      const parsed = parseMangaBatchResponse(snap.text, expectedImageCount, snap.codeBlocks);
       if (parsed.length > 0) {
-        return { ok: true, text: snap.text, parsed };
+        return { ok: true, text: snap.text, codeBlocks: snap.codeBlocks, parsed };
       }
     }
 
@@ -932,7 +936,7 @@ async function waitForGeminiCompleteResponse(geminiTabId, prevCount, { timeoutMs
       // Require 6 stable ticks (~2.7s) for non-JSON responses so brief tab-switch render pauses never cut off generation
       const requiredTicks = expectMangaJson ? 6 : 3;
       if (stableTicks >= requiredTicks) {
-        return { ok: true, text: snap.text };
+        return { ok: true, text: snap.text, codeBlocks: snap.codeBlocks };
       }
     }
   }
@@ -1018,7 +1022,8 @@ async function handleTranslateMangaBatchUltra(payload = {}, sender = null) {
     throw new Error(waitRes.error || 'Gemini không trả về dữ liệu bản dịch ảnh.');
   }
 
-  const parsedImages = waitRes.parsed || parseMangaBatchResponse(waitRes.text, imageDataUrls.length);
+  const parsedImages =
+    waitRes.parsed || parseMangaBatchResponse(waitRes.text, imageDataUrls.length, waitRes.codeBlocks);
   return {
     images: parsedImages,
     rawText: waitRes.text,
@@ -1261,8 +1266,9 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       if (job.abort) break;
 
       const renderedItems = [];
+      const batchRegionCount = translatedItems.reduce((sum, it) => sum + (it.regions?.length || 0), 0);
       for (const item of translatedItems) {
-        if (item.ok) {
+        if (item.ok && batchRegionCount > 0) {
           cachedMap[item.src] = item.regions;
         }
         job.translatedRegions += item.regions.length;
@@ -1271,8 +1277,10 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 
       job.done += batchUrls.length;
 
-      // Save incremental chapter cache
-      saveMangaChapterCache(pageUrl, cachedMap).catch(() => {});
+      // Save incremental chapter cache only when we have actual translated regions
+      if (job.translatedRegions > 0) {
+        saveMangaChapterCache(pageUrl, cachedMap).catch(() => {});
+      }
 
       notifyTab({
         items: renderedItems,

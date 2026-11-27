@@ -113,3 +113,22 @@ test('parseMangaBatchResponse parses markdown-fenced multi-image JSON with float
   assert.equal(parsed[0].regions[1].kind, 'thought');
   assert.equal(parsed[1].regions.length, 0);
 });
+
+test('parseMangaBatchResponse merges separate DOM codeBlocks and accepts box2d/translation aliases', () => {
+  const codeBlocks = [
+    JSON.stringify({
+      regions: [{ box2d: [100, 200, 300, 500], translation: 'Đi thôi!', kind: 'speech' }]
+    }),
+    JSON.stringify({
+      regions: [{ bbox: { ymin: 50, xmin: 60, ymax: 180, xmax: 400 }, vi: 'Cẩn thận!', kind: 'thought' }]
+    })
+  ];
+
+  const parsed = parseMangaBatchResponse('JSON\nCopy code\n...', 2, codeBlocks);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].imageIndex, 0);
+  assert.equal(parsed[0].regions[0].translatedText, 'Đi thôi!');
+  assert.equal(parsed[1].imageIndex, 1);
+  assert.equal(parsed[1].regions[0].translatedText, 'Cẩn thận!');
+  assert.deepEqual(parsed[1].regions[0].box_2d, [50, 60, 180, 400]);
+});

@@ -150,25 +150,118 @@ export class MangaTranslatorPipeline {
 
 /**
  * Resiliently extracts per-image regions from Gemini Web Vision JSON output.
- * Handles markdown code fences, prose wrappers, and single-image arrays.
+ * Handles clean DOM codeBlocks, markdown code fences, multiple JSON blocks,
+ * prose wrappers, single-image arrays, and common field-name aliases.
  */
-export function parseMangaBatchResponse(rawText, expectedImageCount = 1) {
-  if (!rawText || typeof rawText !== 'string') return [];
-
-  let candidate = rawText.trim();
-  const fenceMatch = candidate.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch) {
-    candidate = fenceMatch[1].trim();
-  }
-
+export function parseMangaBatchResponse(rawText, expectedImageCount = 1, codeBlocks = []) {
   const tryParse = (str) => {
+    if (!str || typeof str !== 'string') return null;
     try {
-      return JSON.parse(str);
+      return JSON.parse(str.trim());
     } catch {
       return null;
     }
   };
 
+  const sanitizeRegion = (r) => {
+    if (!r || typeof r !== 'object') return null;
+    const rawBox = r.box_2d || r.box2d || r.bbox || r.box;
+    let box = null;
+    if (Array.isArray(rawBox) && rawBox.length === 4) {
+      box = rawBox.map((n) => Math.max(0, Math.min(1000, Number(n) || 0)));
+    } else if (rawBox && typeof rawBox === 'object' && 'ymin' in rawBox && 'xmin' in rawBox) {
+      box = [rawBox.ymin, rawBox.xmin, rawBox.ymax, rawBox.xmax].map((n) =>
+        Math.max(0, Math.min(1000, Number(n) || 0))
+      );
+    }
+    if (!box) return null;
+
+    const translatedText = String(
+      r.translatedText || r.translated || r.translation || r.vi || r.text || ''
+    ).trim();
+    if (!translatedText) return null;
+
+    return {
+      box_2d: box,
+      originalText: String(r.originalText || r.original || r.sourceText || '').trim(),
+      translatedText,
+      kind: ['speech', 'thought', 'narration', 'floating', 'sfx'].includes(r.kind)
+        ? r.kind
+        : 'speech'
+    };
+  };
+
+  const normalizeParsed = (parsed) => {
+    if (!parsed) return [];
+    // Format 1: { images: [{ imageIndex, regions: [...] }] }
+    if (Array.isArray(parsed.images)) {
+      return parsed.images.map((item, idx) => ({
+        imageIndex: typeof item?.imageIndex === 'number' ? item.imageIndex : idx,
+        regions: Array.isArray(item?.regions) ? item.regions.map(sanitizeRegion).filter(Boolean) : []
+      }));
+    }
+    // Format 2: { regions: [...] } (single image object)
+    if (Array.isArray(parsed.regions)) {
+      return [
+        {
+          imageIndex: typeof parsed.imageIndex === 'number' ? parsed.imageIndex : 0,
+          regions: parsed.regions.map(sanitizeRegion).filter(Boolean)
+        }
+      ];
+    }
+    // Format 3: top-level array of image objects OR flat array of regions
+    if (Array.isArray(parsed)) {
+      if (parsed.length > 0 && Array.isArray(parsed[0]?.regions)) {
+        return parsed.map((item, idx) => ({
+          imageIndex: typeof item?.imageIndex === 'number' ? item.imageIndex : idx,
+          regions: item.regions.map(sanitizeRegion).filter(Boolean)
+        }));
+      }
+      const flatRegions = parsed.map(sanitizeRegion).filter(Boolean);
+      if (flatRegions.length > 0 && expectedImageCount >= 1) {
+        return [{ imageIndex: 0, regions: flatRegions }];
+      }
+    }
+    return [];
+  };
+
+  // Priority 1: Try clean DOM <pre><code> blocks extracted directly from Gemini response
+  if (Array.isArray(codeBlocks) && codeBlocks.length > 0) {
+    const merged = [];
+    for (let i = 0; i < codeBlocks.length; i++) {
+      const p = tryParse(codeBlocks[i]);
+      const norm = normalizeParsed(p);
+      if (norm.length > 0) {
+        // If Gemini emitted 1 separate JSON block per image, keep incrementing imageIndex
+        if (norm.length === 1 && codeBlocks.length > 1 && norm[0].imageIndex === 0 && merged.length > 0) {
+          norm[0].imageIndex = merged.length;
+        }
+        merged.push(...norm);
+      }
+    }
+    if (merged.length > 0) return merged;
+  }
+
+  if (!rawText || typeof rawText !== 'string') return [];
+
+  // Priority 2: Extract all markdown ```json ... ``` fenced blocks
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  const fencedMerged = [];
+  let m;
+  while ((m = fenceRegex.exec(rawText)) !== null) {
+    const p = tryParse(m[1]);
+    const norm = normalizeParsed(p);
+    if (norm.length > 0) {
+      if (norm.length === 1 && fencedMerged.length > 0 && norm[0].imageIndex === 0) {
+        norm[0].imageIndex = fencedMerged.length;
+      }
+      fencedMerged.push(...norm);
+    }
+  }
+  if (fencedMerged.length > 0) return fencedMerged;
+
+  // Priority 3: Direct or brace/bracket-sliced JSON from rawText
+  const candidate = rawText.trim();
   let parsed = tryParse(candidate);
   if (!parsed) {
     const firstBrace = candidate.indexOf('{');
@@ -184,57 +277,6 @@ export function parseMangaBatchResponse(rawText, expectedImageCount = 1) {
       parsed = tryParse(candidate.slice(firstBracket, lastBracket + 1));
     }
   }
-  if (!parsed) return [];
 
-  const sanitizeRegion = (r) => {
-    if (!r || !Array.isArray(r.box_2d) || r.box_2d.length !== 4) return null;
-    const translatedText = String(r.translatedText || r.translated || r.text || '').trim();
-    if (!translatedText) return null;
-    return {
-      box_2d: r.box_2d.map((n) => Math.max(0, Math.min(1000, Number(n) || 0))),
-      originalText: String(r.originalText || r.original || '').trim(),
-      translatedText,
-      kind: ['speech', 'thought', 'narration', 'floating', 'sfx'].includes(r.kind)
-        ? r.kind
-        : 'speech'
-    };
-  };
-
-  // Format 1: { images: [{ imageIndex, regions: [...] }] }
-  if (Array.isArray(parsed.images)) {
-    return parsed.images.map((item, idx) => ({
-      imageIndex: typeof item?.imageIndex === 'number' ? item.imageIndex : idx,
-      regions: Array.isArray(item?.regions) ? item.regions.map(sanitizeRegion).filter(Boolean) : []
-    }));
-  }
-
-  // Format 2: { regions: [...] } (single image fallback)
-  if (Array.isArray(parsed.regions)) {
-    return [
-      {
-        imageIndex: 0,
-        regions: parsed.regions.map(sanitizeRegion).filter(Boolean)
-      }
-    ];
-  }
-
-  // Format 3: top-level array of image objects OR flat array of regions
-  if (Array.isArray(parsed)) {
-    if (parsed.length > 0 && Array.isArray(parsed[0]?.regions)) {
-      return parsed.map((item, idx) => ({
-        imageIndex: typeof item?.imageIndex === 'number' ? item.imageIndex : idx,
-        regions: item.regions.map(sanitizeRegion).filter(Boolean)
-      }));
-    }
-    if (expectedImageCount === 1) {
-      return [
-        {
-          imageIndex: 0,
-          regions: parsed.map(sanitizeRegion).filter(Boolean)
-        }
-      ];
-    }
-  }
-
-  return [];
+  return normalizeParsed(parsed);
 }
