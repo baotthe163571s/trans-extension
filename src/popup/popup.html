@@ -326,6 +326,37 @@
             <input type="checkbox" id="chkMangaFloatingToolbar" />
             <span>Hiện thanh công cụ nổi trên trang truyện tranh</span>
           </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">🗄️ MySQL Database (Đắp trực tiếp)</span>
+            <span class="badge-optional">Local DB</span>
+          </div>
+
+          <label class="switch-row" for="chkMangaDbSync">
+            <span class="switch-label">Trùng truyện + chapter + web → đắp DB luôn</span>
+            <span class="switch">
+              <input type="checkbox" id="chkMangaDbSync" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <div class="field mt-8">
+            <label for="mangaDbApiUrlInput">Địa chỉ Local MySQL Bridge Server</label>
+            <div class="input-row">
+              <input
+                type="text"
+                id="mangaDbApiUrlInput"
+                class="text-input"
+                placeholder="http://localhost:3845"
+              />
+              <button id="btnTestMangaDb" type="button" class="btn btn-accent small-btn">
+                Kiểm tra DB
+              </button>
+            </div>
+          </div>
+          <div id="mangaDbStatus" class="inline-status hidden"></div>
 
           <div class="input-row mt-10">
             <button id="btnSaveMangaSettings" type="button" class="btn btn-primary flex-1">
@@ -639,6 +670,40 @@
               <span class="switch-slider"></span>
             </span>
           </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">🗄️ MySQL Database (Lưu &amp; Đắp trực tiếp)</span>
+            <span class="badge-optional">Local DB</span>
+          </div>
+          <p class="muted small-text">
+            Tự động lưu truyện chữ &amp; truyện tranh vào MySQL cục bộ. Khi trùng <strong>tên truyện + chapter + trang web</strong> sẽ đắp trực tiếp không cần gọi AI.
+          </p>
+
+          <label class="switch-row mt-8" for="chkDbSync">
+            <span class="switch-label">Bật đồng bộ &amp; đắp trực tiếp từ MySQL DB</span>
+            <span class="switch">
+              <input type="checkbox" id="chkDbSync" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <div class="field mt-8">
+            <label for="dbApiUrlInput">Địa chỉ Local MySQL Bridge Server</label>
+            <div class="input-row">
+              <input
+                type="text"
+                id="dbApiUrlInput"
+                class="text-input"
+                placeholder="http://localhost:3845"
+              />
+              <button id="btnTestDb" type="button" class="btn btn-accent small-btn">
+                Kiểm tra DB
+              </button>
+            </div>
+          </div>
+          <div id="dbSettingsStatus" class="inline-status hidden"></div>
         </div>
 
         <div class="card">

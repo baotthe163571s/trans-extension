@@ -120,7 +120,10 @@ export const DEFAULT_SETTINGS = {
   mangaAutoTranslateGemini: true,
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,
-  mangaGrayscaleForAi: true
+  mangaGrayscaleForAi: true,
+  // Local MySQL Database Cache & Sync (via local Bridge Server)
+  dbSyncEnabled: true,
+  dbApiUrl: 'http://localhost:3845'
 };
 
 export const STORAGE_KEYS = {
@@ -156,6 +159,9 @@ export const ACTIONS = {
   GET_MANGA_JOB_STATUS: 'GET_MANGA_JOB_STATUS',
   GET_MANGA_CHAPTER_CACHE: 'GET_MANGA_CHAPTER_CACHE',
   SAVE_MANGA_CHAPTER_CACHE: 'SAVE_MANGA_CHAPTER_CACHE',
+  DB_TEST_CONNECTION: 'DB_TEST_CONNECTION',
+  DB_LOOKUP_CHAPTER: 'DB_LOOKUP_CHAPTER',
+  DB_SAVE_CHAPTER: 'DB_SAVE_CHAPTER',
   GET_DEBUG_LOGS: 'GET_DEBUG_LOGS',
   CLEAR_DEBUG_LOGS: 'CLEAR_DEBUG_LOGS',
 

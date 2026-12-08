@@ -36,6 +36,18 @@ import {
   remapSliceRegionsToFullImage,
   deduplicateOverlappingRegions
 } from '../manga/slicer.js';
+import {
+  checkDbHealth,
+  lookupChapterInDb,
+  saveChapterToDb
+} from '../shared/db-client.js';
+import {
+  extractStoryMetadata,
+  buildNovelOverlayPayload,
+  matchNovelOverlayToItems,
+  buildMangaOverlayPayload,
+  matchMangaOverlayToImages
+} from '../shared/story-metadata.js';
 
 // Register right-click context menus on install/update
 chrome.runtime.onInstalled.addListener(() => {
@@ -730,7 +742,12 @@ async function setMangaFetchRefererRule(pageUrl) {
           },
           condition: {
             initiatorDomains: [chrome.runtime.id],
-            excludedRequestDomains: ['generativelanguage.googleapis.com', 'gemini.google.com'],
+            excludedRequestDomains: [
+              'generativelanguage.googleapis.com',
+              'gemini.google.com',
+              'localhost',
+              '127.0.0.1'
+            ],
             resourceTypes: ['xmlhttprequest', 'other', 'image']
           }
         }
@@ -1587,11 +1604,70 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     return nonBlankEntries.map((e) => ({ src: e.src, dataUrl: null, regions: [], ok: false }));
   };
 
+  const storyMeta = extractStoryMetadata({
+    pageUrl,
+    pageTitle: payload.pageTitle || '',
+    activeNovel,
+    isSiteBound: Boolean(state?.isSiteBound),
+    readerType: 'manga',
+    domHints: payload.domHints || {}
+  });
+  const dbEnabled = settings.dbSyncEnabled !== false;
+
   try {
     // Ensure Referer header rule is active for hotlink-protected CDNs (webtoons.com, comic.naver.com, etc.)
     await setMangaFetchRefererRule(pageUrl);
 
-    // 1. Check 5-chapter LRU cache first
+    // 0. Check local MySQL DB first by (story_name + chapter + website + story_type='manga').
+    // If matched -> overlay directly onto page immediately (0 Gemini calls)!
+    if (!payload.forceFresh && dbEnabled && storyMeta.isValid) {
+      const dbRes = await lookupChapterInDb(settings.dbApiUrl, storyMeta);
+      if (dbRes.found && dbRes.chapter && !job.abort) {
+        const { regionsBySrc, totalRegions } = matchMangaOverlayToImages(dbRes.chapter, imageUrls);
+        if (totalRegions > 0) {
+          const withBitmaps = await Promise.all(
+            imageUrls.map(async (src) => {
+              const regions = Array.isArray(regionsBySrc[src]) ? regionsBySrc[src] : [];
+              if (regions.length === 0) return { src, dataUrl: null, regions: [] };
+              try {
+                const fetched = await fetchImageAsDataUrl(src, {
+                  maxWidth: 960,
+                  quality: 0.82,
+                  pageUrl
+                });
+                return { src, dataUrl: fetched.dataUrl, regions };
+              } catch {
+                return { src, dataUrl: null, regions };
+              }
+            })
+          );
+          job.done = job.total;
+          job.translatedRegions = totalRegions;
+          appendDebugLog(
+            'DB_HIT_MANGA',
+            `${storyMeta.storyName} | ch.${storyMeta.chapter} | ${storyMeta.website} (${totalRegions} regions)`
+          );
+          notifyTab({
+            items: withBitmaps,
+            maskMode,
+            done: job.done,
+            total: job.total,
+            translatedRegions: job.translatedRegions,
+            fromDb: true,
+            dbMeta: storyMeta,
+            finished: true
+          });
+          return;
+        }
+      }
+    }
+
+    // Silent DB-only probe on chapter navigation: exit quietly if not in DB
+    if (payload.dbOnly) {
+      return;
+    }
+
+    // 1. Check 5-chapter LRU cache next
     const cachedMap = {};
     if (!payload.forceFresh) {
       const cacheEntry = await getMangaChapterCache(pageUrl).catch(() => null);
@@ -1638,6 +1714,17 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         finished: pendingUrls.length === 0
       });
       if (pendingUrls.length === 0) {
+        // Backfill MySQL DB silently if chapter existed in local LRU cache but wasn't in DB yet
+        if (dbEnabled && storyMeta.isValid && job.translatedRegions > 0) {
+          const { content, overlayData } = buildMangaOverlayPayload(imageUrls, cachedMap);
+          saveChapterToDb(settings.dbApiUrl, {
+            ...storyMeta,
+            content,
+            overlayData,
+            sourceLang: settings.mangaSourceLang || 'auto',
+            targetLang: settings.mangaTargetLang || 'vi'
+          }).catch(() => {});
+        }
         return;
       }
     }
@@ -1708,6 +1795,48 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       });
     }
 
+    // 3. Persist completed manga chapter translation to local MySQL DB
+    if (!job.abort && job.translatedRegions > 0 && dbEnabled && storyMeta.isValid) {
+      let saveUrls = imageUrls;
+      let saveRegionsMap = cachedMap;
+
+      // For right-click single image retry, merge with existing DB record instead of overwriting other pages
+      if (isSingleImageRetry) {
+        const existingDb = await lookupChapterInDb(settings.dbApiUrl, storyMeta).catch(() => null);
+        const existingImages = existingDb?.chapter?.overlay_data?.images;
+        if (Array.isArray(existingImages) && existingImages.length > 0) {
+          saveUrls = existingImages.map((im) => im.src);
+          const merged = {};
+          for (const im of existingImages) {
+            merged[im.src] = im.regions || [];
+          }
+          for (const [src, regs] of Object.entries(cachedMap)) {
+            if (!saveUrls.includes(src)) saveUrls.push(src);
+            merged[src] = regs;
+          }
+          saveRegionsMap = merged;
+        }
+      }
+
+      const { content, overlayData } = buildMangaOverlayPayload(saveUrls, saveRegionsMap);
+      saveChapterToDb(settings.dbApiUrl, {
+        ...storyMeta,
+        content,
+        overlayData,
+        sourceLang: settings.mangaSourceLang || 'auto',
+        targetLang: settings.mangaTargetLang || 'vi'
+      })
+        .then((res) => {
+          if (res?.saved) {
+            appendDebugLog(
+              'DB_SAVE_MANGA',
+              `${storyMeta.storyName} | ch.${storyMeta.chapter} | ${storyMeta.website} (id=${res.id})`
+            );
+          }
+        })
+        .catch(() => {});
+    }
+
     if (!job.abort && totalFetchedOk === 0 && pendingUrls.length > 0) {
       const msg = `Không tải được ảnh nào trên trang này (${lastFetchError || 'bị chặn truy cập ảnh'}).`;
       appendDebugLog('JOB_FAIL_FETCH', msg);
@@ -1742,6 +1871,109 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     clearInterval(keepaliveTimer);
     job.running = false;
   }
+}
+
+async function handleDbLookupChapter(payload = {}, sender = null) {
+  const pageUrl = payload.pageUrl || sender?.tab?.url || '';
+  const state = await resolveNovelForUrl(pageUrl);
+  const { settings, activeNovel, isSiteBound } = state;
+  if (settings.dbSyncEnabled === false) {
+    return { found: false, disabled: true };
+  }
+
+  const readerType = payload.readerType || (settings.readerType === 'manga' ? 'manga' : 'novel');
+  const meta = extractStoryMetadata({
+    pageUrl,
+    pageTitle: payload.pageTitle || '',
+    activeNovel,
+    isSiteBound,
+    readerType,
+    domHints: payload.domHints || {}
+  });
+
+  if (!meta.isValid) {
+    return { found: false, meta };
+  }
+
+  const dbRes = await lookupChapterInDb(settings.dbApiUrl, meta);
+  if (!dbRes.found || !dbRes.chapter) {
+    return { found: false, offline: Boolean(dbRes.offline), meta };
+  }
+
+  if (meta.storyType === 'novel' && Array.isArray(payload.paragraphs)) {
+    const { translationsByIndex, matchedCount } = matchNovelOverlayToItems(
+      dbRes.chapter,
+      payload.paragraphs
+    );
+    if (matchedCount > 0) {
+      appendDebugLog(
+        'DB_HIT_NOVEL',
+        `${meta.storyName} | ch.${meta.chapter} | ${meta.website} (${matchedCount}/${payload.paragraphs.length} đoạn)`
+      );
+      return {
+        found: true,
+        translationsByIndex,
+        matchedCount,
+        meta,
+        savedAt: dbRes.chapter.saved_at || null
+      };
+    }
+    return { found: false, meta };
+  }
+
+  return { found: true, chapter: dbRes.chapter, meta };
+}
+
+async function handleDbSaveChapter(payload = {}, sender = null) {
+  const pageUrl = payload.pageUrl || sender?.tab?.url || '';
+  const state = await resolveNovelForUrl(pageUrl);
+  const { settings, activeNovel, isSiteBound } = state;
+  if (settings.dbSyncEnabled === false) {
+    return { saved: false, disabled: true };
+  }
+
+  const readerType = payload.readerType || (settings.readerType === 'manga' ? 'manga' : 'novel');
+  const meta = extractStoryMetadata({
+    pageUrl,
+    pageTitle: payload.pageTitle || '',
+    activeNovel,
+    isSiteBound,
+    readerType,
+    domHints: payload.domHints || {}
+  });
+
+  if (!meta.isValid) {
+    return { saved: false, skipped: true, meta };
+  }
+
+  let content = typeof payload.content === 'string' ? payload.content.trim() : '';
+  let overlayData = payload.overlayData || null;
+
+  if (meta.storyType === 'novel' && Array.isArray(payload.paragraphs) && payload.paragraphs.length > 0) {
+    const built = buildNovelOverlayPayload(payload.paragraphs);
+    content = built.content;
+    overlayData = built.overlayData;
+  }
+
+  if (!content) {
+    return { saved: false, skipped: true, meta };
+  }
+
+  const res = await saveChapterToDb(settings.dbApiUrl, {
+    ...meta,
+    content,
+    overlayData,
+    sourceLang: payload.sourceLang || (meta.storyType === 'manga' ? settings.mangaSourceLang : settings.sourceLang) || 'auto',
+    targetLang: payload.targetLang || (meta.storyType === 'manga' ? settings.mangaTargetLang : settings.targetLang) || 'vi'
+  });
+
+  if (res.saved) {
+    appendDebugLog(
+      'DB_SAVE_NOVEL',
+      `${meta.storyName} | ch.${meta.chapter} | ${meta.website} (id=${res.id})`
+    );
+  }
+  return { ...res, meta };
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -1891,6 +2123,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.SAVE_MANGA_CHAPTER_CACHE: {
         await saveMangaChapterCache(payload.url || sender?.tab?.url || '', payload.images || {});
         return { ok: true, data: { saved: true } };
+      }
+
+      case ACTIONS.DB_TEST_CONNECTION: {
+        const settings = await getSettings();
+        const apiUrl = payload.dbApiUrl || settings.dbApiUrl;
+        const info = await checkDbHealth(apiUrl);
+        return { ok: true, data: info };
+      }
+
+      case ACTIONS.DB_LOOKUP_CHAPTER: {
+        const result = await handleDbLookupChapter(payload, sender);
+        return { ok: true, data: result };
+      }
+
+      case ACTIONS.DB_SAVE_CHAPTER: {
+        const result = await handleDbSaveChapter(payload, sender);
+        return { ok: true, data: result };
       }
 
       case ACTIONS.GET_DEBUG_LOGS: {

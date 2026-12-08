@@ -337,10 +337,13 @@ function renderState() {
   if ($('mangaResetEveryInput')) $('mangaResetEveryInput').value = settings.mangaResetEvery || 4;
   if ($('chkMangaHideGemini')) $('chkMangaHideGemini').checked = settings.mangaHideAfterFirst !== false;
   if ($('chkMangaCompactPrompt')) $('chkMangaCompactPrompt').checked = Boolean(settings.mangaCompactPrompt);
+  if ($('chkMangaGrayscaleAi')) $('chkMangaGrayscaleAi').checked = settings.mangaGrayscaleForAi !== false;
   if ($('chkMangaAutoDetectNav')) $('chkMangaAutoDetectNav').checked = settings.mangaAutoDetectNav !== false;
   if ($('chkMangaAutoTranslateGemini')) $('chkMangaAutoTranslateGemini').checked = Boolean(settings.mangaAutoTranslateGemini);
   if ($('chkMangaAutoDisableDomain')) $('chkMangaAutoDisableDomain').checked = settings.mangaAutoDisableOnDomainChange !== false;
   if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
+  if ($('chkMangaDbSync')) $('chkMangaDbSync').checked = settings.dbSyncEnabled !== false;
+  if ($('mangaDbApiUrlInput')) $('mangaDbApiUrlInput').value = settings.dbApiUrl || 'http://localhost:3845';
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -360,6 +363,8 @@ function renderState() {
   $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
   $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
   $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
+  if ($('chkDbSync')) $('chkDbSync').checked = settings.dbSyncEnabled !== false;
+  if ($('dbApiUrlInput')) $('dbApiUrlInput').value = settings.dbApiUrl || 'http://localhost:3845';
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -408,7 +413,11 @@ async function loadState() {
         if (st.translating) {
           setPageStatus(`Đang dịch ${st.progress?.done || 0}/${st.progress?.total || 0} đoạn...`);
         } else if (st.isShowingTranslation) {
-          setPageStatus(`Đã dịch ${st.translatedCount} đoạn trên trang này.`);
+          setPageStatus(
+            st.lastTranslationSource === 'db'
+              ? `⚡ Đã đắp trực tiếp ${st.translatedCount} đoạn từ MySQL DB (0 gọi AI)!`
+              : `Đã dịch ${st.translatedCount} đoạn trên trang này.`
+          );
         }
 
         if ($('mangaImageCountBadge')) {
@@ -422,7 +431,11 @@ async function loadState() {
             `⏳ Đang dịch ảnh ${st.mangaProgress?.done || 0}/${st.mangaProgress?.total || 0}...`
           );
         } else if (st.renderedImages > 0) {
-          setMangaStatus(`✓ Đã đắp lớp dịch lên ${st.renderedImages} ảnh trong chapter này.`);
+          setMangaStatus(
+            st.lastTranslationSource === 'db'
+              ? `⚡ Đã đắp trực tiếp ${st.renderedImages} ảnh từ MySQL DB (0 gọi AI)!`
+              : `✓ Đã đắp lớp dịch lên ${st.renderedImages} ảnh trong chapter này.`
+          );
         }
       }
     } catch {
@@ -547,6 +560,33 @@ function wireEvents() {
     await sendBg(ACTIONS.SAVE_SETTINGS, { mangaTranslateSfx: Boolean(e.target.checked) });
   });
 
+  const testDbConnection = async (urlInputId, statusElId) => {
+    const dbApiUrl = $(urlInputId)?.value.trim() || 'http://localhost:3845';
+    showInlineStatus($(statusElId), 'Đang kiểm tra kết nối Local MySQL Server...');
+    try {
+      const res = await sendBg(ACTIONS.DB_TEST_CONNECTION, { dbApiUrl });
+      const c = res?.counts || {};
+      showInlineStatus(
+        $(statusElId),
+        `✓ Đã kết nối "${res?.database || 'novellens_db'}" (${c.chapters || 0} chap: ${c.manga || 0} truyện tranh, ${c.novel || 0} truyện chữ; ${c.users || 0} tài khoản).`,
+        'ok'
+      );
+    } catch (err) {
+      showInlineStatus(
+        $(statusElId),
+        `${err.message} (Hãy chạy server/npm start sau khi tạo DB trong MySQL Workbench)`,
+        'error'
+      );
+    }
+  };
+
+  $('btnTestMangaDb')?.addEventListener('click', () =>
+    testDbConnection('mangaDbApiUrlInput', 'mangaDbStatus')
+  );
+  $('btnTestDb')?.addEventListener('click', () =>
+    testDbConnection('dbApiUrlInput', 'dbSettingsStatus')
+  );
+
   $('btnSaveMangaSettings')?.addEventListener('click', async () => {
     try {
       const gemUrl = $('mangaGemUrlInput').value.trim() || 'https://gemini.google.com/app';
@@ -562,7 +602,9 @@ function wireEvents() {
         mangaAutoDetectNav: $('chkMangaAutoDetectNav').checked,
         mangaAutoTranslateGemini: $('chkMangaAutoTranslateGemini').checked,
         mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
-        mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked
+        mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked,
+        dbSyncEnabled: $('chkMangaDbSync') ? $('chkMangaDbSync').checked : true,
+        dbApiUrl: $('mangaDbApiUrlInput')?.value.trim() || 'http://localhost:3845'
       });
       await loadState();
       showInlineStatus($('mangaSettingsStatus'), '✓ Đã lưu cài đặt Truyện Tranh!', 'ok');
@@ -954,14 +996,26 @@ function wireEvents() {
   });
 
   $('btnSendGeminiUltra').addEventListener('click', async () => {
-    setPageStatus('Đang trích xuất chương & copy vào clipboard...');
+    setPageStatus('Đang kiểm tra MySQL DB & trích xuất chương...');
     try {
       const res = await sendToActiveTab({
         action: ACTIONS.CONTENT_EXTRACT_FOR_GEMINI_ULTRA,
         fromPopup: true
       });
-      if (!res?.ok || !res?.data?.ok || !res?.data?.fullText) {
+      if (!res?.ok || !res?.data?.ok) {
         throw new Error(res?.error || res?.data?.error || 'Không trích xuất được chương truyện.');
+      }
+
+      // Direct overlay hit from local MySQL DB -> done immediately (0 Gemini calls!)
+      if (res.data.fromDb) {
+        setPageStatus(
+          `⚡ Đã đắp trực tiếp ${res.data.applied || res.data.count}/${res.data.count} đoạn từ MySQL DB (0 gọi AI)!`
+        );
+        return;
+      }
+
+      if (!res.data.fullText) {
+        throw new Error('Không trích xuất được nội dung chương truyện.');
       }
 
       // Copy while Popup has active window focus (guaranteed to work in Chrome as backup)
@@ -1083,6 +1137,8 @@ function wireEvents() {
         autoTranslateGemini: autoGemini,
         autoTranslateApi: autoApi,
         autoDisableOnDomainChange: $('chkAutoDisableDomain').checked,
+        dbSyncEnabled: $('chkDbSync') ? $('chkDbSync').checked : true,
+        dbApiUrl: $('dbApiUrlInput')?.value.trim() || 'http://localhost:3845',
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,

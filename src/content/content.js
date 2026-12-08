@@ -20,6 +20,8 @@
     STOP_MANGA_CHAPTER_JOB: 'STOP_MANGA_CHAPTER_JOB',
     GET_MANGA_CHAPTER_CACHE: 'GET_MANGA_CHAPTER_CACHE',
     SAVE_MANGA_CHAPTER_CACHE: 'SAVE_MANGA_CHAPTER_CACHE',
+    DB_LOOKUP_CHAPTER: 'DB_LOOKUP_CHAPTER',
+    DB_SAVE_CHAPTER: 'DB_SAVE_CHAPTER',
     CONTENT_PING: 'CONTENT_PING',
     CONTENT_GET_STATUS: 'CONTENT_GET_STATUS',
     CONTENT_START_TRANSLATE: 'CONTENT_START_TRANSLATE',
@@ -49,6 +51,8 @@
   let lastProgress = { done: 0, total: 0 };
   let lastError = '';
   let cachedState = null;
+  let lastTranslationSource = ''; // '' | 'db' | 'cache' | 'ai'
+  let lastUltraWasPartial = false;
 
   function sendBackgroundMessage(action, payload = {}) {
     return new Promise((resolve, reject) => {
@@ -124,6 +128,98 @@
     }
   }
 
+  function getPageHintsSafe() {
+    if (Extractor && typeof Extractor.extractPageHints === 'function') {
+      try {
+        return Extractor.extractPageHints();
+      } catch {
+        // fallback below
+      }
+    }
+    return { pageTitle: (document.title || '').trim() };
+  }
+
+  /**
+   * Queries local MySQL DB by (story_name + chapter + website + story_type='novel').
+   * If found -> immediately overlays saved translation onto the DOM (0 AI calls!).
+   */
+  async function tryApplyNovelFromDb(items, mode, { forceFresh = false, onlyUntranslated = false } = {}) {
+    if (forceFresh || onlyUntranslated || !Array.isArray(items) || items.length === 0) {
+      return { hit: false };
+    }
+    try {
+      const res = await sendBackgroundMessage(ACTIONS.DB_LOOKUP_CHAPTER, {
+        pageUrl: window.location.href,
+        pageTitle: document.title || '',
+        readerType: 'novel',
+        domHints: getPageHintsSafe(),
+        paragraphs: items.map((it, idx) => ({ index: idx, text: it.text }))
+      });
+
+      if (!res?.found || !res.translationsByIndex) {
+        return { hit: false };
+      }
+
+      let applied = 0;
+      for (let i = 0; i < items.length; i++) {
+        const translated = res.translationsByIndex[i];
+        if (translated) {
+          Renderer.renderTranslation(items[i].element, translated, mode);
+          applied++;
+        }
+      }
+
+      if (applied === 0) return { hit: false };
+
+      lastTranslationSource = 'db';
+      lastProgress = { done: applied, total: items.length };
+      Toolbar.update({
+        status: 'translated',
+        displayMode: mode,
+        progressText: `⚡ Đắp trực tiếp ${applied}/${items.length} đoạn từ MySQL DB (0 gọi AI)!`,
+        errorText: ''
+      });
+      return { hit: true, applied, total: items.length, meta: res.meta };
+    } catch {
+      return { hit: false };
+    }
+  }
+
+  /**
+   * Saves completed novel chapter paragraphs to local MySQL DB (non-blocking).
+   */
+  function saveNovelChapterToDb(items, translatedByIndex = {}, state = null) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    if (state?.settings?.dbSyncEnabled === false) return;
+
+    const paragraphs = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const rec = Renderer.getRecord ? Renderer.getRecord(item.element) : null;
+      const translated = translatedByIndex[i] || rec?.translatedText || '';
+      const original = rec?.originalText || item.text || '';
+      if (translated && translated.trim()) {
+        paragraphs.push({
+          index: i,
+          original,
+          translated: translated.trim()
+        });
+      }
+    }
+
+    if (paragraphs.length === 0) return;
+
+    sendBackgroundMessage(ACTIONS.DB_SAVE_CHAPTER, {
+      pageUrl: window.location.href,
+      pageTitle: document.title || '',
+      readerType: 'novel',
+      domHints: getPageHintsSafe(),
+      paragraphs,
+      sourceLang: state?.settings?.sourceLang || 'auto',
+      targetLang: state?.settings?.targetLang || 'vi'
+    }).catch(() => {});
+  }
+
   async function startTranslation({ forceFresh = false, overrideMode = null, onlyUntranslated = false } = {}) {
     if (translating) return;
 
@@ -147,13 +243,6 @@
       return;
     }
 
-    if (!settings.apiKey || !settings.apiKey.trim()) {
-      const msg = 'Chưa có Gemini API Key. Hãy mở biểu tượng NovelLens → Cài đặt để nhập API Key.';
-      lastError = msg;
-      Toolbar.update({ status: 'error', errorText: msg, expand: true });
-      return;
-    }
-
     if (forceFresh) {
       Renderer.restoreOriginal({ clearMemory: true });
     }
@@ -170,13 +259,29 @@
       return;
     }
 
+    // Check MySQL DB first (works even without API key when chapter already exists in DB!)
+    if (!onlyUntranslated && !forceFresh && settings.dbSyncEnabled !== false) {
+      const dbHit = await tryApplyNovelFromDb(items, mode);
+      if (dbHit.hit) return;
+    }
+
+    if (!settings.apiKey || !settings.apiKey.trim()) {
+      const msg = 'Chưa có Gemini API Key. Hãy mở biểu tượng NovelLens → Cài đặt để nhập API Key.';
+      lastError = msg;
+      Toolbar.update({ status: 'error', errorText: msg, expand: true });
+      return;
+    }
+
     translating = true;
     abortFlag = false;
     lastError = '';
+    lastTranslationSource = 'ai';
     lastProgress = { done: 0, total: items.length };
 
     const batches = chunkItems(items, settings.batchCharLimit || 3200, 30);
     const anchorContext = [];
+    const itemIndexById = new Map(items.map((it, idx) => [it.id, idx]));
+    const translatedByIndex = {};
 
     Toolbar.update({
       status: 'translating',
@@ -209,6 +314,10 @@
           const translated = map[item.id];
           if (translated) {
             Renderer.renderTranslation(item.element, translated, mode);
+            const idx = itemIndexById.get(item.id);
+            if (typeof idx === 'number') {
+              translatedByIndex[idx] = translated;
+            }
             if (anchorContext.length < 3) {
               anchorContext.push({ original: item.text, translated });
             }
@@ -255,6 +364,9 @@
           progressText: `Đã dừng tại ${lastProgress.done}/${lastProgress.total} đoạn.`
         });
       } else {
+        if (!onlyUntranslated && lastProgress.done > 0) {
+          saveNovelChapterToDb(items, translatedByIndex, state);
+        }
         Toolbar.update({
           status: 'translated',
           progressText: `Hoàn tất ${lastProgress.done}/${lastProgress.total} đoạn (nhấp đúp đoạn để xem câu gốc).`,
@@ -480,6 +592,10 @@
         errorText: ''
       });
     } else {
+      if (applied > 0 && !lastUltraWasPartial) {
+        lastTranslationSource = 'ai';
+        saveNovelChapterToDb(items, parsedMap, state);
+      }
       Toolbar.update({
         status: applied > 0 ? 'translated' : 'error',
         displayMode: mode,
@@ -527,6 +643,7 @@
       return { ok: false, error: msg };
     }
     lastUltraItems = items;
+    lastUltraWasPartial = Boolean(onlyUntranslated);
     lastAppliedUltraMap.clear();
     ultraSending = true;
     try {
@@ -535,6 +652,21 @@
       });
       cachedState = state;
       const { settings, activeNovel } = state;
+
+      // Check local MySQL DB first by (story_name + chapter + website):
+      // If found, overlay directly onto the page immediately without calling Gemini!
+      if (!onlyUntranslated && !forceFresh && settings?.dbSyncEnabled !== false) {
+        const dbHit = await tryApplyNovelFromDb(items, settings?.displayMode || 'replace');
+        if (dbHit.hit) {
+          return {
+            ok: true,
+            fromDb: true,
+            applied: dbHit.applied,
+            count: items.length,
+            meta: dbHit.meta
+          };
+        }
+      }
 
       const headerLines = [];
       const gemUrl = (settings?.geminiGemUrl || 'https://gemini.google.com/app').trim();
@@ -627,13 +759,14 @@
 
   let mangaSrcToElements = new Map();
 
-  async function startMangaChapterTranslation({ forceFresh = false } = {}) {
+  async function startMangaChapterTranslation({ forceFresh = false, dbOnly = false } = {}) {
     if (!MangaExtractor || !MangaRenderer) {
       return { ok: false, error: 'Module dịch ảnh chưa sẵn sàng.' };
     }
 
     const images = MangaExtractor.extractChapterImages();
     if (images.length === 0) {
+      if (dbOnly) return { ok: false, skipped: true };
       const msg = 'Không tìm thấy ảnh truyện tranh nào trên trang này.';
       Toolbar.update({ status: 'error', errorText: msg });
       return { ok: false, error: msg };
@@ -650,29 +783,35 @@
       mangaSrcToElements.get(item.src).push(item.element);
     }
 
-    mangaTranslating = true;
-    mangaAbortFlag = false;
-    mangaProgress = { done: 0, total: uniqueUrls.length };
-    lastError = '';
-
-    Toolbar.update({
-      status: 'translating',
-      progressText: `Đang dịch ngầm ${uniqueUrls.length} ảnh (chuyển tab vẫn chạy)...`,
-      errorText: ''
-    });
+    if (!dbOnly) {
+      mangaTranslating = true;
+      mangaAbortFlag = false;
+      mangaProgress = { done: 0, total: uniqueUrls.length };
+      lastError = '';
+      Toolbar.update({
+        status: 'translating',
+        progressText: `Đang kiểm tra DB & dịch ngầm ${uniqueUrls.length} ảnh...`,
+        errorText: ''
+      });
+    }
 
     try {
       const res = await sendBackgroundMessage(ACTIONS.START_MANGA_CHAPTER_JOB, {
         pageUrl: window.location.href,
+        pageTitle: document.title || '',
+        domHints: getPageHintsSafe(),
         imageUrls: uniqueUrls,
-        forceFresh: Boolean(forceFresh)
+        forceFresh: Boolean(forceFresh),
+        dbOnly: Boolean(dbOnly)
       });
-      return { ok: true, started: true, total: res?.total || uniqueUrls.length };
+      return { ok: true, started: !dbOnly, total: res?.total || uniqueUrls.length };
     } catch (err) {
-      mangaTranslating = false;
-      lastError = err?.message || 'Lỗi khởi chạy dịch truyện tranh.';
-      Toolbar.update({ status: 'error', errorText: lastError });
-      return { ok: false, error: lastError };
+      if (!dbOnly) {
+        mangaTranslating = false;
+        lastError = err?.message || 'Lỗi khởi chạy dịch truyện tranh.';
+        Toolbar.update({ status: 'error', errorText: lastError });
+      }
+      return { ok: false, error: err?.message || 'Lỗi khởi chạy dịch truyện tranh.' };
     }
   }
 
@@ -722,11 +861,14 @@
 
     if (msg.finished) {
       mangaTranslating = false;
+      lastTranslationSource = msg.fromDb ? 'db' : msg.fromCache ? 'cache' : 'ai';
       Toolbar.update({
         status: 'translated',
-        progressText: msg.fromCache
-          ? `✓ Khôi phục tức thì ${mangaProgress.total} ảnh từ bộ nhớ đệm!`
-          : `✓ Hoàn tất ${mangaProgress.done}/${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ)!`
+        progressText: msg.fromDb
+          ? `⚡ Đắp trực tiếp ${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ) từ MySQL DB (0 gọi AI)!`
+          : msg.fromCache
+            ? `✓ Khôi phục tức thì ${mangaProgress.total} ảnh từ bộ nhớ đệm!`
+            : `✓ Hoàn tất ${mangaProgress.done}/${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ)!`
       });
       return;
     }
@@ -790,7 +932,7 @@
   });
   refreshStateAndToolbar();
 
-  // Auto-send to Gemini Ultra when navigating to a new chapter (supports both full page load & Next.js/SPA)
+  // Auto-send to Gemini Ultra / direct DB overlay when navigating to a new chapter (supports full reload & Next.js/SPA)
   let lastObservedUrl = window.location.href;
   let lastAutoSentUrl = '';
   let autoSendTimer = null;
@@ -798,7 +940,7 @@
   function isChapterLikeUrl(url) {
     if (!url || !/^https?:\/\//i.test(url)) return false;
     if (/^https?:\/\/gemini\.google\.com/i.test(url)) return false;
-    return /(\/|^)(chapter|chap|ch|chuong|episode|ep|c)[-_/\s]?\d+|\/detail\?.*titleId=|\/viewer\//i.test(url);
+    return /(\/|^)(chapter|chap|ch|chuong|episode|episodes|ep|c)[-_/\s]?([a-z0-9-]+)|\/detail\?.*titleId=|\/viewer\/|syosetsu\.com\/n[a-z0-9]+\/\d+/i.test(url);
   }
 
   function scheduleAutoTranslateIfEnabled(attempt = 0) {
@@ -816,21 +958,28 @@
         if (!s || s.extensionEnabled === false) return;
         if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
 
-        // Manga chapter auto-translate (uses independent Manga settings)
+        // Manga chapter auto-translate & instant DB overlay
         if (s.readerType === 'manga') {
-          if (s.mangaPaused || s.mangaAutoDetectNav === false || !s.mangaAutoTranslateGemini) return;
+          if (s.mangaPaused) return;
+          const autoAi = s.mangaAutoDetectNav !== false && Boolean(s.mangaAutoTranslateGemini);
+          const autoDb = s.dbSyncEnabled !== false;
+          if (!autoAi && !autoDb) return;
+
           const imgs = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
           if (imgs.length === 0) {
             if (attempt < 5) scheduleAutoTranslateIfEnabled(attempt + 1);
             return;
           }
           lastAutoSentUrl = currentUrl;
-          await startMangaChapterTranslation({});
+          await startMangaChapterTranslation({ dbOnly: !autoAi });
           return;
         }
 
-        if (s.webNovelPaused || s.autoDetectChapterNav === false) return;
-        if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
+        if (s.webNovelPaused) return;
+        const autoAi =
+          s.autoDetectChapterNav !== false && (Boolean(s.autoTranslateGemini) || Boolean(s.autoTranslateApi));
+        const autoDb = s.dbSyncEnabled !== false;
+        if (!autoAi && !autoDb) return;
 
         const { items } = Extractor.extractParagraphNodes(customContainer);
         const totalChars = items.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
@@ -844,6 +993,11 @@
         }
 
         lastAutoSentUrl = currentUrl;
+        if (!autoAi) {
+          // Silent instant DB overlay only (0 AI calls when chapter isn't in DB)
+          await tryApplyNovelFromDb(items, s.displayMode || 'replace');
+          return;
+        }
         if (s.autoTranslateGemini) {
           await sendChapterToGeminiUltra({});
         } else if (s.autoTranslateApi) {
@@ -862,6 +1016,7 @@
   const checkUrlChange = () => {
     if (window.location.href !== lastObservedUrl) {
       lastObservedUrl = window.location.href;
+      lastTranslationSource = '';
       customContainer = null;
       Renderer.restoreOriginal({ clearMemory: true });
       if (mangaTranslating) {
@@ -963,6 +1118,7 @@
             ...stats,
             progress: lastProgress,
             lastError,
+            lastTranslationSource,
             guessedTitle: Extractor.guessPageNovelTitle(),
             pageUrl: window.location.href
           }
@@ -1080,6 +1236,8 @@
           });
           sendBackgroundMessage(ACTIONS.START_MANGA_CHAPTER_JOB, {
             pageUrl: window.location.href,
+            pageTitle: document.title || '',
+            domHints: getPageHintsSafe(),
             imageUrls: [targetUrl],
             forceFresh: true,
             singleImageOnly: true

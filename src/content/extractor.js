@@ -423,10 +423,90 @@
     return cleaned.trim();
   }
 
+  /**
+   * Collects lightweight DOM hints (og:title, chapter heading, series title link/breadcrumb)
+   * so Service Worker can accurately derive (story_name, chapter, website) for MySQL lookup/save.
+   */
+  function extractPageHints() {
+    const ogTitle = (
+      document.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+      document.querySelector('meta[name="title"]')?.getAttribute('content') ||
+      ''
+    ).trim();
+
+    let heading = '';
+    const headingEl = document.querySelector(
+      '.chapter-title, .chr-title, .entry-title, h1.title, h1.j_chapterName, .tit_area h2, .subj_info h1, article h1, main h1, h1'
+    );
+    if (headingEl && isVisible(headingEl)) {
+      const t = (headingEl.innerText || headingEl.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 220) heading = t;
+    }
+
+    let seriesTitle = '';
+    const seriesSelectors = [
+      'a.truyen-title',
+      '.booktitle a',
+      '.booktitle',
+      '.novel-title a',
+      '.novel-title',
+      '.story-title a',
+      '.story-title',
+      '.manga-title a',
+      '.manga-title',
+      '.comic-title a',
+      '.comic-title',
+      '.subj_info a.subj',
+      '.tit_area .title',
+      'a[href*="/series/"]',
+      'a[href*="/manga/"]',
+      'a[href*="/book/"]',
+      'a[href*="/novel/"]',
+      'a[href*="/truyen-tranh/"]'
+    ];
+    for (const sel of seriesSelectors) {
+      const el = document.querySelector(sel);
+      if (!el || !isVisible(el)) continue;
+      if (el.closest('#novellens-toolbar-host')) continue;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length >= 2 && t.length <= 160 && !/^(home|trang chủ|manga|novel|truyện|chapter|chap|chương)/i.test(t)) {
+        seriesTitle = t;
+        break;
+      }
+    }
+
+    // Breadcrumb fallback (usually Home > Story Title > Chapter X)
+    if (!seriesTitle) {
+      const crumbs = Array.from(
+        document.querySelectorAll('.breadcrumb a, nav[aria-label*="breadcrumb" i] a, ol.breadcrumb a')
+      )
+        .filter((a) => isVisible(a))
+        .map((a) => (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(
+          (t) =>
+            t.length >= 2 &&
+            t.length <= 140 &&
+            !/^(home|trang chủ|index|truyện|truyện tranh|truyện chữ|novels?|manga|manhwa|webtoons?|danh sách)$/i.test(t) &&
+            !/^(chapter|chap\.?|ch\.?|chương|episode|ep\.?)\s*\d+/i.test(t)
+        );
+      if (crumbs.length > 0) {
+        seriesTitle = crumbs[crumbs.length - 1];
+      }
+    }
+
+    return {
+      pageTitle: (document.title || '').trim(),
+      ogTitle,
+      heading,
+      seriesTitle
+    };
+  }
+
   window.NovelLens.Extractor = {
     detectChapterContainer,
     extractParagraphNodes,
     startElementPicker,
-    guessPageNovelTitle
+    guessPageNovelTitle,
+    extractPageHints
   };
 })();

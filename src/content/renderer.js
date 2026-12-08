@@ -159,6 +159,16 @@
     return Boolean(el && records.has(el));
   }
 
+  function getRecord(el) {
+    if (!el) return null;
+    const rec = records.get(el);
+    if (!rec) return null;
+    return {
+      originalText: rec.originalText,
+      translatedText: rec.translatedText
+    };
+  }
+
   function getStats() {
     return {
       translatedCount: records.size,
@@ -174,6 +184,7 @@
     restoreOriginal,
     reapplyCachedTranslations,
     isElementTranslated,
+    getRecord,
     getStats
   };
 })();
