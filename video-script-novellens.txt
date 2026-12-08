@@ -1,0 +1,69 @@
+====================================================================
+PHẦN 1: LỜI THOẠI LỒNG TIẾNG (COPY DÁN VÀO ELEVENLABS)
+====================================================================
+
+Bộ anime bạn đang cày vừa hết phần 1? Bạn vội vàng tìm truyện tranh để xem tiếp diễn biến. Đọc được vài chục chap, truyện tranh cũng dừng, mà light novel thì vẫn còn dài. Bạn lại lặn lội tìm novel để đọc tiếp... nhưng rồi nhóm dịch Việt cũng drop mất tiêu.
+
+Cuối cùng, bạn chỉ còn cách mò sang các web nước ngoài đọc bản gốc tiếng Anh, tiếng Trung hoặc tiếng Hàn. Nhưng khổ nỗi: không rành ngoại ngữ, mà bật Google Dịch thì câu cú khô cứng, dịch "tôi - bạn" loạn xạ, sai sạch tên nhân vật lẫn chiêu thức. Đọc mà tụt hết cảm xúc!
+
+Đừng bỏ cuộc! Giới thiệu với bạn NovelLens AI — tiện ích gắn thẳng vào trình duyệt Chrome hoặc Edge, giúp bạn đọc cả Web Novel lẫn Truyện Tranh nước ngoài mượt mà như bản dịch của dịch giả thực thụ.
+
+Điểm ăn tiền nhất: hoàn toàn miễn phí, 0 tốn một đồng API nào! Tiện ích tận dụng trực tiếp tài khoản Gemini Web của bạn để dịch chuẩn ngữ cảnh, giữ đúng giọng văn anime, võ hiệp hay tiên hiệp, không bị lệch xưng hô qua từng đoạn.
+
+Với truyện chữ, bạn có thể chọn thay thế trực tiếp lên trang gốc hoặc xem song ngữ để vừa đọc vừa học ngoại ngữ, nhấp đúp để soi lại câu gốc bất cứ lúc nào.
+
+Với truyện tranh như Naver, Kakao hay Webtoons, NovelLens AI tự động cắt ảnh dài, nhận diện cả bóng thoại lẫn chữ tự do, rồi đắp chữ tiếng Việt trực tiếp lên ảnh theo thời gian thực. Thậm chí còn xuất được cả chương ra file PDF để đọc offline!
+
+Cài đặt chỉ mất 30 giây, không cần biết code. Tải mã nguồn về, bật Developer Mode trong phần Tiện ích của trình duyệt, chọn Load Unpacked trỏ vào thư mục dự án là xong.
+
+Link tải mình để ngay bên dưới. Cài thử ngay để cày tiếp bộ truyện bạn đang dang dở nhé!
+
+
+====================================================================
+PHẦN 2: CHỈ ĐẠO DỰNG VIDEO REMOTION (1920x1080, 60FPS)
+====================================================================
+
+[THÔNG SỐ KỸ THUẬT]
+- Độ phân giải: 1920x1080 (Full HD, tỷ lệ 16:9 - hoặc có thể crop trung tâm 9:16 cho TikTok/Reels)
+- Tốc độ khung hình: 60fps
+- Âm thanh: Đồng bộ theo file audio lồng tiếng ElevenLabs đính kèm trong thư mục dự án
+- Phụ đề (Subtitles): Tự động căn thời gian khớp với giọng đọc, font chữ đậm dễ đọc (Montserrat/Inter Bold), có viền đen/nền mờ nổi bật ở 1/5 phía dưới màn hình, highlight từng cụm từ đang đọc.
+
+[PHÂN CẢNH CHI TIẾT]
+
+--- CẢNH 1: HOOK - NỖI ĐAU CỦA ĐỘC GIẢ (0s - ~15s) ---
+- Lời thoại tương ứng: Từ "Bộ anime bạn đang cày..." đến "...tụt hết cảm xúc!"
+- Hình ảnh & Hiệu ứng:
+  + Chuỗi chuyển cảnh nhanh (kinetic typography + icon/mockup): Anime -> Manga/Manhwa -> Light Novel -> Dấu X đỏ "Ngừng dịch tiếng Việt".
+  + Hiển thị giao diện web truyện tiếng Trung/Hàn/Anh bị Google Dịch thô ("tôi - bạn", tên nhân vật bị dịch sai nghĩa đen) kèm hiệu ứng glitch/rung nhẹ thể hiện sự khó chịu.
+  + Tone màu tối, hơi u ám nhẹ ở phần nỗi đau.
+
+--- CẢNH 2: GIẢI PHÁP - GIỚI THIỆU NOVELLENS AI (~15s - ~28s) ---
+- Lời thoại tương ứng: Từ "Đừng bỏ cuộc!..." đến "...không bị lệch xưng hô qua từng đoạn."
+- Hình ảnh & Hiệu ứng:
+  + Chuyển cảnh bùng nổ sang giao diện sáng, hiện đại. Logo "NovelLens AI" xuất hiện ở trung tâm kèm badge "Chrome / Edge Extension" và nhãn nổi bật "0 ĐỒNG API - DÙNG GEMINI WEB".
+  + Minh họa luồng hoạt động: Web truyện -> NovelLens AI (Hồ sơ Ngữ cảnh: Nhân vật, Xưng hô, Thuật ngữ) -> Bản dịch mượt mà ("ta - các ngươi", "vận công điều tức").
+
+--- CẢNH 3: DEMO TÍNH NĂNG TRUYỆN CHỮ (WEB NOVEL) (~28s - ~38s) ---
+- Lời thoại tương ứng: Từ "Với truyện chữ..." đến "...bất cứ lúc nào."
+- Hình ảnh & Hiệu ứng:
+  + Mockup trình duyệt hiển thị 2 chế độ chuyển đổi mượt mà:
+    1. Chế độ "Thay thế trực tiếp" (giữ nguyên dark-mode của web truyện).
+    2. Chế độ "Song ngữ (Gốc + Dịch)" hiển thị song song câu gốc và câu dịch.
+  + Hiệu ứng con trỏ chuột nhấp đúp vào một đoạn văn -> hiện tooltip câu gốc.
+
+--- CẢNH 4: DEMO TÍNH NĂNG TRUYỆN TRANH (MANGA / WEBTOON) (~38s - ~50s) ---
+- Lời thoại tương ứng: Từ "Với truyện tranh như Naver..." đến "...để đọc offline!"
+- Hình ảnh & Hiệu ứng:
+  + Sử dụng 2 ảnh thực tế trong dự án: `assets/screenshots/manga-demo-1.png` và `assets/screenshots/manga-demo-2.png`.
+  + Hiệu ứng quét (scan line) qua trang truyện raw -> các bóng thoại và chữ tự do được đắp Canvas tiếng Việt trực tiếp.
+  + Hiện các badge tính năng bay vào: "Auto-Slicer (Cắt ảnh dài)", "Live Canvas", "Xuất PDF Offline".
+
+--- CẢNH 5: HƯỚNG DẪN CÀI ĐẶT & CALL TO ACTION (~50s - hết) ---
+- Lời thoại tương ứng: Từ "Cài đặt chỉ mất 30 giây..." đến "...đang dang dở nhé!"
+- Hình ảnh & Hiệu ứng:
+  + Animation 3 bước đơn giản:
+    1. Tải code / giải nén `NovelLens-AI-v2.1.zip`
+    2. Bật `Developer Mode` tại `chrome://extensions`
+    3. Chọn `Load Unpacked` -> Xong!
+  + Màn hình kết thúc (Outro): Logo NovelLens AI + chữ lớn "TẢI MIỄN PHÍ NGAY" + mũi tên chỉ xuống phần mô tả/bình luận.
