@@ -121,9 +121,12 @@ export const DEFAULT_SETTINGS = {
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,
   mangaGrayscaleForAi: true,
-  // Local MySQL Database Cache & Sync (via local Bridge Server)
+  // Local / Hybrid MySQL Database Cache & Phase 2 Member Sync (via Bridge Server)
   dbSyncEnabled: true,
-  dbApiUrl: 'http://localhost:3845'
+  dbPreset: 'local', // 'local' | 'cloud'
+  dbApiUrl: 'http://localhost:3845',
+  dbCloudUrl: '',
+  autoTrackReadHistory: true
 };
 
 export const STORAGE_KEYS = {
@@ -133,7 +136,8 @@ export const STORAGE_KEYS = {
   TRANSLATION_CACHE: 'novellens_cache',
   MANGA_CHAPTER_CACHE: 'novellens_manga_chapter_cache',
   ULTRA_SESSION: 'novellens_ultra_session',
-  DEBUG_LOGS: 'novellens_debug_logs'
+  DEBUG_LOGS: 'novellens_debug_logs',
+  AUTH_SESSIONS: 'novellens_auth_sessions'
 };
 
 export const ACTIONS = {
@@ -162,6 +166,22 @@ export const ACTIONS = {
   DB_TEST_CONNECTION: 'DB_TEST_CONNECTION',
   DB_LOOKUP_CHAPTER: 'DB_LOOKUP_CHAPTER',
   DB_SAVE_CHAPTER: 'DB_SAVE_CHAPTER',
+  DB_LIST_CHAPTERS: 'DB_LIST_CHAPTERS',
+  DB_LIST_STORIES: 'DB_LIST_STORIES',
+  DB_GET_CHAPTER: 'DB_GET_CHAPTER',
+  DB_UPDATE_CHAPTER: 'DB_UPDATE_CHAPTER',
+  DB_DELETE_CHAPTER: 'DB_DELETE_CHAPTER',
+  // Phase 2 Auth & Reading History actions (Member Tier)
+  AUTH_GET_STATUS: 'AUTH_GET_STATUS',
+  AUTH_REGISTER: 'AUTH_REGISTER',
+  AUTH_LOGIN: 'AUTH_LOGIN',
+  AUTH_UPDATE_PROFILE: 'AUTH_UPDATE_PROFILE',
+  AUTH_LOGOUT: 'AUTH_LOGOUT',
+  HISTORY_UPSERT: 'HISTORY_UPSERT',
+  HISTORY_LOOKUP_CURRENT: 'HISTORY_LOOKUP_CURRENT',
+  HISTORY_LIST: 'HISTORY_LIST',
+  HISTORY_RESUME_LIST: 'HISTORY_RESUME_LIST',
+  HISTORY_DELETE: 'HISTORY_DELETE',
   GET_DEBUG_LOGS: 'GET_DEBUG_LOGS',
   CLEAR_DEBUG_LOGS: 'CLEAR_DEBUG_LOGS',
 
@@ -183,7 +203,8 @@ export const ACTIONS = {
   CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY',
   CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH',
   CONTENT_TRANSLATE_SINGLE_IMAGE: 'CONTENT_TRANSLATE_SINGLE_IMAGE',
-  CONTENT_EXPORT_MANGA_CHAPTER: 'CONTENT_EXPORT_MANGA_CHAPTER'
+  CONTENT_EXPORT_MANGA_CHAPTER: 'CONTENT_EXPORT_MANGA_CHAPTER',
+  CONTENT_RESUME_POSITION: 'CONTENT_RESUME_POSITION'
 };
 
 export function getLanguageName(code) {

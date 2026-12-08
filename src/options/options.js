@@ -1,13 +1,17 @@
 /**
- * NovelLens AI — Options & Novel Context Profile Manager Controller.
+ * NovelLens AI — Options Dashboard Controller (Context Profiles + Phase 2 Library, History & Account).
  */
 
-import { ACTIONS } from '../shared/constants.js';
+import { ACTIONS, STORAGE_KEYS } from '../shared/constants.js';
+import { createAccountView } from './account-view.js';
+import { createHistoryView } from './history-view.js';
+import { createChapterLibraryView } from './chapter-library-view.js';
 
 const $ = (id) => document.getElementById(id);
 
-let state = { settings: {}, novels: [] };
+let state = { settings: {}, novels: [], auth: { loggedIn: false, tier: 'guest', user: null } };
 let selectedNovelId = null;
+let activeSection = 'profiles'; // 'profiles' | 'library' | 'history' | 'account'
 
 function sendBg(action, payload = {}) {
   return new Promise((resolve, reject) => {
@@ -26,8 +30,10 @@ function sendBg(action, payload = {}) {
 }
 
 function setMsg(el, text, type = '') {
+  if (!el) return;
   if (!text) {
     el.classList.add('hidden');
+    el.textContent = '';
     return;
   }
   el.textContent = text;
@@ -91,8 +97,32 @@ function createGlossaryRow(g = {}) {
   return tr;
 }
 
-function renderSidebar() {
+function renderSidebarAuthBadges() {
+  const loggedIn = Boolean(state?.auth?.loggedIn);
+  const summary = $('sidebarTierSummary');
+  if (summary) {
+    summary.textContent = loggedIn
+      ? `✨ Thành viên: ${state.auth.user?.display_name || state.auth.user?.username}`
+      : 'Chế độ Khách • Cache trình duyệt';
+  }
+
+  const updateTag = (id, unlockedText, lockedText) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = loggedIn ? unlockedText : lockedText;
+    el.className = `nav-tag ${loggedIn ? 'unlocked' : 'lock'}`;
+  };
+  updateTag('navLibraryLockTag', 'Đã mở', '🔒 Thành viên');
+  updateTag('navHistoryLockTag', 'Đã mở', '🔒 Thành viên');
+  if ($('navAccountTag')) {
+    $('navAccountTag').textContent = loggedIn ? `@${state.auth.user?.username || 'member'}` : 'Khách';
+    $('navAccountTag').className = `nav-tag ${loggedIn ? 'unlocked' : ''}`;
+  }
+}
+
+function renderSidebarNovels() {
   const container = $('sidebarNovelList');
+  if (!container) return;
   container.textContent = '';
 
   if (state.novels.length === 0) {
@@ -116,25 +146,28 @@ function renderSidebar() {
     sub.textContent = `${novel.characters?.length || 0} nhân vật • ${novel.glossary?.length || 0} thuật ngữ`;
 
     btn.append(title, sub);
-    btn.addEventListener('click', () => selectNovel(novel.id));
+    btn.addEventListener('click', () => {
+      navigateTo('profiles');
+      selectNovel(novel.id);
+    });
     container.appendChild(btn);
   }
 }
 
 function selectNovel(novelId) {
   selectedNovelId = novelId;
-  renderSidebar();
+  renderSidebarNovels();
   setMsg($('editorMsg'), '');
 
   const novel = state.novels.find((n) => n.id === novelId);
   if (!novel) {
-    $('emptyEditor').classList.remove('hidden');
-    $('novelEditor').classList.add('hidden');
+    $('emptyEditor')?.classList.remove('hidden');
+    $('novelEditor')?.classList.add('hidden');
     return;
   }
 
-  $('emptyEditor').classList.add('hidden');
-  $('novelEditor').classList.remove('hidden');
+  $('emptyEditor')?.classList.add('hidden');
+  $('novelEditor')?.classList.remove('hidden');
 
   $('editorHeading').textContent = novel.vietnameseTitle || novel.canonicalTitle;
   $('fCanonicalTitle').value = novel.canonicalTitle || '';
@@ -208,6 +241,31 @@ function collectEditorNovel() {
   };
 }
 
+let accountView;
+let historyView;
+let libraryView;
+
+function navigateTo(sectionName, { updateHash = true } = {}) {
+  const valid = ['profiles', 'library', 'history', 'account'];
+  activeSection = valid.includes(sectionName) ? sectionName : 'profiles';
+
+  document.querySelectorAll('.dash-nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.section === activeSection);
+  });
+  document.querySelectorAll('.dash-section').forEach((sec) => {
+    sec.classList.toggle('hidden', sec.id !== `section-${activeSection}`);
+  });
+  $('profilesSidebarBlock')?.classList.toggle('hidden', activeSection !== 'profiles');
+
+  if (updateHash && window.location.hash !== `#${activeSection}`) {
+    window.history.replaceState(null, '', `#${activeSection}`);
+  }
+
+  if (activeSection === 'account') accountView?.activate();
+  if (activeSection === 'history') historyView?.activate();
+  if (activeSection === 'library') libraryView?.activate();
+}
+
 async function loadAll(preferredId = null) {
   const data = await sendBg(ACTIONS.GET_STATE_FOR_URL, { url: '' });
   state = data;
@@ -223,11 +281,44 @@ async function loadAll(preferredId = null) {
     state.novels[0]?.id ||
     null;
 
-  renderSidebar();
+  renderSidebarAuthBadges();
+  renderSidebarNovels();
   selectNovel(targetId);
+
+  accountView?.render();
+  historyView?.render();
+  libraryView?.render();
+
+  if (activeSection === 'library') libraryView?.activate();
+  if (activeSection === 'history') historyView?.activate();
 }
 
+const sharedCtx = {
+  sendBg,
+  setMsg,
+  getState: () => state,
+  refreshAll: () => loadAll(),
+  navigateTo,
+  openChapterDetailById: (chapterId) => {
+    navigateTo('library');
+    libraryView?.openChapterModal(chapterId);
+  }
+};
+
+accountView = createAccountView(sharedCtx);
+historyView = createHistoryView(sharedCtx);
+libraryView = createChapterLibraryView(sharedCtx);
+
 function wireEvents() {
+  document.querySelectorAll('.dash-nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => navigateTo(btn.dataset.section));
+  });
+
+  window.addEventListener('hashchange', () => {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash) navigateTo(hash, { updateHash: false });
+  });
+
   $('btnAddCharacter').addEventListener('click', () => {
     $('charactersBody').appendChild(createCharRow({}));
   });
@@ -336,7 +427,22 @@ function wireEvents() {
       e.target.value = '';
     }
   });
+
+  accountView.wire();
+  historyView.wire();
+  libraryView.wire();
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && (changes[STORAGE_KEYS.AUTH_SESSIONS] || changes[STORAGE_KEYS.SETTINGS])) {
+      loadAll().catch(() => {});
+    }
+  });
 }
 
 wireEvents();
-loadAll().catch((err) => setMsg($('researchMsg'), err.message, 'error'));
+const initialHash = window.location.hash.replace(/^#/, '');
+loadAll()
+  .then(() => {
+    navigateTo(initialHash || 'profiles', { updateHash: false });
+  })
+  .catch((err) => setMsg($('researchMsg'), err.message, 'error'));

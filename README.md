@@ -23,8 +23,12 @@
    - **Song ngữ (Gốc + Dịch)**: Hiển thị đoạn dịch ngay bên dưới đoạn gốc để vừa đọc vừa học ngoại ngữ.
    - Hỗ trợ **Chọn vùng truyện thủ công (Element Picker)** cho mọi website có cấu trúc lạ, **chuột phải → Dịch đoạn đã chọn**, và phím tắt **`Alt + Shift + T`**.
 
-4. **Kiến trúc mở rộng sẵn sàng cho Dịch trên ảnh (Truyện tranh — v2.0)**
-   - Module `src/manga/` đã chuẩn bị sẵn chuẩn tọa độ bounding box (`box_2d`), prompt Gemini Vision tái sử dụng cùng Hồ sơ Ngữ cảnh Truyện, và bộ lập kế hoạch làm mờ (Gaussian Blur) + chèn chữ lên Canvas.
+4. **Dịch Truyện Tranh (Manga / Manhwa / Webtoon — 0 tốn API)**
+   - Tự động cắt ảnh dài (Auto-Slicer), đắp chữ trực tiếp lên Canvas (Smart / Blur / Solid Fill) cho cả bóng thoại, suy nghĩ không bong bóng & SFX, và xuất PDF đọc offline.
+
+5. **Phase 2 (v2.2.0) — Tách biệt Chế độ Khách (Cache Trình duyệt) & Thành viên Đăng nhập (MySQL DB Hybrid)**
+   - **Chế độ Khách (Không cần tài khoản)**: Đủ 100% tính năng dịch Web Novel & Truyện tranh, chỉ lưu cache ở trình duyệt (`chrome.storage.local`), không cần bật server hay đăng nhập.
+   - **Chế độ Thành viên (Đăng ký / Đăng nhập)**: Mở khóa lưu & đắp trực tiếp chapter vĩnh viễn trên MySQL DB (`story_chapters`), tự động lưu lịch sử đọc & vị trí trang (`user_read_chapters`), **"Đọc tiếp" 1 chạm**, **Kho Quản lý Chapter DB** (tìm kiếm, đọc offline, sửa bản dịch đồng bộ `overlay_data`, xuất `.txt`/`.json`, xóa), và kiến trúc **Hybrid Local / Cloud VPS** (xem [`database/HUONG_DAN_MYSQL.md`](database/HUONG_DAN_MYSQL.md)).
 
 ---
 

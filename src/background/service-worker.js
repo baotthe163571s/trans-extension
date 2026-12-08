@@ -8,14 +8,19 @@ import { ACTIONS, STORAGE_KEYS } from '../shared/constants.js';
 import {
   bindSiteToNovel,
   buildCacheKey,
+  clearAuthSessionForUrl,
   clearTranslationCache,
   deleteNovel,
+  getAuthSessionForUrl,
   getCachedTranslations,
   getMangaChapterCache,
   getNovels,
+  getSanitizedAuthForUrl,
   getSettings,
+  normalizeOriginKey,
   putCachedTranslations,
   resolveNovelForUrl,
+  saveAuthSessionForUrl,
   saveMangaChapterCache,
   saveNovel,
   saveSettings
@@ -38,8 +43,22 @@ import {
 } from '../manga/slicer.js';
 import {
   checkDbHealth,
+  deleteChapterInDb,
+  deleteReadHistoryInDb,
+  getAuthMe,
+  getChapterByIdInDb,
+  listChaptersInDb,
+  listReadHistoryInDb,
+  listResumeHistoryInDb,
+  listStoriesInDb,
+  loginAuth,
+  logoutAuth,
   lookupChapterInDb,
-  saveChapterToDb
+  registerAuth,
+  saveChapterToDb,
+  updateAuthProfile,
+  updateChapterInDb,
+  upsertReadHistoryInDb
 } from '../shared/db-client.js';
 import {
   extractStoryMetadata,
@@ -1612,16 +1631,20 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     readerType: 'manga',
     domHints: payload.domHints || {}
   });
-  const dbEnabled = settings.dbSyncEnabled !== false;
+  const memberCtx = await getActiveMemberContext(settings);
+  const dbEnabled = memberCtx.isMember && settings.dbSyncEnabled !== false;
 
   try {
     // Ensure Referer header rule is active for hotlink-protected CDNs (webtoons.com, comic.naver.com, etc.)
     await setMangaFetchRefererRule(pageUrl);
 
-    // 0. Check local MySQL DB first by (story_name + chapter + website + story_type='manga').
-    // If matched -> overlay directly onto page immediately (0 Gemini calls)!
+    // 0. Member Tier ONLY: Check MySQL DB first by (story_name + chapter + website + story_type='manga').
+    // Guests bypass DB completely and use browser cache (step 1).
     if (!payload.forceFresh && dbEnabled && storyMeta.isValid) {
-      const dbRes = await lookupChapterInDb(settings.dbApiUrl, storyMeta);
+      const dbRes = await lookupChapterInDb(settings.dbApiUrl, storyMeta, { token: memberCtx.token });
+      if (dbRes.unauthorized) {
+        await clearAuthSessionForUrl(settings.dbApiUrl);
+      }
       if (dbRes.found && dbRes.chapter && !job.abort) {
         const { regionsBySrc, totalRegions } = matchMangaOverlayToImages(dbRes.chapter, imageUrls);
         if (totalRegions > 0) {
@@ -1647,6 +1670,10 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
             'DB_HIT_MANGA',
             `${storyMeta.storyName} | ch.${storyMeta.chapter} | ${storyMeta.website} (${totalRegions} regions)`
           );
+          fireAndForgetReadHistory(settings, memberCtx.token, storyMeta, {
+            lastPageIndex: 0,
+            isCompleted: 0
+          });
           notifyTab({
             items: withBitmaps,
             maskMode,
@@ -1714,16 +1741,28 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
         finished: pendingUrls.length === 0
       });
       if (pendingUrls.length === 0) {
-        // Backfill MySQL DB silently if chapter existed in local LRU cache but wasn't in DB yet
+        // Member Tier ONLY: Backfill MySQL DB silently if chapter existed in browser cache
         if (dbEnabled && storyMeta.isValid && job.translatedRegions > 0) {
           const { content, overlayData } = buildMangaOverlayPayload(imageUrls, cachedMap);
-          saveChapterToDb(settings.dbApiUrl, {
-            ...storyMeta,
-            content,
-            overlayData,
-            sourceLang: settings.mangaSourceLang || 'auto',
-            targetLang: settings.mangaTargetLang || 'vi'
-          }).catch(() => {});
+          saveChapterToDb(
+            settings.dbApiUrl,
+            {
+              ...storyMeta,
+              content,
+              overlayData,
+              sourceLang: settings.mangaSourceLang || 'auto',
+              targetLang: settings.mangaTargetLang || 'vi'
+            },
+            { token: memberCtx.token }
+          )
+            .then((saveRes) => {
+              if (saveRes?.unauthorized) clearAuthSessionForUrl(settings.dbApiUrl).catch(() => {});
+            })
+            .catch(() => {});
+          fireAndForgetReadHistory(settings, memberCtx.token, storyMeta, {
+            lastPageIndex: 0,
+            isCompleted: 0
+          });
         }
         return;
       }
@@ -1795,14 +1834,16 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       });
     }
 
-    // 3. Persist completed manga chapter translation to local MySQL DB
+    // 3. Member Tier ONLY: Persist completed manga chapter translation to MySQL DB + auto-record history
     if (!job.abort && job.translatedRegions > 0 && dbEnabled && storyMeta.isValid) {
       let saveUrls = imageUrls;
       let saveRegionsMap = cachedMap;
 
       // For right-click single image retry, merge with existing DB record instead of overwriting other pages
       if (isSingleImageRetry) {
-        const existingDb = await lookupChapterInDb(settings.dbApiUrl, storyMeta).catch(() => null);
+        const existingDb = await lookupChapterInDb(settings.dbApiUrl, storyMeta, {
+          token: memberCtx.token
+        }).catch(() => null);
         const existingImages = existingDb?.chapter?.overlay_data?.images;
         if (Array.isArray(existingImages) && existingImages.length > 0) {
           saveUrls = existingImages.map((im) => im.src);
@@ -1819,20 +1860,32 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       }
 
       const { content, overlayData } = buildMangaOverlayPayload(saveUrls, saveRegionsMap);
-      saveChapterToDb(settings.dbApiUrl, {
-        ...storyMeta,
-        content,
-        overlayData,
-        sourceLang: settings.mangaSourceLang || 'auto',
-        targetLang: settings.mangaTargetLang || 'vi'
-      })
+      saveChapterToDb(
+        settings.dbApiUrl,
+        {
+          ...storyMeta,
+          content,
+          overlayData,
+          sourceLang: settings.mangaSourceLang || 'auto',
+          targetLang: settings.mangaTargetLang || 'vi'
+        },
+        { token: memberCtx.token }
+      )
         .then((res) => {
+          if (res?.unauthorized) {
+            clearAuthSessionForUrl(settings.dbApiUrl).catch(() => {});
+            return;
+          }
           if (res?.saved) {
             appendDebugLog(
               'DB_SAVE_MANGA',
               `${storyMeta.storyName} | ch.${storyMeta.chapter} | ${storyMeta.website} (id=${res.id})`
             );
           }
+          fireAndForgetReadHistory(settings, memberCtx.token, storyMeta, {
+            lastPageIndex: Math.max(0, imageUrls.length - 1),
+            isCompleted: 1
+          });
         })
         .catch(() => {});
     }
@@ -1873,10 +1926,82 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   }
 }
 
+async function getActiveMemberContext(settings) {
+  const apiUrl = settings?.dbApiUrl || 'http://localhost:3845';
+  const session = await getAuthSessionForUrl(apiUrl);
+  return {
+    isMember: Boolean(session?.token),
+    token: session?.token || '',
+    session,
+    apiUrl,
+    serverOrigin: normalizeOriginKey(apiUrl)
+  };
+}
+
+function fireAndForgetReadHistory(settings, token, meta, { lastPageIndex = 0, isCompleted = 1 } = {}) {
+  if (!token || settings?.dbSyncEnabled === false || settings?.autoTrackReadHistory === false) return;
+  if (!meta?.isValid) return;
+  upsertReadHistoryInDb(settings.dbApiUrl, token, {
+    storyName: meta.storyName,
+    storyType: meta.storyType,
+    chapter: meta.chapter,
+    website: meta.website,
+    chapterUrl: meta.sourceUrl || '',
+    lastPageIndex,
+    isCompleted
+  })
+    .then((res) => {
+      if (res?.unauthorized) {
+        clearAuthSessionForUrl(settings.dbApiUrl).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
+async function ensureMemberAuth() {
+  const settings = await getSettings();
+  const ctx = await getActiveMemberContext(settings);
+  if (!ctx.isMember) {
+    return {
+      ok: false,
+      requiresAuth: true,
+      error: 'Tính năng Phase 2 yêu cầu đăng nhập tài khoản. Chế độ Khách đang sử dụng cache trình duyệt.',
+      settings,
+      ctx
+    };
+  }
+  return { ok: true, settings, ctx };
+}
+
+async function normalizeProtectedApiResponse(apiUrl, res, fallbackError) {
+  if (res?.unauthorized) {
+    await clearAuthSessionForUrl(apiUrl);
+    return {
+      ok: false,
+      unauthorized: true,
+      error:
+        'Phiên đăng nhập đã hết hạn — tiện ích đã chuyển về chế độ Khách (cache trình duyệt). Vui lòng đăng nhập lại.'
+    };
+  }
+  if (!res?.ok) {
+    return {
+      ok: false,
+      offline: Boolean(res?.offline),
+      rateLimited: Boolean(res?.rateLimited),
+      error: res?.error || fallbackError
+    };
+  }
+  return { ok: true, data: res.data };
+}
+
 async function handleDbLookupChapter(payload = {}, sender = null) {
   const pageUrl = payload.pageUrl || sender?.tab?.url || '';
   const state = await resolveNovelForUrl(pageUrl);
   const { settings, activeNovel, isSiteBound } = state;
+  const memberCtx = await getActiveMemberContext(settings);
+  if (!memberCtx.isMember) {
+    return { found: false, skipped: true, requiresAuth: true };
+  }
   if (settings.dbSyncEnabled === false) {
     return { found: false, disabled: true };
   }
@@ -1895,7 +2020,11 @@ async function handleDbLookupChapter(payload = {}, sender = null) {
     return { found: false, meta };
   }
 
-  const dbRes = await lookupChapterInDb(settings.dbApiUrl, meta);
+  const dbRes = await lookupChapterInDb(settings.dbApiUrl, meta, { token: memberCtx.token });
+  if (dbRes.unauthorized) {
+    await clearAuthSessionForUrl(settings.dbApiUrl);
+    return { found: false, unauthorized: true, meta };
+  }
   if (!dbRes.found || !dbRes.chapter) {
     return { found: false, offline: Boolean(dbRes.offline), meta };
   }
@@ -1910,6 +2039,10 @@ async function handleDbLookupChapter(payload = {}, sender = null) {
         'DB_HIT_NOVEL',
         `${meta.storyName} | ch.${meta.chapter} | ${meta.website} (${matchedCount}/${payload.paragraphs.length} đoạn)`
       );
+      fireAndForgetReadHistory(settings, memberCtx.token, meta, {
+        lastPageIndex: 0,
+        isCompleted: 0
+      });
       return {
         found: true,
         translationsByIndex,
@@ -1928,6 +2061,10 @@ async function handleDbSaveChapter(payload = {}, sender = null) {
   const pageUrl = payload.pageUrl || sender?.tab?.url || '';
   const state = await resolveNovelForUrl(pageUrl);
   const { settings, activeNovel, isSiteBound } = state;
+  const memberCtx = await getActiveMemberContext(settings);
+  if (!memberCtx.isMember) {
+    return { saved: false, skipped: true, requiresAuth: true };
+  }
   if (settings.dbSyncEnabled === false) {
     return { saved: false, disabled: true };
   }
@@ -1959,19 +2096,33 @@ async function handleDbSaveChapter(payload = {}, sender = null) {
     return { saved: false, skipped: true, meta };
   }
 
-  const res = await saveChapterToDb(settings.dbApiUrl, {
-    ...meta,
-    content,
-    overlayData,
-    sourceLang: payload.sourceLang || (meta.storyType === 'manga' ? settings.mangaSourceLang : settings.sourceLang) || 'auto',
-    targetLang: payload.targetLang || (meta.storyType === 'manga' ? settings.mangaTargetLang : settings.targetLang) || 'vi'
-  });
+  const res = await saveChapterToDb(
+    settings.dbApiUrl,
+    {
+      ...meta,
+      content,
+      overlayData,
+      sourceLang: payload.sourceLang || (meta.storyType === 'manga' ? settings.mangaSourceLang : settings.sourceLang) || 'auto',
+      targetLang: payload.targetLang || (meta.storyType === 'manga' ? settings.mangaTargetLang : settings.targetLang) || 'vi'
+    },
+    { token: memberCtx.token }
+  );
+
+  if (res.unauthorized) {
+    await clearAuthSessionForUrl(settings.dbApiUrl);
+    return { saved: false, unauthorized: true, meta };
+  }
 
   if (res.saved) {
     appendDebugLog(
       'DB_SAVE_NOVEL',
       `${meta.storyName} | ch.${meta.chapter} | ${meta.website} (id=${res.id})`
     );
+    const totalCount = Array.isArray(payload.paragraphs) ? Math.max(0, payload.paragraphs.length - 1) : 0;
+    fireAndForgetReadHistory(settings, memberCtx.token, meta, {
+      lastPageIndex: totalCount,
+      isCompleted: 1
+    });
   }
   return { ...res, meta };
 }
@@ -1989,7 +2140,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case ACTIONS.SAVE_SETTINGS: {
         const updated = await saveSettings(payload);
-        return { ok: true, data: updated };
+        const auth = await getSanitizedAuthForUrl(updated.dbApiUrl);
+        return { ok: true, data: { ...updated, _auth: auth } };
       }
 
       case ACTIONS.SAVE_NOVEL: {
@@ -2140,6 +2292,329 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.DB_SAVE_CHAPTER: {
         const result = await handleDbSaveChapter(payload, sender);
         return { ok: true, data: result };
+      }
+
+      // ---------------------------------------------------------------------
+      // Phase 2 Auth & Session Management (Origin-Scoped)
+      // ---------------------------------------------------------------------
+      case ACTIONS.AUTH_GET_STATUS: {
+        const settings = await getSettings();
+        const apiUrl = payload.dbApiUrl || settings.dbApiUrl;
+        const origin = normalizeOriginKey(apiUrl);
+        let auth = await getSanitizedAuthForUrl(apiUrl);
+        let serverInfo = null;
+        let offline = false;
+        let expired = false;
+
+        if (payload.verifyRemote) {
+          try {
+            serverInfo = await checkDbHealth(apiUrl, { timeoutMs: 2500 });
+          } catch {
+            offline = true;
+          }
+
+          if (auth.loggedIn && !offline) {
+            const session = await getAuthSessionForUrl(apiUrl);
+            if (session?.token) {
+              const meRes = await getAuthMe(apiUrl, session.token);
+              if (meRes.unauthorized) {
+                auth = await clearAuthSessionForUrl(apiUrl);
+                expired = true;
+              } else if (meRes.ok && meRes.data?.user) {
+                auth = await saveAuthSessionForUrl(apiUrl, {
+                  token: session.token,
+                  expiresAt: session.expiresAt,
+                  user: meRes.data.user
+                });
+              }
+            }
+          }
+        }
+
+        return {
+          ok: true,
+          data: {
+            ...auth,
+            serverOrigin: origin,
+            serverInfo,
+            offline,
+            expired
+          }
+        };
+      }
+
+      case ACTIONS.AUTH_REGISTER: {
+        const settings = await getSettings();
+        const apiUrl = payload.dbApiUrl || settings.dbApiUrl;
+        const res = await registerAuth(apiUrl, {
+          username: payload.username,
+          email: payload.email,
+          password: payload.password,
+          displayName: payload.displayName || payload.display_name || ''
+        });
+        if (!res.ok) {
+          return { ok: false, offline: Boolean(res.offline), rateLimited: Boolean(res.rateLimited), error: res.error };
+        }
+        let token = res.data?.token || '';
+        let expiresAt = res.data?.expires_at || null;
+        let user = res.data?.user || null;
+        // Fallback login if an older server didn't return token on register
+        if (!token && user) {
+          const loginRes = await loginAuth(apiUrl, {
+            identifier: payload.username || payload.email,
+            password: payload.password
+          });
+          if (loginRes.ok && loginRes.data?.token) {
+            token = loginRes.data.token;
+            expiresAt = loginRes.data.expires_at || null;
+            user = loginRes.data.user || user;
+          }
+        }
+        const auth = token
+          ? await saveAuthSessionForUrl(apiUrl, { token, expiresAt, user })
+          : await getSanitizedAuthForUrl(apiUrl);
+        return { ok: true, data: auth };
+      }
+
+      case ACTIONS.AUTH_LOGIN: {
+        const settings = await getSettings();
+        const apiUrl = payload.dbApiUrl || settings.dbApiUrl;
+        const res = await loginAuth(apiUrl, {
+          identifier: payload.identifier || payload.username || payload.email,
+          password: payload.password
+        });
+        if (!res.ok) {
+          return {
+            ok: false,
+            offline: Boolean(res.offline),
+            unauthorized: Boolean(res.unauthorized),
+            rateLimited: Boolean(res.rateLimited),
+            error: res.error
+          };
+        }
+        const auth = await saveAuthSessionForUrl(apiUrl, {
+          token: res.data.token,
+          expiresAt: res.data.expires_at || null,
+          user: res.data.user
+        });
+        return { ok: true, data: auth };
+      }
+
+      case ACTIONS.AUTH_UPDATE_PROFILE: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await updateAuthProfile(guard.ctx.apiUrl, guard.ctx.token, {
+          displayName: payload.displayName ?? payload.display_name,
+          currentPassword: payload.currentPassword ?? payload.current_password,
+          newPassword: payload.newPassword ?? payload.new_password
+        });
+        // Wrong current_password returns 401 — do NOT wipe active session unless token itself was rejected!
+        if (res.unauthorized && !payload.newPassword && !payload.new_password) {
+          await clearAuthSessionForUrl(guard.ctx.apiUrl);
+          return { ok: false, unauthorized: true, error: res.error };
+        }
+        if (!res.ok) {
+          return { ok: false, offline: Boolean(res.offline), error: res.error };
+        }
+        const updatedAuth = await saveAuthSessionForUrl(guard.ctx.apiUrl, {
+          token: guard.ctx.token,
+          expiresAt: guard.ctx.session?.expiresAt || null,
+          user: res.data.user
+        });
+        return { ok: true, data: updatedAuth };
+      }
+
+      case ACTIONS.AUTH_LOGOUT: {
+        const settings = await getSettings();
+        const apiUrl = payload.dbApiUrl || settings.dbApiUrl;
+        const session = await getAuthSessionForUrl(apiUrl);
+        let revokedSessions = 0;
+        if (session?.token) {
+          const res = await logoutAuth(apiUrl, session.token, {
+            allDevices: Boolean(payload.allDevices)
+          }).catch(() => null);
+          revokedSessions = Number(res?.data?.revoked_sessions || (res?.ok ? 1 : 0));
+        }
+        const guestAuth = await clearAuthSessionForUrl(apiUrl);
+        return {
+          ok: true,
+          data: { loggedOut: true, revokedSessions, auth: guestAuth }
+        };
+      }
+
+      // ---------------------------------------------------------------------
+      // Phase 2 Reading History (Member Tier Only)
+      // ---------------------------------------------------------------------
+      case ACTIONS.HISTORY_UPSERT: {
+        const pageUrl = payload.pageUrl || sender?.tab?.url || '';
+        const state = await resolveNovelForUrl(pageUrl);
+        const { settings, activeNovel, isSiteBound } = state;
+        const ctx = await getActiveMemberContext(settings);
+        if (!ctx.isMember || settings.dbSyncEnabled === false || settings.autoTrackReadHistory === false) {
+          return { ok: true, data: { saved: false, skipped: true, requiresAuth: !ctx.isMember } };
+        }
+
+        const readerType = payload.readerType || (settings.readerType === 'manga' ? 'manga' : 'novel');
+        const meta = payload.storyName && payload.chapter && payload.website
+          ? {
+              storyName: payload.storyName,
+              storyType: readerType === 'manga' ? 'manga' : 'novel',
+              chapter: payload.chapter,
+              website: payload.website,
+              sourceUrl: pageUrl,
+              isValid: true
+            }
+          : extractStoryMetadata({
+              pageUrl,
+              pageTitle: payload.pageTitle || '',
+              activeNovel,
+              isSiteBound,
+              readerType,
+              domHints: payload.domHints || {}
+            });
+
+        if (!meta.isValid) {
+          return { ok: true, data: { saved: false, skipped: true } };
+        }
+
+        const res = await upsertReadHistoryInDb(ctx.apiUrl, ctx.token, {
+          storyName: meta.storyName,
+          storyType: meta.storyType,
+          chapter: meta.chapter,
+          website: meta.website,
+          chapterUrl: meta.sourceUrl || pageUrl,
+          lastPageIndex: Math.max(0, Number(payload.lastPageIndex ?? payload.last_page_index ?? 0)),
+          isCompleted: payload.isCompleted === undefined ? 0 : payload.isCompleted ? 1 : 0
+        });
+        if (res.unauthorized) {
+          await clearAuthSessionForUrl(ctx.apiUrl);
+          return { ok: true, data: { saved: false, unauthorized: true } };
+        }
+        return {
+          ok: true,
+          data: {
+            saved: Boolean(res.ok && res.data?.saved),
+            record: res.data?.record || null,
+            offline: Boolean(res.offline)
+          }
+        };
+      }
+
+      case ACTIONS.HISTORY_LOOKUP_CURRENT: {
+        const pageUrl = payload.pageUrl || sender?.tab?.url || '';
+        const state = await resolveNovelForUrl(pageUrl);
+        const { settings, activeNovel, isSiteBound } = state;
+        const ctx = await getActiveMemberContext(settings);
+        if (!ctx.isMember || settings.dbSyncEnabled === false) {
+          return { ok: true, data: { found: false, skipped: true, requiresAuth: !ctx.isMember } };
+        }
+
+        const readerType = payload.readerType || (settings.readerType === 'manga' ? 'manga' : 'novel');
+        const meta = extractStoryMetadata({
+          pageUrl,
+          pageTitle: payload.pageTitle || '',
+          activeNovel,
+          isSiteBound,
+          readerType,
+          domHints: payload.domHints || {}
+        });
+        if (!meta.isValid) {
+          return { ok: true, data: { found: false, skipped: true } };
+        }
+
+        const res = await listReadHistoryInDb(ctx.apiUrl, ctx.token, {
+          storyType: meta.storyType,
+          storyName: meta.storyName,
+          website: meta.website,
+          chapter: meta.chapter,
+          limit: 5,
+          offset: 0
+        });
+        if (res.unauthorized) {
+          await clearAuthSessionForUrl(ctx.apiUrl);
+          return { ok: true, data: { found: false, unauthorized: true } };
+        }
+        if (!res.ok) {
+          return { ok: true, data: { found: false, offline: Boolean(res.offline) } };
+        }
+        const rows = Array.isArray(res.data?.history) ? res.data.history : [];
+        const exact =
+          rows.find(
+            (r) =>
+              r.story_name.toLowerCase() === meta.storyName.toLowerCase() &&
+              r.chapter.toLowerCase() === meta.chapter.toLowerCase() &&
+              r.website.toLowerCase() === meta.website.toLowerCase()
+          ) || rows[0] || null;
+
+        return { ok: true, data: { found: Boolean(exact), record: exact, meta } };
+      }
+
+      case ACTIONS.HISTORY_LIST: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await listReadHistoryInDb(guard.ctx.apiUrl, guard.ctx.token, payload);
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải lịch sử đọc.');
+      }
+
+      case ACTIONS.HISTORY_RESUME_LIST: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await listResumeHistoryInDb(guard.ctx.apiUrl, guard.ctx.token, payload);
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải danh sách đọc tiếp.');
+      }
+
+      case ACTIONS.HISTORY_DELETE: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await deleteReadHistoryInDb(guard.ctx.apiUrl, guard.ctx.token, payload.id);
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể xóa mục lịch sử đọc.');
+      }
+
+      // ---------------------------------------------------------------------
+      // Phase 2 Saved Chapter DB Library (Member Tier Only)
+      // ---------------------------------------------------------------------
+      case ACTIONS.DB_LIST_CHAPTERS: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await listChaptersInDb(guard.ctx.apiUrl, payload, { token: guard.ctx.token });
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải Kho Chapter DB.');
+      }
+
+      case ACTIONS.DB_LIST_STORIES: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await listStoriesInDb(guard.ctx.apiUrl, payload, { token: guard.ctx.token });
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải danh sách bộ truyện trong DB.');
+      }
+
+      case ACTIONS.DB_GET_CHAPTER: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await getChapterByIdInDb(guard.ctx.apiUrl, payload.id, { token: guard.ctx.token });
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải chi tiết chapter.');
+      }
+
+      case ACTIONS.DB_UPDATE_CHAPTER: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await updateChapterInDb(
+          guard.ctx.apiUrl,
+          payload.id,
+          {
+            content: payload.content,
+            overlayData: payload.overlayData ?? payload.overlay_data,
+            sourceUrl: payload.sourceUrl ?? payload.source_url
+          },
+          { token: guard.ctx.token }
+        );
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể lưu bản chỉnh sửa chapter.');
+      }
+
+      case ACTIONS.DB_DELETE_CHAPTER: {
+        const guard = await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const res = await deleteChapterInDb(guard.ctx.apiUrl, payload.id, { token: guard.ctx.token });
+        return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể xóa chapter khỏi DB.');
       }
 
       case ACTIONS.GET_DEBUG_LOGS: {

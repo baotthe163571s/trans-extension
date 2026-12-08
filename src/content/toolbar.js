@@ -15,7 +15,8 @@
     autoPullBack: true,
     status: 'idle', // idle | translating | translated | error
     progressText: '',
-    errorText: ''
+    errorText: '',
+    resumeInfo: null // Phase 2 Member-only: { lastPageIndex, storyType } | null
   };
 
   const TOOLBAR_CSS = `
@@ -52,6 +53,25 @@
       transform: translateY(-1px);
       border-color: #f59e0b;
       box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+    }
+    .nl-resume-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(217, 119, 6, 0.92);
+      color: #1c1917;
+      border: 1px solid #fde68a;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .nl-resume-pill:hover {
+      transform: translateY(-1px);
+      background: #f59e0b;
     }
     .nl-dot {
       width: 8px;
@@ -231,6 +251,23 @@
     dock.textContent = '';
 
     if (collapsed) {
+      // Phase 2 Member-only quick resume pill (strictly absent in Guest Mode)
+      if (state.resumeInfo && Number(state.resumeInfo.lastPageIndex) > 0) {
+        const unit = state.resumeInfo.storyType === 'manga' ? 'ảnh' : 'đoạn';
+        const num = Number(state.resumeInfo.lastPageIndex) + 1;
+        const resumeBtn = document.createElement('button');
+        resumeBtn.className = 'nl-resume-pill';
+        resumeBtn.textContent = `🔖 Tiếp tục ${unit} #${num}`;
+        resumeBtn.title = `Nhảy tới vị trí đọc dở gần nhất (${unit} #${num})`;
+        resumeBtn.addEventListener('click', () => {
+          const info = state.resumeInfo;
+          state.resumeInfo = null;
+          render();
+          callbacks.onResumePosition?.(info);
+        });
+        dock.appendChild(resumeBtn);
+      }
+
       const pill = document.createElement('button');
       pill.className = 'nl-pill';
       pill.title = 'Mở thanh công cụ dịch Light Novel (NovelLens AI)';
@@ -291,6 +328,22 @@
       : 'Chưa gắn truyện (mở icon tiện ích để tìm ngữ cảnh)';
     badge.title = badge.textContent;
     panel.appendChild(badge);
+
+    // Phase 2 Member-only quick resume action inside expanded panel
+    if (state.resumeInfo && Number(state.resumeInfo.lastPageIndex) > 0) {
+      const unit = state.resumeInfo.storyType === 'manga' ? 'ảnh' : 'đoạn';
+      const num = Number(state.resumeInfo.lastPageIndex) + 1;
+      const resumeRow = document.createElement('button');
+      resumeRow.className = 'nl-btn active';
+      resumeRow.textContent = `🔖 Tiếp tục vị trí cũ (${unit} #${num})`;
+      resumeRow.addEventListener('click', () => {
+        const info = state.resumeInfo;
+        state.resumeInfo = null;
+        render();
+        callbacks.onResumePosition?.(info);
+      });
+      panel.appendChild(resumeRow);
+    }
 
     // Primary action row: Dịch với Gemini (0 API) + Đắp về toggle + dropdown arrow for API
     const ultraRow = document.createElement('div');

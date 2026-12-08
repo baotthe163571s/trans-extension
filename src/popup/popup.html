@@ -29,6 +29,112 @@
       </div>
     </header>
 
+    <!-- PHASE 2 COMPACT ACCOUNT & TIER BAR (Strict Guest vs. Member Separation) -->
+    <section id="accountBar" class="account-bar hidden">
+      <div class="account-bar-left">
+        <span id="accountTierBadge" class="tier-badge guest">👤 Khách • Cache trình duyệt</span>
+        <span id="serverModeBadge" class="server-pill hidden">Local DB</span>
+      </div>
+      <div class="account-bar-actions">
+        <button id="btnToggleResumeDrawer" type="button" class="mini-pill-btn hidden" title="Danh sách truyện đang đọc tiếp (Thành viên Phase 2)">
+          🔖 Đọc tiếp
+        </button>
+        <button id="btnOpenDbLibraryShortcut" type="button" class="mini-pill-btn hidden" title="Mở Kho Chapter DB (Options)">
+          🗄️ Kho DB
+        </button>
+        <button id="btnToggleAuthDrawer" type="button" class="mini-pill-btn accent">
+          Đăng nhập
+        </button>
+      </div>
+    </section>
+
+    <!-- PHASE 2 COLLAPSIBLE AUTH / UPGRADE DRAWER -->
+    <section id="authDrawer" class="phase2-drawer hidden">
+      <div class="drawer-head">
+        <div>
+          <strong id="authDrawerTitle">✨ Nâng cấp Thành viên (Phase 2)</strong>
+          <p class="muted tiny-text">
+            Khách dùng <strong>cache trình duyệt</strong> đủ tính năng. Đăng nhập để mở khóa <strong>Lịch sử đọc</strong>, <strong>Đọc tiếp</strong> &amp; <strong>Kho Chapter DB</strong>.
+          </p>
+        </div>
+        <button id="btnCloseAuthDrawer" type="button" class="close-x-btn" title="Đóng">×</button>
+      </div>
+
+      <!-- Guest view inside Auth Drawer -->
+      <div id="authGuestPane">
+        <div class="segmented small-seg" role="group">
+          <button id="btnAuthTabLogin" type="button" class="seg-btn active">Đăng nhập</button>
+          <button id="btnAuthTabRegister" type="button" class="seg-btn">Đăng ký mới</button>
+        </div>
+
+        <form id="popupLoginForm" class="auth-form">
+          <input type="text" id="popupLoginIdentifier" class="text-input" placeholder="Username hoặc Email" autocomplete="username" />
+          <input type="password" id="popupLoginPassword" class="text-input" placeholder="Mật khẩu" autocomplete="current-password" />
+          <button id="btnPopupLoginSubmit" type="submit" class="btn btn-primary full-width">
+            🔐 Đăng nhập &amp; Bật Phase 2
+          </button>
+        </form>
+
+        <form id="popupRegisterForm" class="auth-form hidden">
+          <input type="text" id="popupRegUsername" class="text-input" placeholder="Username (3–64 ký tự: a-z, 0-9, _)" autocomplete="username" />
+          <input type="email" id="popupRegEmail" class="text-input" placeholder="Email (VD: reader@example.com)" autocomplete="email" />
+          <input type="text" id="popupRegDisplayName" class="text-input" placeholder="Tên hiển thị (tùy chọn)" />
+          <input type="password" id="popupRegPassword" class="text-input" placeholder="Mật khẩu (tối thiểu 6 ký tự)" autocomplete="new-password" />
+          <button id="btnPopupRegisterSubmit" type="submit" class="btn btn-primary full-width">
+            ✨ Tạo tài khoản &amp; Đăng nhập
+          </button>
+        </form>
+
+        <div class="drawer-foot">
+          <span id="authOriginHint" class="muted tiny-text"></span>
+          <button id="btnOpenAccountOptionsGuest" type="button" class="link-btn small">Cài đặt máy chủ ↗</button>
+        </div>
+      </div>
+
+      <!-- Member view inside Auth Drawer -->
+      <div id="authMemberPane" class="hidden">
+        <div class="member-info-box">
+          <div class="member-name" id="authMemberName"></div>
+          <div class="muted tiny-text" id="authMemberMeta"></div>
+        </div>
+        <div class="input-row mt-8">
+          <button id="btnOpenAccountOptions" type="button" class="btn btn-ghost small-btn flex-1">
+            ⚙️ Quản lý tài khoản
+          </button>
+          <button id="btnPopupLogout" type="button" class="btn btn-danger-ghost small-btn">
+            Đăng xuất
+          </button>
+        </div>
+      </div>
+
+      <div id="popupAuthStatus" class="inline-status hidden"></div>
+    </section>
+
+    <!-- PHASE 2 COLLAPSIBLE "ĐỌC TIẾP" (CONTINUE READING — MEMBER ONLY) -->
+    <section id="resumeDrawer" class="phase2-drawer hidden">
+      <div class="drawer-head">
+        <div>
+          <strong>🔖 Đọc tiếp gần đây</strong>
+          <p class="muted tiny-text">Tự động lưu tiến độ theo tài khoản của bạn</p>
+        </div>
+        <button id="btnCloseResumeDrawer" type="button" class="close-x-btn" title="Đóng">×</button>
+      </div>
+
+      <div class="filter-chips" id="resumeFilterChips">
+        <button type="button" class="chip-btn active" data-resume-type="">Tất cả</button>
+        <button type="button" class="chip-btn" data-resume-type="manga">🖼️ Truyện tranh</button>
+        <button type="button" class="chip-btn" data-resume-type="novel">📖 Truyện chữ</button>
+      </div>
+
+      <div id="popupResumeList" class="resume-list"></div>
+      <div id="popupResumeStatus" class="inline-status hidden"></div>
+
+      <div class="drawer-foot">
+        <button id="btnOpenFullHistory" type="button" class="link-btn small">Toàn bộ Lịch sử đọc ↗</button>
+        <button id="btnOpenFullLibrary" type="button" class="link-btn small">Kho Chapter DB ↗</button>
+      </div>
+    </section>
+
     <!-- SCREEN 0: EXTENSION OFF -->
     <section id="offScreen" class="screen hidden">
       <div class="off-card">
@@ -330,11 +436,14 @@
 
         <div class="card">
           <div class="card-head">
-            <span class="card-label">🗄️ MySQL Database (Đắp trực tiếp)</span>
-            <span class="badge-optional">Local DB</span>
+            <span class="card-label">🗄️ MySQL Database (Thành viên Phase 2)</span>
+            <span id="mangaDbModePill" class="badge-optional">Local DB</span>
           </div>
+          <p class="muted small-text">
+            Chế độ Khách dùng <strong>cache trình duyệt</strong>. Khi <strong>đăng nhập tài khoản</strong>, chapter &amp; lịch sử đọc tự đồng bộ MySQL DB.
+          </p>
 
-          <label class="switch-row" for="chkMangaDbSync">
+          <label class="switch-row mt-8" for="chkMangaDbSync">
             <span class="switch-label">Trùng truyện + chapter + web → đắp DB luôn</span>
             <span class="switch">
               <input type="checkbox" id="chkMangaDbSync" />
@@ -342,8 +451,24 @@
             </span>
           </label>
 
+          <label class="switch-row" for="chkMangaAutoTrackHistory">
+            <span class="switch-label">Tự động lưu lịch sử đọc &amp; vị trí trang</span>
+            <span class="switch">
+              <input type="checkbox" id="chkMangaAutoTrackHistory" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
           <div class="field mt-8">
-            <label for="mangaDbApiUrlInput">Địa chỉ Local MySQL Bridge Server</label>
+            <label for="mangaDbPresetSelect">Chế độ máy chủ (Hybrid)</label>
+            <select id="mangaDbPresetSelect" class="select-input">
+              <option value="local">Local MySQL (http://localhost:3845)</option>
+              <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+            </select>
+          </div>
+
+          <div class="field mt-8">
+            <label for="mangaDbApiUrlInput">Địa chỉ Bridge API Server</label>
             <div class="input-row">
               <input
                 type="text"
@@ -674,11 +799,11 @@
 
         <div class="card">
           <div class="card-head">
-            <span class="card-label">🗄️ MySQL Database (Lưu &amp; Đắp trực tiếp)</span>
-            <span class="badge-optional">Local DB</span>
+            <span class="card-label">🗄️ MySQL Database (Thành viên Phase 2)</span>
+            <span id="novelDbModePill" class="badge-optional">Local DB</span>
           </div>
           <p class="muted small-text">
-            Tự động lưu truyện chữ &amp; truyện tranh vào MySQL cục bộ. Khi trùng <strong>tên truyện + chapter + trang web</strong> sẽ đắp trực tiếp không cần gọi AI.
+            Chế độ Khách dùng <strong>cache trình duyệt</strong>. Khi <strong>đăng nhập tài khoản</strong>, chapter &amp; lịch sử đọc tự đồng bộ lên MySQL DB.
           </p>
 
           <label class="switch-row mt-8" for="chkDbSync">
@@ -689,8 +814,24 @@
             </span>
           </label>
 
+          <label class="switch-row" for="chkAutoTrackHistory">
+            <span class="switch-label">Tự động lưu lịch sử đọc &amp; vị trí đoạn</span>
+            <span class="switch">
+              <input type="checkbox" id="chkAutoTrackHistory" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
           <div class="field mt-8">
-            <label for="dbApiUrlInput">Địa chỉ Local MySQL Bridge Server</label>
+            <label for="dbPresetSelect">Chế độ máy chủ (Hybrid)</label>
+            <select id="dbPresetSelect" class="select-input">
+              <option value="local">Local MySQL (http://localhost:3845)</option>
+              <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+            </select>
+          </div>
+
+          <div class="field mt-8">
+            <label for="dbApiUrlInput">Địa chỉ Bridge API Server</label>
             <div class="input-row">
               <input
                 type="text"

@@ -149,13 +149,131 @@ export async function resolveNovelForUrl(rawUrl) {
   const boundId = pattern ? bindings[pattern] : null;
   const targetId = boundId || settings.activeNovelId;
   const activeNovel = novels.find((n) => n.id === targetId) || null;
+  const auth = await getSanitizedAuthForUrl(settings.dbApiUrl);
   return {
     settings,
     novels,
     activeNovel,
     sitePattern: pattern,
-    isSiteBound: Boolean(boundId && activeNovel)
+    isSiteBound: Boolean(boundId && activeNovel),
+    auth
   };
+}
+
+/**
+ * Normalizes a Bridge Server URL into a stable origin key for session isolation
+ * (Local localhost:3845 vs Cloud HTTPS servers never share tokens).
+ */
+export function normalizeOriginKey(rawUrl) {
+  const input = String(rawUrl || '').trim() || DEFAULT_SETTINGS.dbApiUrl;
+  try {
+    const parsed = new URL(input);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return new URL(DEFAULT_SETTINGS.dbApiUrl).origin;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return new URL(DEFAULT_SETTINGS.dbApiUrl).origin;
+  }
+}
+
+/**
+ * Pure helper to determine whether a stored session record is still valid (non-expired token).
+ */
+export function isAuthSessionRecordValid(record, now = Date.now()) {
+  if (!record || typeof record.token !== 'string' || !record.token.trim()) return false;
+  if (record.expiresAt) {
+    const exp = Date.parse(record.expiresAt);
+    if (Number.isFinite(exp) && exp <= now) return false;
+  }
+  return true;
+}
+
+/**
+ * Pure projection helper that strips Bearer token before sharing auth state with UI/Content scripts.
+ */
+export function projectSanitizedAuth(record, serverOrigin, now = Date.now()) {
+  if (!isAuthSessionRecordValid(record, now)) {
+    return {
+      loggedIn: false,
+      tier: 'guest',
+      user: null,
+      serverOrigin
+    };
+  }
+  const u = record.user || null;
+  return {
+    loggedIn: true,
+    tier: 'member',
+    user: u
+      ? {
+          id: u.id,
+          username: u.username,
+          email: u.email,
+          display_name: u.display_name || u.username,
+          role: u.role || 'user'
+        }
+      : null,
+    expiresAt: record.expiresAt || null,
+    serverOrigin
+  };
+}
+
+export async function getAllAuthSessions() {
+  const area = getStorageArea();
+  const data = await area.get(STORAGE_KEYS.AUTH_SESSIONS);
+  return data[STORAGE_KEYS.AUTH_SESSIONS] && typeof data[STORAGE_KEYS.AUTH_SESSIONS] === 'object'
+    ? data[STORAGE_KEYS.AUTH_SESSIONS]
+    : {};
+}
+
+export async function getAuthSessionForUrl(apiBaseUrl) {
+  const origin = normalizeOriginKey(apiBaseUrl);
+  const all = await getAllAuthSessions();
+  const rec = all[origin] || null;
+  if (!isAuthSessionRecordValid(rec)) {
+    return null;
+  }
+  return { ...rec, serverOrigin: origin };
+}
+
+export async function getSanitizedAuthForUrl(apiBaseUrl) {
+  const origin = normalizeOriginKey(apiBaseUrl);
+  const all = await getAllAuthSessions();
+  return projectSanitizedAuth(all[origin] || null, origin);
+}
+
+export async function saveAuthSessionForUrl(apiBaseUrl, { token, expiresAt = null, user = null }) {
+  const origin = normalizeOriginKey(apiBaseUrl);
+  const area = getStorageArea();
+  const all = await getAllAuthSessions();
+  all[origin] = {
+    token: String(token || '').trim(),
+    expiresAt: expiresAt || null,
+    user: user
+      ? {
+          id: user.id,
+          username: user.username,
+          email: user.email,
+          display_name: user.display_name || user.username,
+          role: user.role || 'user'
+        }
+      : null,
+    updatedAt: Date.now()
+  };
+  await area.set({ [STORAGE_KEYS.AUTH_SESSIONS]: all });
+  return projectSanitizedAuth(all[origin], origin);
+}
+
+export async function clearAuthSessionForUrl(apiBaseUrl) {
+  const origin = normalizeOriginKey(apiBaseUrl);
+  const area = getStorageArea();
+  const all = await getAllAuthSessions();
+  if (all[origin]) {
+    delete all[origin];
+    await area.set({ [STORAGE_KEYS.AUTH_SESSIONS]: all });
+  }
+  return projectSanitizedAuth(null, origin);
 }
 
 /**

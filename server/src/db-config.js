@@ -1,0 +1,103 @@
+/**
+ * Shared MySQL & Hybrid Server configuration loader for NovelLens AI Bridge Server.
+ * Removes hardcoded credential fallbacks and handles both Local MySQL 8 (non-TLS) and Cloud TLS MySQL.
+ */
+
+export function parseBoolEnv(raw, defaultValue = false) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return defaultValue;
+  }
+  const v = String(raw).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(v)) return true;
+  if (['0', 'false', 'no', 'off'].includes(v)) return false;
+  return defaultValue;
+}
+
+export function parseIntEnv(raw, defaultValue, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return defaultValue;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+export function isLocalHost(host) {
+  const h = String(host || '').trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+/**
+ * Builds mysql2 connection/pool config from environment variables.
+ */
+export function buildMysqlConfig(env = process.env, { includeDatabase = true, multipleStatements = false } = {}) {
+  const host = String(env.MYSQL_HOST || '127.0.0.1').trim();
+  const port = parseIntEnv(env.MYSQL_PORT, 3306, { min: 1, max: 65535 });
+  const user = String(env.MYSQL_USER || 'root').trim();
+  const password = env.MYSQL_PASSWORD !== undefined ? String(env.MYSQL_PASSWORD) : '';
+  const database = String(env.MYSQL_DATABASE || 'novellens_db').trim();
+
+  const useSsl = parseBoolEnv(env.MYSQL_SSL, false);
+  const rejectUnauthorized = parseBoolEnv(env.MYSQL_SSL_REJECT_UNAUTHORIZED, true);
+  // MySQL 8 defaults to caching_sha2_password; allowPublicKeyRetrieval is needed on local non-TLS connections.
+  const allowPublicKeyRetrieval = parseBoolEnv(
+    env.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL,
+    !useSsl && isLocalHost(host)
+  );
+
+  const config = {
+    host,
+    port,
+    user,
+    password,
+    charset: 'utf8mb4',
+    allowPublicKeyRetrieval
+  };
+
+  if (useSsl) {
+    config.ssl = { rejectUnauthorized };
+  }
+
+  if (includeDatabase) {
+    config.database = database;
+    config.waitForConnections = true;
+    config.connectionLimit = parseIntEnv(env.MYSQL_CONNECTION_LIMIT, 10, { min: 1, max: 100 });
+    config.queueLimit = 0;
+  }
+
+  if (multipleStatements) {
+    config.multipleStatements = true;
+  }
+
+  return config;
+}
+
+/**
+ * Builds Hybrid HTTP Server runtime & security configuration from environment variables.
+ */
+export function buildServerConfig(env = process.env) {
+  const rawMode = String(env.SERVER_MODE || 'local').trim().toLowerCase();
+  const serverMode = rawMode === 'cloud' ? 'cloud' : 'local';
+  const requireAuthForWrite = parseBoolEnv(env.REQUIRE_AUTH_FOR_WRITE, serverMode === 'cloud');
+  const trustProxy = parseBoolEnv(env.TRUST_PROXY, false);
+
+  const corsAllowedOrigins = String(env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const rateLimitAuthMax = parseIntEnv(env.RATE_LIMIT_AUTH_MAX, 15, { min: 1, max: 10000 });
+  const rateLimitAuthWindowMs = parseIntEnv(env.RATE_LIMIT_AUTH_WINDOW_MS, 15 * 60 * 1000, {
+    min: 1000,
+    max: 24 * 60 * 60 * 1000
+  });
+
+  return {
+    port: parseIntEnv(env.PORT, 3845, { min: 1, max: 65535 }),
+    host: String(env.HOST || '127.0.0.1').trim(),
+    apiVersion: '2.0',
+    serverMode,
+    requireAuthForWrite,
+    trustProxy,
+    corsAllowedOrigins,
+    rateLimitAuthMax,
+    rateLimitAuthWindowMs
+  };
+}

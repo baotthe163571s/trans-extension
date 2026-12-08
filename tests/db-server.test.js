@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createAppServer } from '../server/src/app.js';
+import { buildMysqlConfig, buildServerConfig } from '../server/src/db-config.js';
+import { createInMemoryRepo } from './helpers/in-memory-repo.js';
 import {
   checkDbHealth,
   lookupChapterInDb,
@@ -14,210 +16,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-/**
- * Faithful in-memory mock of createMysqlRepository for fast zero-daemon HTTP integration tests.
- */
-function createInMemoryRepo() {
-  let nextChapterId = 1;
-  let nextUserId = 1;
-  let nextReadId = 1;
-  const chapters = new Map(); // compositeKey -> row
-  const users = new Map(); // id -> row
-  const sessions = new Map(); // tokenHash -> { userId, expiresAt }
-  const readHistory = new Map(); // compositeKey -> row
-
-  const chapterKey = (storyName, chapter, website, storyType) =>
-    `${storyName.toLowerCase()}|${chapter.toLowerCase()}|${website.toLowerCase()}|${storyType}`;
-
-  return {
-    async healthCheck() {
-      const all = Array.from(chapters.values());
-      return {
-        database: 'novellens_db',
-        counts: {
-          chapters: all.length,
-          manga: all.filter((c) => c.story_type === 'manga').length,
-          novel: all.filter((c) => c.story_type === 'novel').length,
-          users: users.size,
-          readHistory: readHistory.size
-        }
-      };
-    },
-
-    async lookupChapter({ storyName, chapter, website, storyType = null }) {
-      if (storyType) {
-        return chapters.get(chapterKey(storyName, chapter, website, storyType)) || null;
-      }
-      for (const row of chapters.values()) {
-        if (
-          row.story_name.toLowerCase() === storyName.toLowerCase() &&
-          row.chapter.toLowerCase() === chapter.toLowerCase() &&
-          row.website.toLowerCase() === website.toLowerCase()
-        ) {
-          return row;
-        }
-      }
-      return null;
-    },
-
-    async upsertChapter({
-      storyName,
-      storyType,
-      chapter,
-      website,
-      content,
-      overlayDataStr,
-      sourceUrl,
-      sourceLang,
-      targetLang
-    }) {
-      const key = chapterKey(storyName, chapter, website, storyType);
-      const existing = chapters.get(key);
-      const now = new Date().toISOString();
-      const row = {
-        id: existing ? existing.id : nextChapterId++,
-        story_name: storyName,
-        story_type: storyType,
-        chapter,
-        website,
-        content,
-        overlay_data: overlayDataStr,
-        source_url: sourceUrl || existing?.source_url || null,
-        source_lang: sourceLang || 'auto',
-        target_lang: targetLang || 'vi',
-        saved_at: now,
-        updated_at: now
-      };
-      chapters.set(key, row);
-      return {
-        id: row.id,
-        story_name: row.story_name,
-        story_type: row.story_type,
-        chapter: row.chapter,
-        website: row.website
-      };
-    },
-
-    async listChapters({ storyType = null, storyName = '', website = '' } = {}) {
-      return Array.from(chapters.values()).filter((r) => {
-        if (storyType && r.story_type !== storyType) return false;
-        if (storyName && !r.story_name.toLowerCase().includes(storyName.toLowerCase())) return false;
-        if (website && r.website !== website) return false;
-        return true;
-      });
-    },
-
-    async deleteChapter(id) {
-      for (const [k, v] of chapters.entries()) {
-        if (v.id === id) {
-          chapters.delete(k);
-          return true;
-        }
-      }
-      return false;
-    },
-
-    async createUser({ username, email, passwordHash, displayName }) {
-      for (const u of users.values()) {
-        if (u.username === username || u.email === email) {
-          const err = new Error('Duplicate entry');
-          err.code = 'ER_DUP_ENTRY';
-          throw err;
-        }
-      }
-      const user = {
-        id: nextUserId++,
-        username,
-        email,
-        password_hash: passwordHash,
-        display_name: displayName || username,
-        avatar_url: null,
-        role: 'user',
-        is_active: 1,
-        last_login_at: null
-      };
-      users.set(user.id, user);
-      return {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        display_name: user.display_name,
-        role: user.role
-      };
-    },
-
-    async findUserByIdentifier(identifier) {
-      for (const u of users.values()) {
-        if (u.username === identifier || u.email === identifier) return u;
-      }
-      return null;
-    },
-
-    async touchUserLastLogin(userId) {
-      const u = users.get(userId);
-      if (u) u.last_login_at = new Date().toISOString();
-    },
-
-    async createSession({ userId, tokenHash, expiresAt }) {
-      sessions.set(tokenHash, { userId, expiresAt });
-    },
-
-    async findUserBySessionTokenHash(tokenHash) {
-      const s = sessions.get(tokenHash);
-      if (!s || s.expiresAt.getTime() <= Date.now()) return null;
-      const u = users.get(s.userId);
-      if (!u || !u.is_active) return null;
-      return {
-        id: u.id,
-        username: u.username,
-        email: u.email,
-        display_name: u.display_name,
-        role: u.role
-      };
-    },
-
-    async upsertReadChapter({
-      userId,
-      storyName,
-      storyType,
-      chapter,
-      website,
-      chapterUrl,
-      lastPageIndex,
-      isCompleted
-    }) {
-      const cached = await this.lookupChapter({ storyName, chapter, website, storyType });
-      const key = `${userId}|${chapterKey(storyName, chapter, website, storyType)}`;
-      const existing = readHistory.get(key);
-      const rec = {
-        id: existing ? existing.id : nextReadId++,
-        user_id: userId,
-        chapter_id: cached ? cached.id : null,
-        story_name: storyName,
-        story_type: storyType,
-        chapter,
-        website,
-        chapter_url: chapterUrl,
-        last_page_index: lastPageIndex,
-        is_completed: isCompleted,
-        read_at: new Date().toISOString()
-      };
-      readHistory.set(key, rec);
-      return rec;
-    },
-
-    async listReadChapters({ userId, storyType = null, storyName = '' }) {
-      return Array.from(readHistory.values()).filter((r) => {
-        if (r.user_id !== userId) return false;
-        if (storyType && r.story_type !== storyType) return false;
-        if (storyName && !r.story_name.toLowerCase().includes(storyName.toLowerCase())) return false;
-        return true;
-      });
-    }
-  };
-}
-
-test('database/schema.sql defines required tables, columns, unique keys, and foreign keys for MySQL Workbench', () => {
+test('database/schema.sql defines required tables, columns, unique keys, foreign keys, and Phase 2 views', () => {
   const schemaPath = path.resolve(__dirname, '..', 'database', 'schema.sql');
   const sql = fs.readFileSync(schemaPath, 'utf8');
 
@@ -237,6 +36,35 @@ test('database/schema.sql defines required tables, columns, unique keys, and for
   assert.match(sql, /FOREIGN KEY \(`user_id`\) REFERENCES `users` \(`id`\)/);
   assert.match(sql, /FOREIGN KEY \(`chapter_id`\) REFERENCES `story_chapters` \(`id`\)/);
   assert.match(sql, /CREATE OR REPLACE VIEW `v_story_chapters_vi`/);
+  assert.match(sql, /CREATE OR REPLACE VIEW `v_user_read_history_vi`/);
+});
+
+test('db-config builds secure local and cloud configs without hardcoded passwords', () => {
+  const localDb = buildMysqlConfig({});
+  assert.equal(localDb.password, '');
+  assert.equal(localDb.allowPublicKeyRetrieval, true);
+  assert.equal(localDb.ssl, undefined);
+
+  const cloudDb = buildMysqlConfig({
+    MYSQL_HOST: 'db.cloud.example.com',
+    MYSQL_PASSWORD: 'strong-secret',
+    MYSQL_SSL: 'true'
+  });
+  assert.equal(cloudDb.password, 'strong-secret');
+  assert.equal(cloudDb.allowPublicKeyRetrieval, false);
+  assert.deepEqual(cloudDb.ssl, { rejectUnauthorized: true });
+
+  const localSrv = buildServerConfig({});
+  assert.equal(localSrv.serverMode, 'local');
+  assert.equal(localSrv.requireAuthForWrite, false);
+
+  const cloudSrv = buildServerConfig({
+    SERVER_MODE: 'cloud',
+    CORS_ALLOWED_ORIGINS: 'chrome-extension://*,https://reader.example.com'
+  });
+  assert.equal(cloudSrv.serverMode, 'cloud');
+  assert.equal(cloudSrv.requireAuthForWrite, true);
+  assert.deepEqual(cloudSrv.corsAllowedOrigins, ['chrome-extension://*', 'https://reader.example.com']);
 });
 
 test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay lookup, auth, and read history end-to-end', async () => {
@@ -247,13 +75,14 @@ test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay look
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. Health check via extension db-client
     const health0 = await checkDbHealth(baseUrl);
     assert.equal(health0.ok, true);
+    assert.equal(health0.apiVersion, '2.0');
+    assert.equal(health0.serverMode, 'local');
+    assert.equal(health0.authRequiredForWrite, false);
     assert.equal(health0.database, 'novellens_db');
     assert.equal(health0.counts.chapters, 0);
 
-    // 2. Save a novel chapter with special characters in story_name & leading zeros in chapter
     const saveNovel = await saveChapterToDb(baseUrl, {
       storyName: 'Đấu La Đại Lục 3: Long Vương! [Full]',
       storyType: 'novel',
@@ -270,7 +99,6 @@ test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay look
     assert.equal(saveNovel.chapter, '5');
     assert.equal(saveNovel.website, 'truyenfull.vn');
 
-    // 3. Lookup matching (story_name + chapter + website) -> instant hit for direct overlay
     const lookupNovel = await lookupChapterInDb(baseUrl, {
       storyName: 'Đấu La Đại Lục 3 Long Vương Full',
       storyType: 'novel',
@@ -281,7 +109,6 @@ test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay look
     assert.equal(lookupNovel.chapter.content, 'Đường Vũ Lân thức tỉnh Lam Ngân Thảo.');
     assert.equal(lookupNovel.chapter.overlay_data.paragraphs[0].translated, 'Đường Vũ Lân thức tỉnh Lam Ngân Thảo.');
 
-    // 4. Save a manga chapter & test upsert on duplicate key (updates content without duplicating row)
     const saveManga1 = await saveChapterToDb(baseUrl, {
       storyName: 'Solo Leveling: Arise!',
       storyType: 'manga',
@@ -312,7 +139,6 @@ test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay look
     assert.equal(lookupManga.found, true);
     assert.equal(lookupManga.chapter.overlay_data.images[0].regions[0].translatedText, 'Đứng dậy đi!');
 
-    // 5. Auth (register + login) & Manga read history linked to users + story_chapters
     const regRes = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -325,6 +151,7 @@ test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay look
     }).then((r) => r.json());
     assert.equal(regRes.ok, true);
     assert.equal(regRes.user.username, 'reader01');
+    assert.ok(regRes.token); // Phase 2 auto_login issues token immediately
 
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
@@ -350,23 +177,386 @@ test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay look
       })
     }).then((r) => r.json());
     assert.equal(readSaveRes.ok, true);
-    assert.equal(readSaveRes.record.chapter_id, saveManga2.id); // Auto-linked to cached story_chapters row!
+    assert.equal(readSaveRes.record.chapter_id, saveManga2.id);
 
     const historyRes = await fetch(`${baseUrl}/api/read-history?story_type=manga`, {
       headers: { Authorization: `Bearer ${loginRes.token}` }
     }).then((r) => r.json());
     assert.equal(historyRes.ok, true);
+    assert.equal(historyRes.total, 1);
     assert.equal(historyRes.count, 1);
     assert.equal(historyRes.history[0].story_name, 'Solo Leveling Arise');
     assert.equal(historyRes.history[0].last_page_index, 18);
 
-    // 6. Health counts reflect all stored entities
     const healthFinal = await checkDbHealth(baseUrl);
     assert.equal(healthFinal.counts.chapters, 2);
     assert.equal(healthFinal.counts.novel, 1);
     assert.equal(healthFinal.counts.manga, 1);
     assert.equal(healthFinal.counts.users, 1);
     assert.equal(healthFinal.counts.readHistory, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Phase 2 Auth: profile update, password change, logout, and logout-all revoke tokens cleanly', async () => {
+  const repo = createInMemoryRepo();
+  const server = createAppServer(repo);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const reg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'member_a',
+        email: 'member_a@example.com',
+        password: 'oldPassword1',
+        display_name: 'Thành viên A'
+      })
+    }).then((r) => r.json());
+    const token1 = reg.token;
+    assert.ok(token1);
+
+    // Second device login
+    const login2 = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'member_a@example.com', password: 'oldPassword1' })
+    }).then((r) => r.json());
+    const token2 = login2.token;
+    assert.ok(token2 && token2 !== token1);
+
+    // Update display_name + password
+    const patchWrongPw = await fetch(`${baseUrl}/api/auth/me`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token1}` },
+      body: JSON.stringify({ current_password: 'wrong', new_password: 'newPassword2' })
+    });
+    assert.equal(patchWrongPw.status, 401);
+
+    const patchOk = await fetch(`${baseUrl}/api/auth/me`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token1}` },
+      body: JSON.stringify({
+        display_name: 'Đại Hiệp A',
+        current_password: 'oldPassword1',
+        new_password: 'newPassword2'
+      })
+    }).then((r) => r.json());
+    assert.equal(patchOk.ok, true);
+    assert.equal(patchOk.user.display_name, 'Đại Hiệp A');
+
+    // Logout token1 only -> token1 rejected (401), token2 still valid (200)
+    const logout1 = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token1}` }
+    }).then((r) => r.json());
+    assert.equal(logout1.logged_out, true);
+
+    const me1 = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token1}` }
+    });
+    assert.equal(me1.status, 401);
+
+    const me2 = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token2}` }
+    });
+    assert.equal(me2.status, 200);
+
+    // Login with new password & logout-all revokes both token2 and token3
+    const login3 = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'member_a', password: 'newPassword2' })
+    }).then((r) => r.json());
+    assert.equal(login3.ok, true);
+
+    const logoutAll = await fetch(`${baseUrl}/api/auth/logout-all`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${login3.token}` }
+    }).then((r) => r.json());
+    assert.equal(logoutAll.ok, true);
+    assert.equal(logoutAll.revoked_sessions, 2);
+
+    const me2After = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token2}` }
+    });
+    assert.equal(me2After.status, 401);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Phase 2 Reading History: grouped /resume, chapter exact filter, and IDOR-protected DELETE', async () => {
+  const repo = createInMemoryRepo();
+  const server = createAppServer(repo);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const userA = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'user_a', email: 'a@test.io', password: 'password1' })
+    }).then((r) => r.json());
+
+    const userB = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'user_b', email: 'b@test.io', password: 'password2' })
+    }).then((r) => r.json());
+
+    // User A reads chapters 10 and 11 of same manga + chapter 1 of a novel
+    const postH = (token, payload) =>
+      fetch(`${baseUrl}/api/read-history`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload)
+      }).then((r) => r.json());
+
+    const h1 = await postH(userA.token, {
+      story_name: 'Omniscient Reader',
+      story_type: 'manga',
+      chapter: '10',
+      website: 'webtoons.com',
+      chapter_url: 'https://webtoons.com/ep10',
+      last_page_index: 25,
+      is_completed: true
+    });
+    await postH(userA.token, {
+      story_name: 'Omniscient Reader',
+      story_type: 'manga',
+      chapter: '11',
+      website: 'webtoons.com',
+      chapter_url: 'https://webtoons.com/ep11',
+      last_page_index: 9,
+      is_completed: false
+    });
+    await postH(userA.token, {
+      story_name: 'Shadow Slave',
+      story_type: 'novel',
+      chapter: '100',
+      website: 'novelfire.net',
+      chapter_url: 'https://novelfire.net/ch100',
+      last_page_index: 12,
+      is_completed: false
+    });
+
+    // Resume endpoint groups Omniscient Reader into 1 latest row (ch 11) with count=2
+    const resume = await fetch(`${baseUrl}/api/read-history/resume`, {
+      headers: { Authorization: `Bearer ${userA.token}` }
+    }).then((r) => r.json());
+    assert.equal(resume.ok, true);
+    assert.equal(resume.count, 2);
+    const orv = resume.items.find((i) => i.story_name === 'Omniscient Reader');
+    assert.equal(orv.chapter, '11');
+    assert.equal(orv.last_page_index, 9);
+    assert.equal(orv.is_completed, 0);
+    assert.equal(orv.chapters_read_count, 2);
+
+    // Exact chapter lookup for quick-resume
+    const exact = await fetch(
+      `${baseUrl}/api/read-history?story_type=manga&story_name=Omniscient+Reader&website=webtoons.com&chapter=11`,
+      { headers: { Authorization: `Bearer ${userA.token}` } }
+    ).then((r) => r.json());
+    assert.equal(exact.total, 1);
+    assert.equal(exact.history[0].last_page_index, 9);
+
+    // User B cannot delete User A's history record (IDOR protection)
+    const crossDel = await fetch(`${baseUrl}/api/read-history/${h1.record.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${userB.token}` }
+    });
+    assert.equal(crossDel.status, 404);
+
+    // User A deletes own record cleanly
+    const ownDel = await fetch(`${baseUrl}/api/read-history/${h1.record.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${userA.token}` }
+    }).then((r) => r.json());
+    assert.equal(ownDel.ok, true);
+    assert.equal(ownDel.deleted, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Phase 2 Saved Chapter Library: paginated list, /api/stories, GET/:id, and PATCH/:id edit round-trip', async () => {
+  const repo = createInMemoryRepo();
+  const server = createAppServer(repo);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const ch1 = await saveChapterToDb(baseUrl, {
+      storyName: 'Lord of Mysteries',
+      storyType: 'novel',
+      chapter: '1',
+      website: 'novelfire.net',
+      content: 'Chu Minh Thụy tỉnh dậy.',
+      overlayData: {
+        version: 1,
+        type: 'novel',
+        paragraphs: [{ index: 0, hash: 'h1', translated: 'Chu Minh Thụy tỉnh dậy.' }]
+      }
+    });
+    await saveChapterToDb(baseUrl, {
+      storyName: 'Lord of Mysteries',
+      storyType: 'novel',
+      chapter: '2',
+      website: 'novelfire.net',
+      content: 'Klein nhìn vào gương.'
+    });
+    await saveChapterToDb(baseUrl, {
+      storyName: 'Return of Mount Hua',
+      storyType: 'manga',
+      chapter: '50',
+      website: 'comic.naver.com',
+      content: '[Ảnh 1]\n- Kiếm khí Hoa Sơn!'
+    });
+
+    // Paginated list with total count (excludes overlay_data)
+    const page1 = await fetch(`${baseUrl}/api/chapters?story_type=novel&limit=1&offset=0`).then((r) => r.json());
+    assert.equal(page1.ok, true);
+    assert.equal(page1.total, 2);
+    assert.equal(page1.count, 1);
+    assert.equal(page1.chapters[0].overlay_data, undefined);
+
+    // Story summaries
+    const stories = await fetch(`${baseUrl}/api/stories`).then((r) => r.json());
+    assert.equal(stories.ok, true);
+    assert.equal(stories.total, 2);
+    const lotm = stories.stories.find((s) => s.story_name === 'Lord of Mysteries');
+    assert.equal(lotm.chapter_count, 2);
+
+    // Full detail GET /api/chapters/:id
+    const detail = await fetch(`${baseUrl}/api/chapters/${ch1.id}`).then((r) => r.json());
+    assert.equal(detail.ok, true);
+    assert.equal(detail.chapter.overlay_data.paragraphs[0].hash, 'h1');
+
+    // Edit PATCH /api/chapters/:id preserving unique key & updating overlay_data
+    const patched = await fetch(`${baseUrl}/api/chapters/${ch1.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content: 'Chu Minh Thụy bừng tỉnh trong cơn đau đầu.',
+        overlay_data: {
+          version: 1,
+          type: 'novel',
+          paragraphs: [{ index: 0, hash: 'h1', translated: 'Chu Minh Thụy bừng tỉnh trong cơn đau đầu.' }]
+        }
+      })
+    }).then((r) => r.json());
+    assert.equal(patched.ok, true);
+    assert.equal(patched.updated, true);
+
+    // Lookup immediately reflects edited text
+    const lookupAfterEdit = await lookupChapterInDb(baseUrl, {
+      storyName: 'Lord of Mysteries',
+      storyType: 'novel',
+      chapter: '1',
+      website: 'novelfire.net'
+    });
+    assert.equal(lookupAfterEdit.chapter.content, 'Chu Minh Thụy bừng tỉnh trong cơn đau đầu.');
+    assert.equal(lookupAfterEdit.chapter.overlay_data.paragraphs[0].hash, 'h1');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Phase 2 Hybrid Cloud Hardening: REQUIRE_AUTH_FOR_WRITE, CORS allowlist, and Auth IP rate limit', async () => {
+  const repo = createInMemoryRepo();
+  const server = createAppServer(repo, {
+    serverMode: 'cloud',
+    requireAuthForWrite: true,
+    corsAllowedOrigins: ['chrome-extension://*', 'https://allowed.example.com'],
+    rateLimitAuthMax: 2,
+    rateLimitAuthWindowMs: 60_000
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Health reports cloud capabilities
+    const health = await checkDbHealth(baseUrl);
+    assert.equal(health.serverMode, 'cloud');
+    assert.equal(health.authRequiredForWrite, true);
+
+    // 2. CORS blocks disallowed origin (403) and allows chrome-extension://* (200)
+    const blockedCors = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil.example.net' }
+    });
+    assert.equal(blockedCors.status, 403);
+
+    const allowedCors = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'chrome-extension://abcdefghijklmnop' }
+    });
+    assert.equal(allowedCors.status, 200);
+    assert.equal(allowedCors.headers.get('access-control-allow-origin'), 'chrome-extension://abcdefghijklmnop');
+
+    // 3. Anonymous chapter write blocked with 401
+    const anonWrite = await fetch(`${baseUrl}/api/chapters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        story_name: 'Cloud Novel',
+        story_type: 'novel',
+        chapter: '1',
+        website: 'example.com',
+        content: 'Blocked'
+      })
+    });
+    assert.equal(anonWrite.status, 401);
+
+    // 4. Register & use Bearer token to write/patch/delete
+    const reg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'clouduser', email: 'c@example.com', password: 'password123' })
+    }).then((r) => r.json());
+    assert.ok(reg.token);
+
+    const authedSave = await saveChapterToDb(
+      baseUrl,
+      {
+        storyName: 'Cloud Novel',
+        storyType: 'novel',
+        chapter: '1',
+        website: 'example.com',
+        content: 'Allowed with Bearer'
+      },
+      { token: reg.token }
+    );
+    assert.equal(authedSave.saved, true);
+
+    const anonPatch = await fetch(`${baseUrl}/api/chapters/${authedSave.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'Hacked' })
+    });
+    assert.equal(anonPatch.status, 401);
+
+    const anonDel = await fetch(`${baseUrl}/api/chapters/${authedSave.id}`, { method: 'DELETE' });
+    assert.equal(anonDel.status, 401);
+
+    // 5. Rate limit on /api/auth/login (max 2 requests -> 3rd gets 429 + Retry-After)
+    const loginAttempt = () =>
+      fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: 'clouduser', password: 'wrong' })
+      });
+    assert.equal((await loginAttempt()).status, 401);
+    assert.equal((await loginAttempt()).status, 401);
+    const limited = await loginAttempt();
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

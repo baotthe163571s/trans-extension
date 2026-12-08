@@ -1,7 +1,59 @@
 /**
- * MySQL2 data access layer for novellens_db.
+ * MySQL2 data access layer for novellens_db (Phase 1 + Phase 2).
  * All queries strictly use parameterized placeholders (?) to prevent SQL injection.
  */
+
+const CHAPTER_SORT_SQL = {
+  saved_desc: 'saved_at DESC, id DESC',
+  updated_desc: 'updated_at DESC, id DESC',
+  story_asc: 'story_name ASC, chapter ASC, id DESC'
+};
+
+function buildChapterWhere({ storyType = null, storyName = '', website = '' } = {}) {
+  const where = [];
+  const params = [];
+  if (storyType) {
+    where.push('story_type = ?');
+    params.push(storyType);
+  }
+  if (storyName) {
+    where.push('story_name LIKE ?');
+    params.push(`%${storyName}%`);
+  }
+  if (website) {
+    where.push('website = ?');
+    params.push(website);
+  }
+  return {
+    whereSql: where.length > 0 ? `WHERE ${where.join(' AND ')}` : '',
+    params
+  };
+}
+
+function buildReadHistoryWhere({ userId, storyType = null, storyName = '', website = '', chapter = '' } = {}) {
+  const where = ['user_id = ?'];
+  const params = [userId];
+  if (storyType) {
+    where.push('story_type = ?');
+    params.push(storyType);
+  }
+  if (storyName) {
+    where.push('story_name LIKE ?');
+    params.push(`%${storyName}%`);
+  }
+  if (website) {
+    where.push('website = ?');
+    params.push(website);
+  }
+  if (chapter) {
+    where.push('chapter = ?');
+    params.push(chapter);
+  }
+  return {
+    whereSql: `WHERE ${where.join(' AND ')}`,
+    params
+  };
+}
 
 export function createMysqlRepository(pool, databaseName = 'novellens_db') {
   return {
@@ -54,6 +106,20 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       return rows[0] || null;
     },
 
+    async getChapterById(id) {
+      const [rows] = await pool.execute(
+        `
+        SELECT id, story_name, story_type, chapter, website, content, overlay_data,
+               source_url, source_lang, target_lang, saved_at, updated_at
+        FROM story_chapters
+        WHERE id = ?
+        LIMIT 1
+        `,
+        [id]
+      );
+      return rows[0] || null;
+    },
+
     async upsertChapter({
       storyName,
       storyType,
@@ -102,24 +168,60 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       };
     },
 
-    async listChapters({ storyType = null, storyName = '', website = '', limit = 50, offset = 0 } = {}) {
-      const where = [];
+    async updateChapter(id, { content, overlayDataStr, hasOverlayData = false, sourceUrl, hasSourceUrl = false }) {
+      const sets = [];
       const params = [];
-      if (storyType) {
-        where.push('story_type = ?');
-        params.push(storyType);
+
+      if (content !== undefined) {
+        sets.push('content = ?');
+        params.push(content);
       }
-      if (storyName) {
-        where.push('story_name LIKE ?');
-        params.push(`%${storyName}%`);
+      if (hasOverlayData) {
+        sets.push('overlay_data = ?');
+        params.push(overlayDataStr);
       }
-      if (website) {
-        where.push('website = ?');
-        params.push(website);
+      if (hasSourceUrl) {
+        sets.push('source_url = ?');
+        params.push(sourceUrl);
       }
-      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      if (sets.length === 0) {
+        return this.getChapterById(id);
+      }
+
+      sets.push('updated_at = NOW()');
+      params.push(id);
+
+      const [result] = await pool.execute(
+        `UPDATE story_chapters SET ${sets.join(', ')} WHERE id = ?`,
+        params
+      );
+      if (Number(result.affectedRows || 0) === 0) {
+        return null;
+      }
+      return this.getChapterById(id);
+    },
+
+    async countChapters(filters = {}) {
+      const { whereSql, params } = buildChapterWhere(filters);
+      const [rows] = await pool.query(
+        `SELECT COUNT(*) AS total FROM story_chapters ${whereSql}`,
+        params
+      );
+      return Number(rows[0]?.total || 0);
+    },
+
+    async listChapters({
+      storyType = null,
+      storyName = '',
+      website = '',
+      sort = 'saved_desc',
+      limit = 50,
+      offset = 0
+    } = {}) {
+      const { whereSql, params } = buildChapterWhere({ storyType, storyName, website });
       const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
       const safeOffset = Math.max(0, Number(offset) || 0);
+      const orderBy = CHAPTER_SORT_SQL[sort] || CHAPTER_SORT_SQL.saved_desc;
 
       const [rows] = await pool.query(
         `
@@ -128,12 +230,63 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
                source_url, source_lang, target_lang, saved_at, updated_at
         FROM story_chapters
         ${whereSql}
-        ORDER BY saved_at DESC
+        ORDER BY ${orderBy}
         LIMIT ? OFFSET ?
         `,
         [...params, safeLimit, safeOffset]
       );
       return rows;
+    },
+
+    async listStories({ storyType = null, query = '', limit = 50, offset = 0 } = {}) {
+      const where = [];
+      const params = [];
+      if (storyType) {
+        where.push('story_type = ?');
+        params.push(storyType);
+      }
+      if (query) {
+        where.push('(story_name LIKE ? OR website LIKE ?)');
+        params.push(`%${query}%`, `%${query}%`);
+      }
+      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+
+      const [countRows] = await pool.query(
+        `
+        SELECT COUNT(*) AS total
+        FROM (
+          SELECT 1
+          FROM story_chapters
+          ${whereSql}
+          GROUP BY story_name, story_type, website
+        ) AS grouped_stories
+        `,
+        params
+      );
+
+      const [rows] = await pool.query(
+        `
+        SELECT story_name, story_type, website,
+               COUNT(*) AS chapter_count,
+               MAX(saved_at) AS latest_saved_at
+        FROM story_chapters
+        ${whereSql}
+        GROUP BY story_name, story_type, website
+        ORDER BY latest_saved_at DESC
+        LIMIT ? OFFSET ?
+        `,
+        [...params, safeLimit, safeOffset]
+      );
+
+      return {
+        total: Number(countRows[0]?.total || 0),
+        stories: rows.map((r) => ({
+          ...r,
+          chapter_count: Number(r.chapter_count || 0)
+        }))
+      };
     },
 
     async deleteChapter(id) {
@@ -171,6 +324,43 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       return rows[0] || null;
     },
 
+    async findUserById(userId) {
+      const [rows] = await pool.execute(
+        `
+        SELECT id, username, email, password_hash, display_name, avatar_url, role, is_active, last_login_at, created_at
+        FROM users
+        WHERE id = ?
+        LIMIT 1
+        `,
+        [userId]
+      );
+      return rows[0] || null;
+    },
+
+    async updateUserProfile(userId, { displayName }) {
+      await pool.execute(
+        'UPDATE users SET display_name = ?, updated_at = NOW() WHERE id = ?',
+        [displayName, userId]
+      );
+      const u = await this.findUserById(userId);
+      if (!u) return null;
+      return {
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        display_name: u.display_name,
+        avatar_url: u.avatar_url,
+        role: u.role
+      };
+    },
+
+    async updateUserPassword(userId, passwordHash) {
+      await pool.execute(
+        'UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?',
+        [passwordHash, userId]
+      );
+    },
+
     async touchUserLastLogin(userId) {
       await pool.execute('UPDATE users SET last_login_at = NOW() WHERE id = ?', [userId]);
     },
@@ -199,6 +389,27 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       return rows[0] || null;
     },
 
+    async deleteSessionByTokenHash(tokenHash) {
+      const [result] = await pool.execute(
+        'DELETE FROM user_sessions WHERE token_hash = ?',
+        [tokenHash]
+      );
+      return Number(result.affectedRows || 0) > 0;
+    },
+
+    async deleteAllSessionsForUser(userId) {
+      const [result] = await pool.execute(
+        'DELETE FROM user_sessions WHERE user_id = ?',
+        [userId]
+      );
+      return Number(result.affectedRows || 0);
+    },
+
+    async pruneExpiredSessions() {
+      const [result] = await pool.execute('DELETE FROM user_sessions WHERE expires_at <= NOW()');
+      return Number(result.affectedRows || 0);
+    },
+
     async upsertReadChapter({
       userId,
       storyName,
@@ -209,7 +420,6 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       lastPageIndex = 0,
       isCompleted = 1
     }) {
-      // Auto-link to story_chapters.id if this chapter is already cached in DB
       const existing = await this.lookupChapter({ storyName, chapter, website, storyType });
       const chapterId = existing ? existing.id : null;
 
@@ -246,21 +456,38 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         story_name: storyName,
         story_type: storyType,
         chapter,
-        website
+        website,
+        chapter_url: chapterUrl,
+        last_page_index: Math.max(0, Number(lastPageIndex) || 0),
+        is_completed: isCompleted ? 1 : 0
       };
     },
 
-    async listReadChapters({ userId, storyType = null, storyName = '', limit = 50, offset = 0 }) {
-      const where = ['user_id = ?'];
-      const params = [userId];
-      if (storyType) {
-        where.push('story_type = ?');
-        params.push(storyType);
-      }
-      if (storyName) {
-        where.push('story_name LIKE ?');
-        params.push(`%${storyName}%`);
-      }
+    async countReadChapters(filters) {
+      const { whereSql, params } = buildReadHistoryWhere(filters);
+      const [rows] = await pool.query(
+        `SELECT COUNT(*) AS total FROM user_read_chapters ${whereSql}`,
+        params
+      );
+      return Number(rows[0]?.total || 0);
+    },
+
+    async listReadChapters({
+      userId,
+      storyType = null,
+      storyName = '',
+      website = '',
+      chapter = '',
+      limit = 50,
+      offset = 0
+    }) {
+      const { whereSql, params } = buildReadHistoryWhere({
+        userId,
+        storyType,
+        storyName,
+        website,
+        chapter
+      });
       const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
       const safeOffset = Math.max(0, Number(offset) || 0);
 
@@ -269,13 +496,73 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         SELECT id, user_id, chapter_id, story_name, story_type, chapter, website,
                chapter_url, last_page_index, is_completed, read_at
         FROM user_read_chapters
-        WHERE ${where.join(' AND ')}
-        ORDER BY read_at DESC
+        ${whereSql}
+        ORDER BY read_at DESC, id DESC
         LIMIT ? OFFSET ?
         `,
         [...params, safeLimit, safeOffset]
       );
       return rows;
+    },
+
+    async listResumeReadChapters({ userId, storyType = null, limit = 20 }) {
+      const where = ['user_id = ?'];
+      const params = [userId];
+      if (storyType) {
+        where.push('story_type = ?');
+        params.push(storyType);
+      }
+      const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+      const whereSql = where.join(' AND ');
+
+      // MySQL 5.7 & 8.0+ compatible: fetch recent records ordered DESC and group latest per (story_name, website, story_type)
+      const [rows] = await pool.query(
+        `
+        SELECT r.id, r.user_id, r.chapter_id, r.story_name, r.story_type, r.chapter, r.website,
+               r.chapter_url, r.last_page_index, r.is_completed, r.read_at,
+               agg.chapters_read_count
+        FROM user_read_chapters r
+        INNER JOIN (
+          SELECT story_name, website, story_type,
+                 MAX(read_at) AS max_read_at,
+                 COUNT(*) AS chapters_read_count
+          FROM user_read_chapters
+          WHERE ${whereSql}
+          GROUP BY story_name, website, story_type
+        ) agg
+          ON r.story_name = agg.story_name
+         AND r.website = agg.website
+         AND r.story_type = agg.story_type
+         AND r.read_at = agg.max_read_at
+        WHERE r.user_id = ?
+        ORDER BY r.read_at DESC, r.id DESC
+        LIMIT ?
+        `,
+        [...params, userId, safeLimit * 2]
+      );
+
+      // Deduplicate in case two chapters of the same story share identical 1-second DATETIME read_at
+      const seen = new Set();
+      const deduped = [];
+      for (const row of rows) {
+        const key = `${row.story_name}|${row.website}|${row.story_type}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push({
+          ...row,
+          chapters_read_count: Number(row.chapters_read_count || 1)
+        });
+        if (deduped.length >= safeLimit) break;
+      }
+      return deduped;
+    },
+
+    async deleteReadChapter(id, userId) {
+      const [result] = await pool.execute(
+        'DELETE FROM user_read_chapters WHERE id = ? AND user_id = ?',
+        [id, userId]
+      );
+      return Number(result.affectedRows || 0) > 0;
     }
   };
 }

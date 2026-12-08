@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NovelLens AI — Quản lý Hồ sơ Ngữ cảnh Truyện</title>
+  <title>NovelLens AI — Bảng Quản Lý Hồ Sơ, Lịch Sử Đọc &amp; Kho Chapter DB</title>
   <link rel="stylesheet" href="options.css" />
 </head>
 <body>
@@ -13,164 +13,511 @@
         <img src="../../assets/icon48.png" alt="NovelLens AI" class="brand-icon" />
         <div>
           <h1>NovelLens AI</h1>
-          <p>Hồ sơ Ngữ cảnh & Cài đặt</p>
+          <p id="sidebarTierSummary">Chế độ Khách • Cache trình duyệt</p>
         </div>
       </div>
 
-      <div class="quick-research">
-        <label for="newNovelTitle">Tra cứu truyện mới bằng Gemini Search</label>
-        <div class="row">
-          <input type="text" id="newNovelTitle" placeholder="VD: Shadow Slave / Thất nghiệp chuyển sinh..." />
-          <button id="btnResearchNew" class="btn btn-primary">Tìm AI</button>
+      <!-- Primary Dashboard Section Switcher -->
+      <nav class="dashboard-nav" aria-label="Điều hướng chính">
+        <button type="button" class="dash-nav-btn active" data-section="profiles">
+          <span>📚 Hồ sơ Ngữ cảnh</span>
+          <span class="nav-tag">Mọi người</span>
+        </button>
+
+        <div class="section-label mt-6">Nâng cấp Thành viên (Phase 2)</div>
+        <button type="button" class="dash-nav-btn" data-section="library">
+          <span>🗄️ Kho Chapter DB</span>
+          <span id="navLibraryLockTag" class="nav-tag lock">🔒 Thành viên</span>
+        </button>
+        <button type="button" class="dash-nav-btn" data-section="history">
+          <span>🔖 Lịch sử đọc</span>
+          <span id="navHistoryLockTag" class="nav-tag lock">🔒 Thành viên</span>
+        </button>
+        <button type="button" class="dash-nav-btn" data-section="account">
+          <span>👤 Tài khoản &amp; Máy chủ</span>
+          <span id="navAccountTag" class="nav-tag">Khách</span>
+        </button>
+      </nav>
+
+      <!-- Context Profiles Sidebar Tools (shown in #profiles section) -->
+      <div id="profilesSidebarBlock" class="profiles-sidebar-block">
+        <div class="quick-research">
+          <label for="newNovelTitle">Tra cứu truyện mới bằng Gemini Search</label>
+          <div class="row">
+            <input type="text" id="newNovelTitle" placeholder="VD: Shadow Slave / Thất nghiệp chuyển sinh..." />
+            <button id="btnResearchNew" class="btn btn-primary">Tìm AI</button>
+          </div>
+          <div id="researchMsg" class="msg hidden"></div>
         </div>
-        <div id="researchMsg" class="msg hidden"></div>
-      </div>
 
-      <div class="sidebar-actions">
-        <button id="btnCreateManual" class="btn btn-ghost flex-1">+ Tạo thủ công</button>
-        <button id="btnExportJson" class="btn btn-ghost" title="Xuất tất cả hồ sơ ra file JSON">Xuất</button>
-        <button id="btnImportJson" class="btn btn-ghost" title="Nhập hồ sơ từ file JSON">Nhập</button>
-        <input type="file" id="fileImportInput" accept="application/json" class="hidden" />
-      </div>
+        <div class="sidebar-actions">
+          <button id="btnCreateManual" class="btn btn-ghost flex-1">+ Tạo thủ công</button>
+          <button id="btnExportJson" class="btn btn-ghost" title="Xuất tất cả hồ sơ ra file JSON">Xuất</button>
+          <button id="btnImportJson" class="btn btn-ghost" title="Nhập hồ sơ từ file JSON">Nhập</button>
+          <input type="file" id="fileImportInput" accept="application/json" class="hidden" />
+        </div>
 
-      <div class="section-label">Thư viện truyện đã lưu</div>
-      <div id="sidebarNovelList" class="novel-nav"></div>
+        <div class="section-label">Thư viện hồ sơ đã lưu cục bộ</div>
+        <div id="sidebarNovelList" class="novel-nav"></div>
+      </div>
     </aside>
 
     <main class="main">
-      <!-- Empty state when no novel selected -->
-      <section id="emptyEditor" class="panel empty-state">
-        <h2>Chưa chọn hồ sơ truyện</h2>
-        <p>Hãy nhập tên bộ Light Novel bạn đang đọc ở cột bên trái và bấm <strong>Tìm AI</strong> để Gemini tự động tìm thông tin nhân vật, cách xưng hô, giọng điệu và thuật ngữ qua Google Search.</p>
-      </section>
+      <!-- ===================================================================
+           SECTION 1: CONTEXT PROFILES (Available for Guest & Member alike)
+           =================================================================== -->
+      <div id="section-profiles" class="dash-section">
+        <section id="emptyEditor" class="panel empty-state">
+          <h2>Chưa chọn hồ sơ truyện</h2>
+          <p>Hãy nhập tên bộ Light Novel / Truyện tranh bạn đang đọc ở cột bên trái và bấm <strong>Tìm AI</strong> hoặc <strong>+ Tạo thủ công</strong> để lưu nhân vật, cách xưng hô, giọng điệu và thuật ngữ cục bộ trên trình duyệt.</p>
+        </section>
 
-      <!-- Novel Profile Editor -->
-      <section id="novelEditor" class="panel hidden">
-        <div class="editor-head">
-          <div>
-            <h2 id="editorHeading">Chỉnh sửa Hồ sơ Truyện</h2>
-            <p class="muted" id="editorSub">Chỉnh sửa bất kỳ nhân vật, cách xưng hô hay thuật ngữ nào để bản dịch chuẩn gu đọc của bạn.</p>
+        <section id="novelEditor" class="panel hidden">
+          <div class="editor-head">
+            <div>
+              <h2 id="editorHeading">Chỉnh sửa Hồ sơ Truyện</h2>
+              <p class="muted" id="editorSub">Chỉnh sửa bất kỳ nhân vật, cách xưng hô hay thuật ngữ nào để bản dịch chuẩn gu đọc của bạn.</p>
+            </div>
+            <div class="row">
+              <button id="btnDeleteNovel" class="btn btn-danger">Xóa hồ sơ</button>
+              <button id="btnSaveNovel" class="btn btn-primary">Lưu thay đổi</button>
+            </div>
           </div>
-          <div class="row">
-            <button id="btnDeleteNovel" class="btn btn-danger">Xóa hồ sơ</button>
-            <button id="btnSaveNovel" class="btn btn-primary">Lưu thay đổi</button>
-          </div>
-        </div>
-        <div id="editorMsg" class="msg hidden"></div>
+          <div id="editorMsg" class="msg hidden"></div>
 
-        <div class="grid-3">
-          <div class="field">
-            <label for="fCanonicalTitle">Tên gốc / Tên tiếng Anh</label>
-            <input type="text" id="fCanonicalTitle" />
+          <div class="grid-3">
+            <div class="field">
+              <label for="fCanonicalTitle">Tên gốc / Tên tiếng Anh</label>
+              <input type="text" id="fCanonicalTitle" />
+            </div>
+            <div class="field">
+              <label for="fVietnameseTitle">Tên dịch (Tiếng Việt)</label>
+              <input type="text" id="fVietnameseTitle" />
+            </div>
+            <div class="field">
+              <label for="fGenre">Thể loại</label>
+              <input type="text" id="fGenre" placeholder="Isekai, Dark Fantasy, Tiên hiệp..." />
+            </div>
           </div>
-          <div class="field">
-            <label for="fVietnameseTitle">Tên dịch (Tiếng Việt)</label>
-            <input type="text" id="fVietnameseTitle" />
-          </div>
-          <div class="field">
-            <label for="fGenre">Thể loại</label>
-            <input type="text" id="fGenre" placeholder="Isekai, Dark Fantasy, Tiên hiệp..." />
-          </div>
-        </div>
 
-        <div class="grid-2 mt-12">
-          <div class="field">
-            <label for="fTone">Giọng văn & Phong cách dịch</label>
-            <textarea id="fTone" rows="3" placeholder="VD: Ngôi thứ nhất hài hước, tự nhiên, giữ khẩu khí lạnh lùng của main..."></textarea>
+          <div class="grid-2 mt-12">
+            <div class="field">
+              <label for="fTone">Giọng văn &amp; Phong cách dịch</label>
+              <textarea id="fTone" rows="3" placeholder="VD: Ngôi thứ nhất hài hước, tự nhiên, giữ khẩu khí lạnh lùng của main..."></textarea>
+            </div>
+            <div class="field">
+              <label for="fPronouns">Quy tắc xưng hô tổng quát</label>
+              <textarea id="fPronouns" rows="3" placeholder="VD: Main xưng 'tôi' với bạn, 'ta' khi chiến đấu, gọi sư phụ là 'thầy / sư phụ'..."></textarea>
+            </div>
           </div>
-          <div class="field">
-            <label for="fPronouns">Quy tắc xưng hô tổng quát</label>
-            <textarea id="fPronouns" rows="3" placeholder="VD: Main xưng 'tôi' với bạn, 'ta' khi chiến đấu, gọi sư phụ là 'thầy / sư phụ'..."></textarea>
-          </div>
-        </div>
 
-        <div class="field mt-12">
-          <label for="fSummary">Tóm tắt bối cảnh thế giới</label>
-          <textarea id="fSummary" rows="2"></textarea>
-        </div>
+          <div class="field mt-12">
+            <label for="fSummary">Tóm tắt bối cảnh thế giới</label>
+            <textarea id="fSummary" rows="2"></textarea>
+          </div>
 
-        <!-- Characters Table -->
-        <div class="table-section mt-16">
-          <div class="table-head">
-            <h3>Danh sách Nhân vật & Xưng hô</h3>
-            <button id="btnAddCharacter" class="btn btn-accent">+ Thêm nhân vật</button>
+          <div class="table-section mt-16">
+            <div class="table-head">
+              <h3>Danh sách Nhân vật &amp; Xưng hô</h3>
+              <button id="btnAddCharacter" class="btn btn-accent">+ Thêm nhân vật</button>
+            </div>
+            <div class="table-wrap">
+              <table class="edit-table">
+                <thead>
+                  <tr>
+                    <th>Tên gốc</th>
+                    <th>Tên dịch</th>
+                    <th style="width:88px;">Giới tính</th>
+                    <th>Tính cách / Khẩu khí</th>
+                    <th>Cách xưng hô</th>
+                    <th style="width:42px;"></th>
+                  </tr>
+                </thead>
+                <tbody id="charactersBody"></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="edit-table">
-              <thead>
-                <tr>
-                  <th>Tên gốc</th>
-                  <th>Tên dịch</th>
-                  <th style="width:88px;">Giới tính</th>
-                  <th>Tính cách / Khẩu khí</th>
-                  <th>Cách xưng hô</th>
-                  <th style="width:42px;"></th>
-                </tr>
-              </thead>
-              <tbody id="charactersBody"></tbody>
-            </table>
-          </div>
-        </div>
 
-        <!-- Glossary Table -->
-        <div class="table-section mt-16">
-          <div class="table-head">
-            <h3>Bảng Thuật ngữ / Kỹ năng / Địa danh</h3>
-            <button id="btnAddGlossary" class="btn btn-accent">+ Thêm thuật ngữ</button>
+          <div class="table-section mt-16">
+            <div class="table-head">
+              <h3>Bảng Thuật ngữ / Kỹ năng / Địa danh</h3>
+              <button id="btnAddGlossary" class="btn btn-accent">+ Thêm thuật ngữ</button>
+            </div>
+            <div class="table-wrap">
+              <table class="edit-table">
+                <thead>
+                  <tr>
+                    <th>Thuật ngữ gốc</th>
+                    <th>Bản dịch chuẩn</th>
+                    <th>Ghi chú</th>
+                    <th style="width:42px;"></th>
+                  </tr>
+                </thead>
+                <tbody id="glossaryBody"></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="edit-table">
-              <thead>
-                <tr>
-                  <th>Thuật ngữ gốc</th>
-                  <th>Bản dịch chuẩn</th>
-                  <th>Ghi chú</th>
-                  <th style="width:42px;"></th>
-                </tr>
-              </thead>
-              <tbody id="glossaryBody"></tbody>
-            </table>
-          </div>
-        </div>
 
-        <!-- Grounding Sources -->
-        <div id="sourcesSection" class="sources-box mt-16 hidden">
-          <h4>Nguồn đối chiếu từ Google Search</h4>
-          <ul id="sourcesList"></ul>
-        </div>
-      </section>
+          <div id="sourcesSection" class="sources-box mt-16 hidden">
+            <h4>Nguồn đối chiếu từ Google Search</h4>
+            <ul id="sourcesList"></ul>
+          </div>
+        </section>
 
-      <!-- Global Advanced Settings -->
-      <section class="panel mt-16">
-        <div class="editor-head">
-          <div>
-            <h2>Cài đặt dịch thuật nâng cao</h2>
-            <p class="muted">Tùy chỉnh hướng dẫn hệ thống và kích thước mỗi lô dịch gửi tới Gemini.</p>
+        <section class="panel mt-16">
+          <div class="editor-head">
+            <div>
+              <h2>Cài đặt dịch thuật nâng cao</h2>
+              <p class="muted">Tùy chỉnh hướng dẫn hệ thống và kích thước mỗi lô dịch gửi tới Gemini.</p>
+            </div>
+            <button id="btnSaveAdvanced" class="btn btn-primary">Lưu cài đặt</button>
           </div>
-          <button id="btnSaveAdvanced" class="btn btn-primary">Lưu cài đặt</button>
-        </div>
-        <div id="advMsg" class="msg hidden"></div>
+          <div id="advMsg" class="msg hidden"></div>
 
-        <div class="grid-2">
-          <div class="field">
-            <label for="advBatchChars">Độ dài tối đa mỗi lô dịch (ký tự)</label>
-            <input type="number" id="advBatchChars" min="600" max="4500" step="100" />
-            <span class="hint">Khuyên dùng: 1400–2000 ký tự để AI giữ mạch tốt mà vẫn hiển thị kết quả nhanh.</span>
+          <div class="grid-2">
+            <div class="field">
+              <label for="advBatchChars">Độ dài tối đa mỗi lô dịch (ký tự)</label>
+              <input type="number" id="advBatchChars" min="600" max="4500" step="100" />
+              <span class="hint">Khuyên dùng: 1400–2000 ký tự để AI giữ mạch tốt mà vẫn hiển thị kết quả nhanh.</span>
+            </div>
+            <div class="field">
+              <label for="advCustomPrompt">Yêu cầu dịch bổ sung toàn cục (tùy chọn)</label>
+              <textarea id="advCustomPrompt" rows="2" placeholder="VD: Luôn giữ nguyên tên chiêu thức tiếng Anh trong ngoặc đơn, không dịch tên riêng phương Tây..."></textarea>
+            </div>
           </div>
-          <div class="field">
-            <label for="advCustomPrompt">Yêu cầu dịch bổ sung toàn cục (tùy chọn)</label>
-            <textarea id="advCustomPrompt" rows="2" placeholder="VD: Luôn giữ nguyên tên chiêu thức tiếng Anh trong ngoặc đơn, không dịch tên riêng phương Tây..."></textarea>
-          </div>
-        </div>
+        </section>
+      </div>
 
-        <div class="roadmap-banner mt-12">
-          <div>
-            <strong>🖼️ Lộ trình v2.0 — Dịch trên ảnh (Truyện tranh / Manga / Manhwa)</strong>
-            <p class="muted">Đã xây dựng sẵn nền tảng kiến trúc tại <code>src/manga/</code>: dùng Gemini Vision xác định tọa độ khung thoại (<code>box_2d</code>), tái sử dụng chính Hồ sơ Ngữ cảnh Truyện ở trên để dịch đúng xưng hô, làm mờ vùng chữ gốc bằng Canvas và chèn bản dịch tự động căn giữa.</p>
-          </div>
+      <!-- ===================================================================
+           SECTION 2: KHO CHAPTER DB (Phase 2 — Member Tier Only)
+           =================================================================== -->
+      <div id="section-library" class="dash-section hidden">
+        <section id="libraryGuestGate" class="panel gate-panel">
+          <div class="gate-icon">🗄️</div>
+          <h2>Kho Quản lý Chapter DB — Dành cho Thành viên (Phase 2)</h2>
+          <p class="muted">
+            Bạn đang ở <strong>Chế độ Khách</strong>: toàn bộ tính năng dịch Web Novel &amp; Truyện tranh vẫn hoạt động đầy đủ và lưu <strong>cache trên trình duyệt</strong>.
+            Đăng nhập tài khoản để mở khóa lưu trữ không giới hạn trên MySQL DB, đọc lại offline, chỉnh sửa bản dịch và xuất file `.txt`/`.json`.
+          </p>
+          <button id="btnLibraryGoLogin" type="button" class="btn btn-primary mt-12">
+            🔐 Đăng nhập / Đăng ký để mở khóa
+          </button>
+        </section>
+
+        <div id="libraryMemberContent" class="hidden">
+          <section class="panel">
+            <div class="editor-head">
+              <div>
+                <h2>🗄️ Kho Chapter Đã Lưu trong MySQL DB</h2>
+                <p class="muted">Tìm kiếm, lọc, đọc lại offline, chỉnh sửa bản dịch đồng bộ <code>overlay_data</code> và dọn dẹp kho truyện của bạn.</p>
+              </div>
+              <button id="btnRefreshLibrary" type="button" class="btn btn-ghost">↻ Tải lại</button>
+            </div>
+
+            <div class="stats-grid mt-12">
+              <div class="stat-card">
+                <span class="muted tiny">Tổng Chapter DB</span>
+                <strong id="libStatTotal">0</strong>
+              </div>
+              <div class="stat-card">
+                <span class="muted tiny">Truyện tranh (Manga)</span>
+                <strong id="libStatManga">0</strong>
+              </div>
+              <div class="stat-card">
+                <span class="muted tiny">Truyện chữ (Novel)</span>
+                <strong id="libStatNovel">0</strong>
+              </div>
+              <div class="stat-card">
+                <span class="muted tiny">Lịch sử đã ghi</span>
+                <strong id="libStatHistory">0</strong>
+              </div>
+            </div>
+
+            <div class="filter-bar mt-16">
+              <input type="text" id="libSearchInput" placeholder="🔍 Tìm theo tên truyện..." />
+              <input type="text" id="libWebsiteInput" placeholder="Lọc theo website (VD: comic.naver.com)" />
+              <select id="libTypeFilter">
+                <option value="">Tất cả loại truyện</option>
+                <option value="manga">🖼️ Truyện tranh</option>
+                <option value="novel">📖 Truyện chữ</option>
+              </select>
+              <select id="libSortSelect">
+                <option value="saved_desc">Mới lưu nhất</option>
+                <option value="updated_desc">Mới chỉnh sửa</option>
+                <option value="story_asc">Tên truyện A → Z</option>
+              </select>
+            </div>
+
+            <div id="libraryMsg" class="msg hidden mt-12"></div>
+
+            <div class="table-wrap mt-12">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tên truyện &amp; Xem trước</th>
+                    <th>Loại</th>
+                    <th>Chapter</th>
+                    <th>Trang web</th>
+                    <th>Cập nhật</th>
+                    <th style="width: 220px;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="libraryTableBody"></tbody>
+              </table>
+            </div>
+
+            <div id="libraryPagination" class="pagination mt-12"></div>
+          </section>
         </div>
-      </section>
+      </div>
+
+      <!-- ===================================================================
+           SECTION 3: LỊCH SỬ ĐỌC & ĐỌC TIẾP (Phase 2 — Member Tier Only)
+           =================================================================== -->
+      <div id="section-history" class="dash-section hidden">
+        <section id="historyGuestGate" class="panel gate-panel">
+          <div class="gate-icon">🔖</div>
+          <h2>Lịch sử đọc &amp; Đọc tiếp 1 chạm — Dành cho Thành viên (Phase 2)</h2>
+          <p class="muted">
+            Ở <strong>Chế độ Khách</strong>, NovelLens không theo dõi lịch sử đọc và chỉ dùng cache trình duyệt.
+            Đăng ký hoặc đăng nhập tài khoản để tự động ghi nhớ chapter đang đọc, vị trí ảnh/đoạn đọc dở và mở lại chỉ với 1 chạm.
+          </p>
+          <button id="btnHistoryGoLogin" type="button" class="btn btn-primary mt-12">
+            🔐 Đăng nhập / Đăng ký để bật Lịch sử đọc
+          </button>
+        </section>
+
+        <div id="historyMemberContent" class="hidden">
+          <section class="panel">
+            <div class="editor-head">
+              <div>
+                <h2>🔖 Đọc tiếp gần đây</h2>
+                <p class="muted">Mỗi bộ truyện hiển thị chapter mới nhất bạn đã đọc cùng vị trí đang đọc dở.</p>
+              </div>
+              <button id="btnRefreshHistory" type="button" class="btn btn-ghost">↻ Làm mới</button>
+            </div>
+            <div id="historyMsg" class="msg hidden mt-12"></div>
+            <div id="historyResumeGrid" class="resume-grid mt-12"></div>
+          </section>
+
+          <section class="panel mt-16">
+            <div class="editor-head">
+              <div>
+                <h3>Nhật ký toàn bộ chapter đã đọc</h3>
+                <span id="historyTotalBadge" class="muted small">0 bản ghi</span>
+              </div>
+              <div class="row">
+                <input type="text" id="historySearchInput" placeholder="🔍 Tìm tên truyện..." />
+                <select id="historyTypeFilter">
+                  <option value="">Tất cả</option>
+                  <option value="manga">🖼️ Truyện tranh</option>
+                  <option value="novel">📖 Truyện chữ</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-wrap mt-12">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tên truyện</th>
+                    <th>Loại</th>
+                    <th>Chapter</th>
+                    <th>Tiến độ</th>
+                    <th>Thời gian đọc</th>
+                    <th style="width: 150px;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody"></tbody>
+              </table>
+            </div>
+            <div id="historyPagination" class="pagination mt-12"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ===================================================================
+           SECTION 4: TÀI KHOẢN & MÁY CHỦ HYBRID (#account)
+           =================================================================== -->
+      <div id="section-account" class="dash-section hidden">
+        <!-- Guest Login / Register + Tier Comparison -->
+        <section id="accountGuestCard" class="panel">
+          <div class="editor-head">
+            <div>
+              <h2>👤 Đăng nhập / Đăng ký Thành viên (Phase 2)</h2>
+              <p class="muted">Tách biệt hoàn toàn: không đăng nhập vẫn đọc đầy đủ bằng cache trình duyệt; đăng nhập để kích hoạt hệ sinh thái MySQL DB &amp; Lịch sử đọc.</p>
+            </div>
+            <span id="accountActiveOriginBadge" class="nav-tag">Local</span>
+          </div>
+
+          <div class="tier-compare mt-12">
+            <div class="compare-card">
+              <h4>👤 Chế độ Khách (Hiện tại)</h4>
+              <ul>
+                <li>Đầy đủ dịch Web Novel (0-API &amp; API) &amp; Truyện tranh (PDF offline)</li>
+                <li>Hồ sơ Ngữ cảnh cục bộ trên trình duyệt</li>
+                <li>Lưu bộ nhớ đệm trình duyệt (<code>chrome.storage.local</code>), 0 gọi DB</li>
+              </ul>
+            </div>
+            <div class="compare-card highlight">
+              <h4>✨ Thành viên Đăng nhập (Phase 2)</h4>
+              <ul>
+                <li>Lưu &amp; đắp trực tiếp chapter vĩnh viễn từ MySQL DB (<code>story_chapters</code>)</li>
+                <li>Tự động lưu Lịch sử đọc, vị trí trang &amp; nút <strong>Đọc tiếp</strong> 1 chạm</li>
+                <li>Quản lý, đọc lại offline, sửa bản dịch &amp; xuất file tại <strong>Kho Chapter DB</strong></li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="auth-tabs mt-16">
+            <button id="optAuthTabLogin" type="button" class="btn btn-ghost active">Đăng nhập</button>
+            <button id="optAuthTabRegister" type="button" class="btn btn-ghost">Đăng ký tài khoản mới</button>
+          </div>
+
+          <div id="accountAuthMsg" class="msg hidden mt-12"></div>
+
+          <form id="optLoginForm" class="grid-2 mt-12">
+            <div class="field">
+              <label for="optLoginIdentifier">Username hoặc Email</label>
+              <input type="text" id="optLoginIdentifier" autocomplete="username" placeholder="reader01" />
+            </div>
+            <div class="field">
+              <label for="optLoginPassword">Mật khẩu</label>
+              <input type="password" id="optLoginPassword" autocomplete="current-password" placeholder="••••••" />
+            </div>
+            <div>
+              <button type="submit" class="btn btn-primary">🔐 Đăng nhập &amp; Mở khóa Phase 2</button>
+            </div>
+          </form>
+
+          <form id="optRegisterForm" class="grid-2 mt-12 hidden">
+            <div class="field">
+              <label for="optRegUsername">Username *</label>
+              <input type="text" id="optRegUsername" autocomplete="username" placeholder="reader01 (3–64 ký tự)" />
+            </div>
+            <div class="field">
+              <label for="optRegEmail">Email *</label>
+              <input type="email" id="optRegEmail" autocomplete="email" placeholder="reader01@example.com" />
+            </div>
+            <div class="field">
+              <label for="optRegDisplayName">Tên hiển thị</label>
+              <input type="text" id="optRegDisplayName" placeholder="Độc giả 01" />
+            </div>
+            <div class="field">
+              <label for="optRegPassword">Mật khẩu * (≥ 6 ký tự)</label>
+              <input type="password" id="optRegPassword" autocomplete="new-password" placeholder="Tối thiểu 6 ký tự" />
+            </div>
+            <div>
+              <button type="submit" class="btn btn-primary">✨ Tạo tài khoản &amp; Đăng nhập ngay</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Authenticated Member Profile & Session Management -->
+        <section id="accountMemberCard" class="panel hidden">
+          <div class="editor-head">
+            <div>
+              <h2 id="memberDisplayNameHeader">Thành viên</h2>
+              <p class="muted" id="memberUsernameMeta"></p>
+              <p class="muted tiny" id="memberSessionExpires"></p>
+            </div>
+            <div class="row">
+              <button id="btnOptLogout" type="button" class="btn btn-ghost">Đăng xuất</button>
+              <button id="btnOptLogoutAll" type="button" class="btn btn-danger">Đăng xuất mọi thiết bị</button>
+            </div>
+          </div>
+
+          <div id="memberProfileMsg" class="msg hidden mt-12"></div>
+
+          <form id="optProfileForm" class="grid-3 mt-16">
+            <div class="field">
+              <label for="editProfileDisplayName">Tên hiển thị mới</label>
+              <input type="text" id="editProfileDisplayName" />
+            </div>
+            <div class="field">
+              <label for="editProfileCurrentPassword">Mật khẩu hiện tại (chỉ khi đổi MK)</label>
+              <input type="password" id="editProfileCurrentPassword" autocomplete="current-password" />
+            </div>
+            <div class="field">
+              <label for="editProfileNewPassword">Mật khẩu mới (≥ 6 ký tự, tùy chọn)</label>
+              <input type="password" id="editProfileNewPassword" autocomplete="new-password" />
+            </div>
+            <div>
+              <button type="submit" class="btn btn-primary">💾 Cập nhật hồ sơ</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Hybrid Local / Cloud Server Configuration -->
+        <section class="panel mt-16">
+          <div class="editor-head">
+            <div>
+              <h2>🌐 Cấu hình Máy chủ Hybrid (Local MySQL / Cloud VPS)</h2>
+              <p class="muted">Mặc định kết nối Local MySQL (<code>http://localhost:3845</code>). Khi triển khai VPS/Cloud HTTPS, chỉ cần đổi chế độ &amp; URL — phiên đăng nhập được cách ly hoàn toàn theo từng địa chỉ máy chủ.</p>
+            </div>
+            <div class="row">
+              <button id="btnOptTestServer" type="button" class="btn btn-accent">Kiểm tra DB</button>
+              <button id="btnOptSaveServer" type="button" class="btn btn-primary">Lưu cấu hình</button>
+            </div>
+          </div>
+          <div id="optServerMsg" class="msg hidden mt-12"></div>
+
+          <div class="grid-2 mt-12">
+            <div class="field">
+              <label for="optDbPreset">Chế độ kết nối</label>
+              <select id="optDbPreset">
+                <option value="local">Local MySQL Bridge (http://localhost:3845)</option>
+                <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="optDbApiUrl">Địa chỉ Bridge API Server</label>
+              <input type="text" id="optDbApiUrl" placeholder="http://localhost:3845 hoặc https://api.domain.com" />
+            </div>
+          </div>
+
+          <div class="row mt-12" style="gap: 20px; flex-wrap: wrap;">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="optDbSyncEnabled" />
+              <span>Bật tự động lưu &amp; đắp trực tiếp chapter từ MySQL DB (khi đã đăng nhập)</span>
+            </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="optAutoTrackHistory" />
+              <span>Tự động ghi lịch sử đọc &amp; vị trí trang (khi đã đăng nhập)</span>
+            </label>
+          </div>
+        </section>
+      </div>
     </main>
+  </div>
+
+  <!-- CHAPTER READER & EDITOR MODAL -->
+  <div id="chapterModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <div>
+          <h3 id="chapterModalTitle">Chi tiết Chapter</h3>
+          <p id="chapterModalMeta" class="muted small"></p>
+        </div>
+        <button id="btnCloseChapterModal" type="button" class="btn btn-ghost btn-sm">✕ Đóng</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <div class="row">
+          <button id="btnModalModeStructured" type="button" class="btn btn-ghost btn-sm active">Sửa theo đoạn/khung thoại</button>
+          <button id="btnModalModePlain" type="button" class="btn btn-ghost btn-sm">Văn bản thuần</button>
+        </div>
+        <div class="row">
+          <a id="btnModalOpenSource" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">Mở web gốc ↗</a>
+          <button id="btnModalExportTxt" type="button" class="btn btn-ghost btn-sm">⬇ .TXT</button>
+          <button id="btnModalExportJson" type="button" class="btn btn-ghost btn-sm">⬇ .JSON</button>
+          <button id="btnModalSaveChapter" type="button" class="btn btn-primary btn-sm">💾 Lưu bản sửa</button>
+        </div>
+      </div>
+
+      <div id="chapterModalMsg" class="msg hidden"></div>
+      <div id="chapterModalBody" class="modal-body"></div>
+    </div>
   </div>
 
   <script type="module" src="options.js"></script>

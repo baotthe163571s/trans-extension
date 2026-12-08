@@ -1,0 +1,455 @@
+/**
+ * NovelLens AI Phase 2 — Options Dashboard: Saved Chapter DB Library & Reader/Editor (#library).
+ * Strictly unlocked for authenticated Members; lets users browse, search, filter, read offline,
+ * edit translations (preserving overlay_data alignment), export .txt/.json, and delete chapters.
+ */
+
+import { ACTIONS } from '../shared/constants.js';
+import {
+  applyMangaRegionEdits,
+  applyNovelParagraphEdits,
+  buildChapterExportFilename,
+  formatChapterAsJson,
+  formatChapterAsTxt
+} from '../shared/chapter-editor-utils.js';
+
+const $ = (id) => document.getElementById(id);
+
+function formatDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function downloadTextFile(filename, text, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function createChapterLibraryView(ctx) {
+  let pageOffset = 0;
+  const pageSize = 25;
+  let searchTimer = null;
+  let activeChapter = null; // Full chapter row currently opened in Reader/Editor modal
+  let editorMode = 'structured'; // 'structured' | 'plain'
+
+  function isLoggedIn() {
+    return Boolean(ctx.getState()?.auth?.loggedIn);
+  }
+
+  function renderGuestGate() {
+    const loggedIn = isLoggedIn();
+    $('libraryGuestGate')?.classList.toggle('hidden', loggedIn);
+    $('libraryMemberContent')?.classList.toggle('hidden', !loggedIn);
+  }
+
+  async function loadStats() {
+    try {
+      const info = await ctx.sendBg(ACTIONS.DB_TEST_CONNECTION, {});
+      const c = info?.counts || {};
+      if ($('libStatTotal')) $('libStatTotal').textContent = String(c.chapters || 0);
+      if ($('libStatManga')) $('libStatManga').textContent = String(c.manga || 0);
+      if ($('libStatNovel')) $('libStatNovel').textContent = String(c.novel || 0);
+      if ($('libStatHistory')) $('libStatHistory').textContent = String(c.readHistory || 0);
+    } catch {
+      // Handled by main table error banner
+    }
+  }
+
+  async function loadTable() {
+    const tbody = $('libraryTableBody');
+    const pager = $('libraryPagination');
+    if (!tbody) return;
+    tbody.textContent = '';
+
+    const storyType = $('libTypeFilter')?.value || '';
+    const storyName = $('libSearchInput')?.value.trim() || '';
+    const website = $('libWebsiteInput')?.value.trim() || '';
+    const sort = $('libSortSelect')?.value || 'saved_desc';
+
+    const res = await ctx.sendBg(ACTIONS.DB_LIST_CHAPTERS, {
+      storyType,
+      storyName,
+      website,
+      sort,
+      limit: pageSize,
+      offset: pageOffset
+    });
+
+    const rows = Array.isArray(res?.chapters) ? res.chapters : [];
+    const total = Number(res?.total ?? rows.length);
+
+    if (rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'muted text-center';
+      td.textContent = 'Chưa có chapter nào trong MySQL DB khớp bộ lọc hiện tại.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const ch of rows) {
+        const tr = document.createElement('tr');
+
+        const tdStory = document.createElement('td');
+        const strong = document.createElement('strong');
+        strong.textContent = ch.story_name;
+        const preview = document.createElement('div');
+        preview.className = 'muted tiny preview-line';
+        preview.textContent = (ch.content_preview || '').replace(/\s+/g, ' ').slice(0, 110);
+        tdStory.append(strong, preview);
+
+        const tdType = document.createElement('td');
+        const pill = document.createElement('span');
+        pill.className = `type-pill ${ch.story_type}`;
+        pill.textContent = ch.story_type === 'manga' ? 'Truyện tranh' : 'Truyện chữ';
+        tdType.appendChild(pill);
+
+        const tdChap = document.createElement('td');
+        tdChap.textContent = `Chap ${ch.chapter}`;
+
+        const tdWeb = document.createElement('td');
+        tdWeb.className = 'muted small';
+        tdWeb.textContent = ch.website;
+
+        const tdDate = document.createElement('td');
+        tdDate.className = 'muted small';
+        tdDate.textContent = formatDateTime(ch.updated_at || ch.saved_at);
+
+        const tdAct = document.createElement('td');
+        const actWrap = document.createElement('div');
+        actWrap.className = 'row';
+
+        const viewBtn = document.createElement('button');
+        viewBtn.type = 'button';
+        viewBtn.className = 'btn btn-accent btn-sm';
+        viewBtn.textContent = 'Đọc / Sửa';
+        viewBtn.addEventListener('click', () => openChapterModal(ch.id));
+        actWrap.appendChild(viewBtn);
+
+        if (ch.source_url) {
+          const link = document.createElement('a');
+          link.href = ch.source_url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.className = 'btn btn-ghost btn-sm';
+          link.textContent = 'Web ↗';
+          actWrap.appendChild(link);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-danger btn-sm';
+        delBtn.textContent = 'Xóa';
+        delBtn.addEventListener('click', async () => {
+          if (!confirm(`Xóa "${ch.story_name} - Chap ${ch.chapter}" khỏi MySQL DB?`)) return;
+          try {
+            await ctx.sendBg(ACTIONS.DB_DELETE_CHAPTER, { id: ch.id });
+            await refresh();
+          } catch (err) {
+            ctx.setMsg($('libraryMsg'), err.message, 'error');
+          }
+        });
+        actWrap.appendChild(delBtn);
+
+        tdAct.appendChild(actWrap);
+        tr.append(tdStory, tdType, tdChap, tdWeb, tdDate, tdAct);
+        tbody.appendChild(tr);
+      }
+    }
+
+    if (pager) {
+      pager.textContent = '';
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const curPage = Math.floor(pageOffset / pageSize) + 1;
+
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'btn btn-ghost btn-sm';
+      prevBtn.textContent = '← Trước';
+      prevBtn.disabled = pageOffset <= 0;
+      prevBtn.addEventListener('click', () => {
+        pageOffset = Math.max(0, pageOffset - pageSize);
+        refresh();
+      });
+
+      const info = document.createElement('span');
+      info.className = 'muted small';
+      info.textContent = `Trang ${curPage} / ${totalPages} (${total} chapter)`;
+
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'btn btn-ghost btn-sm';
+      nextBtn.textContent = 'Sau →';
+      nextBtn.disabled = pageOffset + pageSize >= total;
+      nextBtn.addEventListener('click', () => {
+        pageOffset += pageSize;
+        refresh();
+      });
+
+      pager.append(prevBtn, info, nextBtn);
+    }
+  }
+
+  function renderModalBody() {
+    const body = $('chapterModalBody');
+    if (!body || !activeChapter) return;
+    body.textContent = '';
+
+    const overlay = activeChapter.overlay_data;
+    const hasNovelStruct = activeChapter.story_type === 'novel' && Array.isArray(overlay?.paragraphs) && overlay.paragraphs.length > 0;
+    const hasMangaStruct = activeChapter.story_type === 'manga' && Array.isArray(overlay?.images) && overlay.images.length > 0;
+
+    $('btnModalModeStructured')?.classList.toggle('hidden', !hasNovelStruct && !hasMangaStruct);
+    if (!hasNovelStruct && !hasMangaStruct) {
+      editorMode = 'plain';
+    }
+    $('btnModalModeStructured')?.classList.toggle('active', editorMode === 'structured');
+    $('btnModalModePlain')?.classList.toggle('active', editorMode === 'plain');
+
+    if (editorMode === 'plain') {
+      const ta = document.createElement('textarea');
+      ta.id = 'chapterPlainTextarea';
+      ta.className = 'chapter-plain-editor';
+      ta.value = activeChapter.content || '';
+      body.appendChild(ta);
+      return;
+    }
+
+    if (hasNovelStruct) {
+      const hint = document.createElement('p');
+      hint.className = 'muted small mb-8';
+      hint.textContent = `Chỉnh sửa trực tiếp từng đoạn văn (${overlay.paragraphs.length} đoạn). Mã băm đoạn gốc được giữ nguyên để đắp chuẩn lên trang web gốc.`;
+      body.appendChild(hint);
+
+      overlay.paragraphs.forEach((p, idx) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'edit-block';
+        const lbl = document.createElement('label');
+        lbl.className = 'muted tiny';
+        lbl.textContent = `Đoạn #${idx + 1}`;
+        const ta = document.createElement('textarea');
+        ta.className = 'novel-para-input';
+        ta.dataset.paraIdx = String(idx);
+        ta.rows = Math.max(2, Math.min(6, Math.ceil((p.translated || '').length / 95)));
+        ta.value = p.translated || '';
+        wrap.append(lbl, ta);
+        body.appendChild(wrap);
+      });
+      return;
+    }
+
+    if (hasMangaStruct) {
+      const hint = document.createElement('p');
+      hint.className = 'muted small mb-8';
+      hint.textContent = `Chỉnh sửa lời thoại từng khung chữ theo ảnh (${overlay.images.length} ảnh). Tọa độ khung box_2d được bảo toàn 100%.`;
+      body.appendChild(hint);
+
+      overlay.images.forEach((img, imgIdx) => {
+        const regs = Array.isArray(img.regions) ? img.regions : [];
+        if (regs.length === 0) return;
+
+        const group = document.createElement('div');
+        group.className = 'manga-edit-group';
+        const gTitle = document.createElement('div');
+        gTitle.className = 'manga-edit-group-title';
+        gTitle.textContent = `🖼️ Ảnh ${imgIdx + 1} (${regs.length} khung chữ)`;
+        group.appendChild(gTitle);
+
+        regs.forEach((reg, regIdx) => {
+          const row = document.createElement('div');
+          row.className = 'edit-block';
+          const lbl = document.createElement('label');
+          lbl.className = 'muted tiny';
+          const kind = reg.kind || 'speech';
+          lbl.textContent = `[${kind}]${reg.originalText ? ` Gốc: ${reg.originalText}` : ''}`;
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'manga-region-input';
+          inp.dataset.regionKey = `${imgIdx}:${regIdx}`;
+          inp.value = reg.translatedText || '';
+          row.append(lbl, inp);
+          group.appendChild(row);
+        });
+        body.appendChild(group);
+      });
+    }
+  }
+
+  async function openChapterModal(chapterId) {
+    if (!isLoggedIn()) {
+      ctx.navigateTo('account');
+      return;
+    }
+    $('chapterModal')?.classList.remove('hidden');
+    ctx.setMsg($('chapterModalMsg'), 'Đang tải nội dung chi tiết từ MySQL DB...');
+    $('chapterModalBody').textContent = '';
+
+    try {
+      const res = await ctx.sendBg(ACTIONS.DB_GET_CHAPTER, { id: chapterId });
+      activeChapter = res?.chapter || null;
+      if (!activeChapter) throw new Error('Không tìm thấy dữ liệu chapter.');
+
+      $('chapterModalTitle').textContent = `${activeChapter.story_name} — Chap ${activeChapter.chapter}`;
+      $('chapterModalMeta').textContent =
+        `${activeChapter.story_type === 'manga' ? 'Truyện tranh' : 'Truyện chữ'} • ${activeChapter.website} • Cập nhật: ${formatDateTime(
+          activeChapter.updated_at || activeChapter.saved_at
+        )}`;
+
+      const srcLink = $('btnModalOpenSource');
+      if (srcLink) {
+        if (activeChapter.source_url) {
+          srcLink.href = activeChapter.source_url;
+          srcLink.classList.remove('hidden');
+        } else {
+          srcLink.classList.add('hidden');
+        }
+      }
+
+      editorMode = activeChapter.overlay_data ? 'structured' : 'plain';
+      ctx.setMsg($('chapterModalMsg'), '');
+      renderModalBody();
+    } catch (err) {
+      ctx.setMsg($('chapterModalMsg'), err.message, 'error');
+    }
+  }
+
+  function closeModal() {
+    $('chapterModal')?.classList.add('hidden');
+    activeChapter = null;
+  }
+
+  async function saveModalEdits() {
+    if (!activeChapter) return;
+    ctx.setMsg($('chapterModalMsg'), 'Đang lưu bản chỉnh sửa vào MySQL DB...');
+
+    let nextContent = activeChapter.content || '';
+    let nextOverlay = activeChapter.overlay_data ?? null;
+
+    if (editorMode === 'plain') {
+      nextContent = $('chapterPlainTextarea')?.value.trim() || '';
+      if (!nextContent) {
+        ctx.setMsg($('chapterModalMsg'), 'Nội dung không được để trống.', 'error');
+        return;
+      }
+      // If editing raw text on a chapter that had structured paragraphs, keep plain content clean (overlay_data null -> fallback works seamlessly)
+      if (activeChapter.story_type === 'novel' && nextOverlay?.paragraphs) {
+        nextOverlay = null;
+      }
+    } else if (activeChapter.story_type === 'novel' && Array.isArray(activeChapter.overlay_data?.paragraphs)) {
+      const texts = Array.from(document.querySelectorAll('.novel-para-input')).map((el) => el.value);
+      const built = applyNovelParagraphEdits(activeChapter.overlay_data, texts);
+      nextContent = built.content;
+      nextOverlay = built.overlayData;
+    } else if (activeChapter.story_type === 'manga' && Array.isArray(activeChapter.overlay_data?.images)) {
+      const editsByKey = {};
+      document.querySelectorAll('.manga-region-input').forEach((el) => {
+        editsByKey[el.dataset.regionKey] = el.value;
+      });
+      const built = applyMangaRegionEdits(activeChapter.overlay_data, editsByKey);
+      nextContent = built.content;
+      nextOverlay = built.overlayData;
+    }
+
+    try {
+      const res = await ctx.sendBg(ACTIONS.DB_UPDATE_CHAPTER, {
+        id: activeChapter.id,
+        content: nextContent,
+        overlayData: nextOverlay
+      });
+      activeChapter = res?.chapter || { ...activeChapter, content: nextContent, overlay_data: nextOverlay };
+      ctx.setMsg(
+        $('chapterModalMsg'),
+        '✓ Đã lưu bản dịch chỉnh sửa vào MySQL DB! Lần sau mở lại web gốc sẽ đắp đúng bản này.',
+        'ok'
+      );
+      await loadTable();
+    } catch (err) {
+      ctx.setMsg($('chapterModalMsg'), err.message, 'error');
+    }
+  }
+
+  async function refresh() {
+    renderGuestGate();
+    if (!isLoggedIn()) return;
+    ctx.setMsg($('libraryMsg'), '');
+    try {
+      await Promise.all([loadStats(), loadTable()]);
+    } catch (err) {
+      ctx.setMsg($('libraryMsg'), err.message, 'error');
+    }
+  }
+
+  function wire() {
+    $('btnLibraryGoLogin')?.addEventListener('click', () => ctx.navigateTo('account'));
+    $('btnRefreshLibrary')?.addEventListener('click', () => refresh());
+
+    const triggerFilter = () => {
+      pageOffset = 0;
+      refresh();
+    };
+    $('libTypeFilter')?.addEventListener('change', triggerFilter);
+    $('libSortSelect')?.addEventListener('change', triggerFilter);
+    $('libSearchInput')?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(triggerFilter, 300);
+    });
+    $('libWebsiteInput')?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(triggerFilter, 300);
+    });
+
+    $('btnCloseChapterModal')?.addEventListener('click', closeModal);
+    $('chapterModal')?.addEventListener('click', (e) => {
+      if (e.target === $('chapterModal')) closeModal();
+    });
+
+    $('btnModalModeStructured')?.addEventListener('click', () => {
+      editorMode = 'structured';
+      renderModalBody();
+    });
+    $('btnModalModePlain')?.addEventListener('click', () => {
+      editorMode = 'plain';
+      renderModalBody();
+    });
+
+    $('btnModalSaveChapter')?.addEventListener('click', saveModalEdits);
+
+    $('btnModalExportTxt')?.addEventListener('click', () => {
+      if (!activeChapter) return;
+      downloadTextFile(
+        buildChapterExportFilename(activeChapter, 'txt'),
+        formatChapterAsTxt(activeChapter),
+        'text/plain;charset=utf-8'
+      );
+    });
+
+    $('btnModalExportJson')?.addEventListener('click', () => {
+      if (!activeChapter) return;
+      downloadTextFile(
+        buildChapterExportFilename(activeChapter, 'json'),
+        formatChapterAsJson(activeChapter),
+        'application/json;charset=utf-8'
+      );
+    });
+  }
+
+  return {
+    wire,
+    render: renderGuestGate,
+    activate: refresh,
+    openChapterModal
+  };
+}

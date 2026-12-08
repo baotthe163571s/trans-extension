@@ -1,11 +1,12 @@
 /**
- * Entry point for the NovelLens AI Local MySQL Bridge Server.
+ * Entry point for the NovelLens AI Hybrid Local/Cloud MySQL Bridge Server.
  */
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import { loadDefaultEnv } from './env.js';
+import { buildMysqlConfig, buildServerConfig } from './db-config.js';
 import { createMysqlRepository } from './repository.js';
 import { createAppServer } from './app.js';
 
@@ -15,19 +16,9 @@ const serverRoot = path.resolve(__dirname, '..');
 
 loadDefaultEnv(serverRoot);
 
-const PORT = Number(process.env.PORT || 3845);
-const HOST = process.env.HOST || '127.0.0.1';
-const DB_CONFIG = {
-  host: process.env.MYSQL_HOST || '127.0.0.1',
-  port: Number(process.env.MYSQL_PORT || 3306),
-  user: process.env.MYSQL_USER || 'root',
-  password: process.env.MYSQL_PASSWORD ?? '12345678',
-  database: process.env.MYSQL_DATABASE || 'novellens_db',
-  charset: 'utf8mb4',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0
-};
+const SERVER_CONFIG = buildServerConfig(process.env);
+const DB_CONFIG = buildMysqlConfig(process.env, { includeDatabase: true });
+const SESSION_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 async function start() {
   const pool = mysql.createPool(DB_CONFIG);
@@ -37,25 +28,44 @@ async function start() {
     const info = await repo.healthCheck();
     console.log(
       `[NovelLens MySQL] Kết nối thành công tới "${info.database}" ` +
-        `(${info.counts.chapters} chap: ${info.counts.manga} truyện tranh, ${info.counts.novel} truyện chữ; ${info.counts.users} tài khoản).`
+        `(${info.counts.chapters} chap: ${info.counts.manga} truyện tranh, ${info.counts.novel} truyện chữ; ${info.counts.users} tài khoản; ${info.counts.readHistory} lịch sử đọc).`
     );
+    const pruned = await repo.pruneExpiredSessions().catch(() => 0);
+    if (pruned > 0) {
+      console.log(`[NovelLens MySQL] Đã dọn ${pruned} phiên đăng nhập hết hạn.`);
+    }
   } catch (err) {
     console.error('[NovelLens MySQL] Không thể kết nối MySQL hoặc chưa chạy database/schema.sql:');
     console.error('  Chi tiết:', err.message);
     console.error('  Hướng dẫn:');
-    console.error('   1) Mở MySQL Workbench và chạy file database/schema.sql (hoặc chạy: npm run init-db)');
-    console.error('   2) Kiểm tra file server/.env (MYSQL_USER, MYSQL_PASSWORD, MYSQL_PORT)');
+    console.error('   1) Mở MySQL Workbench / DBeaver và chạy file database/schema.sql (hoặc chạy: npm run init-db)');
+    console.error('   2) Kiểm tra file server/.env (MYSQL_USER, MYSQL_PASSWORD, MYSQL_PORT, MYSQL_SSL)');
     process.exit(1);
   }
 
-  const server = createAppServer(repo);
-  server.listen(PORT, HOST, () => {
-    console.log(`[NovelLens MySQL] Local DB API Server đang chạy tại http://${HOST}:${PORT}`);
-    console.log(`[NovelLens MySQL] Kiểm tra sức khỏe: http://${HOST}:${PORT}/api/health`);
+  const pruneTimer = setInterval(() => {
+    repo.pruneExpiredSessions().catch(() => {});
+  }, SESSION_PRUNE_INTERVAL_MS);
+  if (typeof pruneTimer.unref === 'function') {
+    pruneTimer.unref();
+  }
+
+  const server = createAppServer(repo, SERVER_CONFIG);
+  server.listen(SERVER_CONFIG.port, SERVER_CONFIG.host, () => {
+    console.log(
+      `[NovelLens MySQL] Bridge API Server v${SERVER_CONFIG.apiVersion} đang chạy tại http://${SERVER_CONFIG.host}:${SERVER_CONFIG.port}`
+    );
+    console.log(
+      `[NovelLens MySQL] Chế độ: ${SERVER_CONFIG.serverMode.toUpperCase()} | Yêu cầu đăng nhập khi ghi DB: ${
+        SERVER_CONFIG.requireAuthForWrite ? 'BẬT' : 'TẮT'
+      }`
+    );
+    console.log(`[NovelLens MySQL] Kiểm tra sức khỏe: http://${SERVER_CONFIG.host}:${SERVER_CONFIG.port}/api/health`);
   });
 
   const shutdown = async () => {
     console.log('\n[NovelLens MySQL] Đang dừng server...');
+    clearInterval(pruneTimer);
     server.close();
     await pool.end().catch(() => {});
     process.exit(0);

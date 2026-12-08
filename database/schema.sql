@@ -147,3 +147,29 @@ SELECT
   `updated_at` AS `ngay_cap_nhat`,
   `source_url` AS `duong_dan_goc`
 FROM `story_chapters`;
+
+-- -----------------------------------------------------------------------------
+-- 6. View lịch sử đọc tiếng Việt gắn với tài khoản (Phase 2)
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW `v_user_read_history_vi` AS
+SELECT
+  r.`id`,
+  u.`username` AS `tai_khoan`,
+  u.`display_name` AS `ten_hien_thi`,
+  r.`story_name` AS `ten_truyen`,
+  CASE r.`story_type`
+    WHEN 'manga' THEN 'Truyện tranh'
+    ELSE 'Truyện chữ'
+  END AS `loai_truyen`,
+  r.`chapter`,
+  r.`website` AS `trang_web`,
+  r.`last_page_index` AS `vi_tri_doc`,
+  CASE r.`is_completed`
+    WHEN 1 THEN 'Đã đọc xong'
+    ELSE 'Đang đọc dở'
+  END AS `trang_thai`,
+  r.`chapter_id`,
+  r.`chapter_url` AS `duong_dan`,
+  r.`read_at` AS `thoi_gian_doc`
+FROM `user_read_chapters` r
+INNER JOIN `users` u ON u.`id` = r.`user_id`;

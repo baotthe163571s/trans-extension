@@ -1,6 +1,6 @@
 /**
- * NovelLens AI — Local MySQL Bridge HTTP Server (zero framework dependencies).
- * Accepts an injected `repository` for clean automated testing and local execution.
+ * NovelLens AI — Hybrid Local/Cloud MySQL Bridge HTTP Server (zero framework dependencies).
+ * Accepts an injected `repository` and optional `serverConfig` for clean automated testing and execution.
  */
 
 import http from 'node:http';
@@ -14,23 +14,31 @@ import {
   sanitizeStoryName,
   verifyPassword
 } from './sanitize.js';
+import { createAuthRateLimiter, getClientIp, isOriginAllowed } from './security.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
-function setCorsHeaders(req, res) {
-  const origin = req.headers.origin || '*';
-  res.setHeader('Access-Control-Allow-Origin', origin);
-  res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+function parseOverlayField(rawOverlay) {
+  if (typeof rawOverlay === 'string' && rawOverlay.trim()) {
+    try {
+      return JSON.parse(rawOverlay);
+    } catch {
+      return null;
+    }
+  }
+  if (rawOverlay && typeof rawOverlay === 'object') {
+    return rawOverlay;
+  }
+  return null;
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body)
+    'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders
   });
   res.end(body);
 }
@@ -61,17 +69,72 @@ function readJsonBody(req) {
   });
 }
 
-async function resolveAuthenticatedUser(req, repo) {
+function extractBearerToken(req) {
   const auth = req.headers.authorization || '';
   const match = auth.match(/^Bearer\s+(.+)$/i);
-  if (!match) return null;
-  const tokenHash = hashSessionToken(match[1].trim());
-  return repo.findUserBySessionTokenHash(tokenHash);
+  return match ? match[1].trim() : '';
 }
 
-export function createAppServer(repo) {
+async function resolveAuthenticatedUser(req, repo) {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const tokenHash = hashSessionToken(token);
+  const user = await repo.findUserBySessionTokenHash(tokenHash);
+  if (!user) return null;
+  return { user, tokenHash };
+}
+
+export function createAppServer(repo, rawConfig = {}) {
+  const config = {
+    apiVersion: '2.0',
+    serverMode: rawConfig.serverMode === 'cloud' ? 'cloud' : 'local',
+    requireAuthForWrite: Boolean(rawConfig.requireAuthForWrite),
+    trustProxy: Boolean(rawConfig.trustProxy),
+    corsAllowedOrigins: Array.isArray(rawConfig.corsAllowedOrigins) ? rawConfig.corsAllowedOrigins : [],
+    rateLimitAuthMax: Number(rawConfig.rateLimitAuthMax || 15),
+    rateLimitAuthWindowMs: Number(rawConfig.rateLimitAuthWindowMs || 15 * 60 * 1000)
+  };
+
+  const authRateLimiter = createAuthRateLimiter({
+    maxRequests: config.rateLimitAuthMax,
+    windowMs: config.rateLimitAuthWindowMs
+  });
+
+  async function requireWriteAuthIfConfigured(req, res) {
+    if (!config.requireAuthForWrite) return true;
+    const authCtx = await resolveAuthenticatedUser(req, repo);
+    if (!authCtx) {
+      sendJson(res, 401, {
+        ok: false,
+        error: 'Máy chủ yêu cầu đăng nhập tài khoản trước khi lưu, sửa hoặc xóa chapter.'
+      });
+      return false;
+    }
+    return true;
+  }
+
   return http.createServer(async (req, res) => {
-    setCorsHeaders(req, res);
+    const origin = req.headers.origin || '';
+    const originAllowed = isOriginAllowed(origin, config.corsAllowedOrigins, {
+      serverMode: config.serverMode
+    });
+
+    if (origin && originAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (!origin) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+
+    if (origin && !originAllowed) {
+      return sendJson(res, 403, {
+        ok: false,
+        error: `Origin không nằm trong danh sách được phép CORS: ${origin}`
+      });
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -84,16 +147,21 @@ export function createAppServer(repo) {
 
     try {
       // -----------------------------------------------------------------------
-      // GET /api/health
+      // GET /api/health — Backward-compatible + Phase 2 Hybrid capabilities
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/health') {
         const info = await repo.healthCheck();
-        return sendJson(res, 200, { ok: true, ...info });
+        return sendJson(res, 200, {
+          ok: true,
+          apiVersion: config.apiVersion,
+          serverMode: config.serverMode,
+          authRequiredForWrite: config.requireAuthForWrite,
+          ...info
+        });
       }
 
       // -----------------------------------------------------------------------
       // GET /api/chapters/lookup?story_name=...&chapter=...&website=...&story_type=...
-      // Exact lookup by (sanitized story_name + chapter + website [+ story_type])
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/chapters/lookup') {
         const storyName = sanitizeStoryName(urlObj.searchParams.get('story_name') || '');
@@ -118,24 +186,34 @@ export function createAppServer(repo) {
           });
         }
 
-        let parsedOverlay = null;
-        if (typeof row.overlay_data === 'string' && row.overlay_data.trim()) {
-          try {
-            parsedOverlay = JSON.parse(row.overlay_data);
-          } catch {
-            parsedOverlay = null;
-          }
-        } else if (row.overlay_data && typeof row.overlay_data === 'object') {
-          parsedOverlay = row.overlay_data;
-        }
-
         return sendJson(res, 200, {
           ok: true,
           found: true,
           chapter: {
             ...row,
-            overlay_data: parsedOverlay
+            overlay_data: parseOverlayField(row.overlay_data)
           }
+        });
+      }
+
+      // -----------------------------------------------------------------------
+      // GET /api/stories — Grouped saved stories summary for Kho Chapter DB
+      // -----------------------------------------------------------------------
+      if (req.method === 'GET' && pathname === '/api/stories') {
+        const rawType = urlObj.searchParams.get('story_type');
+        const storyType = rawType ? normalizeStoryType(rawType) : null;
+        const query = sanitizeStoryName(urlObj.searchParams.get('q') || '') || (urlObj.searchParams.get('q') || '').trim();
+        const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit') || 50)));
+        const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0));
+
+        const result = await repo.listStories({ storyType, query, limit, offset });
+        return sendJson(res, 200, {
+          ok: true,
+          total: result.total,
+          count: result.stories.length,
+          limit,
+          offset,
+          stories: result.stories
         });
       }
 
@@ -143,6 +221,8 @@ export function createAppServer(repo) {
       // POST /api/chapters — Save or update translated chapter in MySQL
       // -----------------------------------------------------------------------
       if (req.method === 'POST' && pathname === '/api/chapters') {
+        if (!(await requireWriteAuthIfConfigured(req, res))) return;
+
         const body = await readJsonBody(req);
         const storyName = sanitizeStoryName(body.story_name || body.storyName || '');
         const storyType = normalizeStoryType(body.story_type || body.storyType || '');
@@ -193,37 +273,143 @@ export function createAppServer(repo) {
       }
 
       // -----------------------------------------------------------------------
-      // GET /api/chapters — List / search saved chapters
+      // GET /api/chapters — List / search / paginate saved chapters (without overlay_data)
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/chapters') {
         const rawType = urlObj.searchParams.get('story_type');
         const storyType = rawType ? normalizeStoryType(rawType) : null;
         const storyName = sanitizeStoryName(urlObj.searchParams.get('story_name') || '');
         const website = normalizeWebsite(urlObj.searchParams.get('website') || '');
-        const limit = Number(urlObj.searchParams.get('limit') || 50);
-        const offset = Number(urlObj.searchParams.get('offset') || 0);
+        const sort = urlObj.searchParams.get('sort') || 'saved_desc';
+        const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit') || 50)));
+        const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0));
 
-        const items = await repo.listChapters({ storyType, storyName, website, limit, offset });
-        return sendJson(res, 200, { ok: true, count: items.length, chapters: items });
-      }
+        const [items, total] = await Promise.all([
+          repo.listChapters({ storyType, storyName, website, sort, limit, offset }),
+          typeof repo.countChapters === 'function'
+            ? repo.countChapters({ storyType, storyName, website })
+            : Promise.resolve(null)
+        ]);
 
-      // -----------------------------------------------------------------------
-      // DELETE /api/chapters/:id
-      // -----------------------------------------------------------------------
-      const delMatch = pathname.match(/^\/api\/chapters\/(\d+)$/);
-      if (req.method === 'DELETE' && delMatch) {
-        const deleted = await repo.deleteChapter(Number(delMatch[1]));
-        return sendJson(res, deleted ? 200 : 404, {
-          ok: deleted,
-          deleted,
-          ...(deleted ? {} : { error: 'Không tìm thấy chapter cần xóa.' })
+        return sendJson(res, 200, {
+          ok: true,
+          total: total !== null ? total : items.length,
+          count: items.length,
+          limit,
+          offset,
+          chapters: items
         });
       }
 
       // -----------------------------------------------------------------------
-      // Future Auth Endpoints (backed by `users` + `user_sessions`)
+      // GET / PATCH / DELETE /api/chapters/:id
+      // -----------------------------------------------------------------------
+      const chapIdMatch = pathname.match(/^\/api\/chapters\/(\d+)$/);
+      if (chapIdMatch) {
+        const chapterId = Number(chapIdMatch[1]);
+
+        if (req.method === 'GET') {
+          const row = await repo.getChapterById(chapterId);
+          if (!row) {
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy chapter.' });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            chapter: {
+              ...row,
+              overlay_data: parseOverlayField(row.overlay_data)
+            }
+          });
+        }
+
+        if (req.method === 'PATCH') {
+          if (!(await requireWriteAuthIfConfigured(req, res))) return;
+
+          const body = await readJsonBody(req);
+          const hasContent = body.content !== undefined;
+          const hasOverlayData = body.overlay_data !== undefined || body.overlayData !== undefined;
+          const hasSourceUrl = body.source_url !== undefined;
+
+          if (!hasContent && !hasOverlayData && !hasSourceUrl) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: 'Cần cung cấp ít nhất một trường để cập nhật (content, overlay_data, source_url).'
+            });
+          }
+
+          let content;
+          if (hasContent) {
+            content = typeof body.content === 'string' ? body.content.trim() : '';
+            if (!content) {
+              return sendJson(res, 400, { ok: false, error: 'Nội dung chapter (content) không được để trống.' });
+            }
+          }
+
+          let overlayDataStr = null;
+          if (hasOverlayData) {
+            const rawOverlay = body.overlay_data !== undefined ? body.overlay_data : body.overlayData;
+            overlayDataStr =
+              rawOverlay === null
+                ? null
+                : typeof rawOverlay === 'string'
+                  ? rawOverlay
+                  : JSON.stringify(rawOverlay);
+          }
+
+          const sourceUrl = hasSourceUrl
+            ? typeof body.source_url === 'string'
+              ? body.source_url.trim().slice(0, 1024) || null
+              : null
+            : undefined;
+
+          const updated = await repo.updateChapter(chapterId, {
+            content,
+            overlayDataStr,
+            hasOverlayData,
+            sourceUrl,
+            hasSourceUrl
+          });
+
+          if (!updated) {
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy chapter cần cập nhật.' });
+          }
+
+          return sendJson(res, 200, {
+            ok: true,
+            updated: true,
+            chapter: {
+              ...updated,
+              overlay_data: parseOverlayField(updated.overlay_data)
+            }
+          });
+        }
+
+        if (req.method === 'DELETE') {
+          if (!(await requireWriteAuthIfConfigured(req, res))) return;
+          const deleted = await repo.deleteChapter(chapterId);
+          return sendJson(res, deleted ? 200 : 404, {
+            ok: deleted,
+            deleted,
+            ...(deleted ? {} : { error: 'Không tìm thấy chapter cần xóa.' })
+          });
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Auth Endpoints (`users` + `user_sessions`)
       // -----------------------------------------------------------------------
       if (req.method === 'POST' && pathname === '/api/auth/register') {
+        const ip = getClientIp(req, { trustProxy: config.trustProxy });
+        const limitCheck = authRateLimiter.check(`register:${ip}`);
+        if (!limitCheck.allowed) {
+          return sendJson(
+            res,
+            429,
+            { ok: false, error: `Bạn thao tác quá nhanh. Vui lòng thử lại sau ${limitCheck.retryAfterSec} giây.` },
+            { 'Retry-After': String(limitCheck.retryAfterSec) }
+          );
+        }
+
         const body = await readJsonBody(req);
         const username = String(body.username || '').trim().toLowerCase();
         const email = String(body.email || '').trim().toLowerCase();
@@ -239,16 +425,43 @@ export function createAppServer(repo) {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           return sendJson(res, 400, { ok: false, error: 'Email không hợp lệ.' });
         }
-        if (password.length < 6) {
-          return sendJson(res, 400, { ok: false, error: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+        if (password.length < 6 || password.length > 128) {
+          return sendJson(res, 400, { ok: false, error: 'Mật khẩu phải dài 6–128 ký tự.' });
         }
 
         const passwordHash = hashPassword(password);
         const user = await repo.createUser({ username, email, passwordHash, displayName });
-        return sendJson(res, 201, { ok: true, user });
+
+        const responsePayload = { ok: true, user };
+        if (body.auto_login !== false) {
+          const token = createSessionToken();
+          const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+          await repo.createSession({
+            userId: user.id,
+            tokenHash: hashSessionToken(token),
+            deviceInfo: String(req.headers['user-agent'] || '').slice(0, 255),
+            expiresAt
+          });
+          await repo.touchUserLastLogin(user.id);
+          responsePayload.token = token;
+          responsePayload.expires_at = expiresAt.toISOString();
+        }
+
+        return sendJson(res, 201, responsePayload);
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/login') {
+        const ip = getClientIp(req, { trustProxy: config.trustProxy });
+        const limitCheck = authRateLimiter.check(`login:${ip}`);
+        if (!limitCheck.allowed) {
+          return sendJson(
+            res,
+            429,
+            { ok: false, error: `Bạn thử đăng nhập quá nhiều lần. Vui lòng thử lại sau ${limitCheck.retryAfterSec} giây.` },
+            { 'Retry-After': String(limitCheck.retryAfterSec) }
+          );
+        }
+
         const body = await readJsonBody(req);
         const identifier = String(body.username || body.email || body.identifier || '').trim().toLowerCase();
         const password = String(body.password || '');
@@ -263,7 +476,7 @@ export function createAppServer(repo) {
         }
 
         const token = createSessionToken();
-        const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+        const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
         await repo.createSession({
           userId: user.id,
           tokenHash: hashSessionToken(token),
@@ -287,19 +500,78 @@ export function createAppServer(repo) {
       }
 
       if (req.method === 'GET' && pathname === '/api/auth/me') {
-        const user = await resolveAuthenticatedUser(req, repo);
-        if (!user) {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
           return sendJson(res, 401, { ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' });
         }
-        return sendJson(res, 200, { ok: true, user });
+        return sendJson(res, 200, { ok: true, user: authCtx.user });
+      }
+
+      if (req.method === 'PATCH' && pathname === '/api/auth/me') {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' });
+        }
+        const body = await readJsonBody(req);
+        const rawDisplayName = body.display_name !== undefined ? body.display_name : body.displayName;
+        const currentPassword = String(body.current_password || body.currentPassword || '');
+        const newPassword = String(body.new_password || body.newPassword || '');
+
+        if (rawDisplayName === undefined && !newPassword) {
+          return sendJson(res, 400, { ok: false, error: 'Không có thông tin nào cần cập nhật.' });
+        }
+
+        let updatedUser = authCtx.user;
+
+        if (newPassword) {
+          if (!currentPassword) {
+            return sendJson(res, 400, { ok: false, error: 'Vui lòng nhập mật khẩu hiện tại để đổi mật khẩu.' });
+          }
+          if (newPassword.length < 6 || newPassword.length > 128) {
+            return sendJson(res, 400, { ok: false, error: 'Mật khẩu mới phải dài 6–128 ký tự.' });
+          }
+          const fullUser = await repo.findUserById(authCtx.user.id);
+          if (!fullUser || !verifyPassword(currentPassword, fullUser.password_hash)) {
+            return sendJson(res, 401, { ok: false, error: 'Mật khẩu hiện tại không đúng.' });
+          }
+          await repo.updateUserPassword(authCtx.user.id, hashPassword(newPassword));
+        }
+
+        if (rawDisplayName !== undefined) {
+          const cleanName = String(rawDisplayName || '').trim().slice(0, 120);
+          if (!cleanName) {
+            return sendJson(res, 400, { ok: false, error: 'Tên hiển thị không được để trống.' });
+          }
+          updatedUser = await repo.updateUserProfile(authCtx.user.id, { displayName: cleanName });
+        }
+
+        return sendJson(res, 200, { ok: true, user: updatedUser });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/logout') {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' });
+        }
+        await repo.deleteSessionByTokenHash(authCtx.tokenHash);
+        return sendJson(res, 200, { ok: true, logged_out: true });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/logout-all') {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' });
+        }
+        const revoked = await repo.deleteAllSessionsForUser(authCtx.user.id);
+        return sendJson(res, 200, { ok: true, logged_out: true, revoked_sessions: revoked });
       }
 
       // -----------------------------------------------------------------------
-      // Future Reading History Endpoints (backed by `user_read_chapters`)
+      // Reading History Endpoints (`user_read_chapters` — Authenticated Only)
       // -----------------------------------------------------------------------
       if (req.method === 'POST' && pathname === '/api/read-history') {
-        const user = await resolveAuthenticatedUser(req, repo);
-        if (!user) {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
           return sendJson(res, 401, { ok: false, error: 'Cần đăng nhập để lưu lịch sử đọc.' });
         }
         const body = await readJsonBody(req);
@@ -316,37 +588,91 @@ export function createAppServer(repo) {
         }
 
         const saved = await repo.upsertReadChapter({
-          userId: user.id,
+          userId: authCtx.user.id,
           storyName,
           storyType,
           chapter,
           website,
           chapterUrl: typeof body.chapter_url === 'string' ? body.chapter_url.slice(0, 1024) : null,
-          lastPageIndex: Number(body.last_page_index || 0),
+          lastPageIndex: Math.max(0, Number(body.last_page_index || 0)),
           isCompleted: body.is_completed === undefined ? 1 : body.is_completed ? 1 : 0
         });
         return sendJson(res, 200, { ok: true, saved: true, record: saved });
       }
 
+      if (req.method === 'GET' && pathname === '/api/read-history/resume') {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Cần đăng nhập để xem danh sách đọc tiếp.' });
+        }
+        const rawType = urlObj.searchParams.get('story_type');
+        const storyType = rawType ? normalizeStoryType(rawType) : null;
+        const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit') || 20)));
+
+        const items = await repo.listResumeReadChapters({
+          userId: authCtx.user.id,
+          storyType,
+          limit
+        });
+        return sendJson(res, 200, { ok: true, count: items.length, items });
+      }
+
       if (req.method === 'GET' && pathname === '/api/read-history') {
-        const user = await resolveAuthenticatedUser(req, repo);
-        if (!user) {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
           return sendJson(res, 401, { ok: false, error: 'Cần đăng nhập để xem lịch sử đọc.' });
         }
         const rawType = urlObj.searchParams.get('story_type');
         const storyType = rawType ? normalizeStoryType(rawType) : null;
         const storyName = sanitizeStoryName(urlObj.searchParams.get('story_name') || '');
-        const limit = Number(urlObj.searchParams.get('limit') || 50);
-        const offset = Number(urlObj.searchParams.get('offset') || 0);
+        const website = normalizeWebsite(urlObj.searchParams.get('website') || '');
+        const chapter = normalizeChapter(urlObj.searchParams.get('chapter') || '');
+        const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit') || 50)));
+        const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0));
 
-        const records = await repo.listReadChapters({
-          userId: user.id,
-          storyType,
-          storyName,
+        const [records, total] = await Promise.all([
+          repo.listReadChapters({
+            userId: authCtx.user.id,
+            storyType,
+            storyName,
+            website,
+            chapter,
+            limit,
+            offset
+          }),
+          typeof repo.countReadChapters === 'function'
+            ? repo.countReadChapters({
+                userId: authCtx.user.id,
+                storyType,
+                storyName,
+                website,
+                chapter
+              })
+            : Promise.resolve(null)
+        ]);
+
+        return sendJson(res, 200, {
+          ok: true,
+          total: total !== null ? total : records.length,
+          count: records.length,
           limit,
-          offset
+          offset,
+          history: records
         });
-        return sendJson(res, 200, { ok: true, count: records.length, history: records });
+      }
+
+      const delHistoryMatch = pathname.match(/^\/api\/read-history\/(\d+)$/);
+      if (req.method === 'DELETE' && delHistoryMatch) {
+        const authCtx = await resolveAuthenticatedUser(req, repo);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Cần đăng nhập để xóa lịch sử đọc.' });
+        }
+        const deleted = await repo.deleteReadChapter(Number(delHistoryMatch[1]), authCtx.user.id);
+        return sendJson(res, deleted ? 200 : 404, {
+          ok: deleted,
+          deleted,
+          ...(deleted ? {} : { error: 'Không tìm thấy bản ghi lịch sử cần xóa.' })
+        });
       }
 
       return sendJson(res, 404, { ok: false, error: `Route không tồn tại: ${req.method} ${pathname}` });

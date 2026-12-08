@@ -14,16 +14,31 @@ Tiện ích Chrome không thể kết nối trực tiếp vào cổng TCP `3306`
 | `users` | Bảng tài khoản tạo sẵn (`username`, `email`, `password_hash`, `display_name`, `role`, `is_active`, `last_login_at`) hỗ trợ tính năng đăng nhập sau này. |
 | `user_sessions` | Bảng phiên đăng nhập gắn khóa ngoại `user_id -> users.id` cho xác thực token sau này. |
 | `user_read_chapters` | Bảng lưu lịch sử chapter truyện tranh (và truyện chữ) đã đọc theo từng tài khoản (`user_id`, `chapter_id`, `story_name`, `story_type`, `chapter`, `website`, `last_page_index`, `is_completed`, `read_at`). |
-| `v_story_chapters_vi` | View tiếng Việt (`ten_truyen`, `loai_truyen`, `chapter`, `trang_web`, `noi_dung`, `ngay_luu`) giúp xem nhanh dữ liệu trong MySQL Workbench. |
+| `v_story_chapters_vi` | View tiếng Việt (`ten_truyen`, `loai_truyen`, `chapter`, `trang_web`, `noi_dung`, `ngay_luu`) giúp xem nhanh dữ liệu trong MySQL Workbench / DBeaver. |
+| `v_user_read_history_vi` | View tiếng Việt lịch sử đọc theo tài khoản (`tai_khoan`, `ten_truyen`, `chapter`, `vi_tri_doc`, `trang_thai`, `thoi_gian_doc`). |
 
 ---
 
-## Bước 1: Tạo Database bằng MySQL Workbench
+## Tách biệt Chế độ Khách & Thành viên (Phase 2 — v2.2.0)
 
-1. Mở **MySQL Workbench** và đăng nhập vào kết nối Local MySQL Server (thường là `Local instance MySQL80`, user `root`, port `3306`).
-2. Vào menu **File → Open SQL Script...** và chọn file `database/schema.sql`.
-3. Nhấn nút **Execute** (biểu tượng Tia Sét ⚡ hoặc phím `Ctrl + Shift + Enter`).
-4. Ở cột **Schemas** bên trái, bấm nút Refresh (↻) — bạn sẽ thấy database **`novellens_db`** cùng 4 bảng (`story_chapters`, `users`, `user_sessions`, `user_read_chapters`) và view `v_story_chapters_vi`.
+- **Chế độ Khách (Không đăng nhập)**: Giữ nguyên 100% tính năng dịch Web Novel & Truyện tranh của bản trước, **chỉ lưu cache ở trình duyệt** (`chrome.storage.local`), không gọi MySQL DB.
+- **Chế độ Thành viên (Đăng ký / Đăng nhập)**: Mở khóa trọn bộ nâng cấp Phase 2:
+  1. Lưu & đắp trực tiếp chapter không giới hạn từ `story_chapters` (vẫn giữ cache trình duyệt làm dự phòng khi server tắt).
+  2. Tự động ghi lịch sử đọc & tiến độ ảnh/đoạn vào `user_read_chapters` + danh sách **"Đọc tiếp"** 1 chạm và nút nhảy nhanh vị trí đọc dở trên thanh nổi Shadow DOM.
+  3. **Kho Chapter DB** ngay trong trang Quản lý (Options): tìm kiếm, lọc, đọc offline, sửa bản dịch đồng bộ `overlay_data`, xuất `.txt`/`.json` và xóa.
+  4. **Hybrid Local / Cloud**: Mặc định chạy `http://localhost:3845`; khi triển khai lên VPS/Cloud HTTPS chỉ cần cấu hình `SERVER_MODE=cloud`, `REQUIRE_AUTH_FOR_WRITE=true`, `CORS_ALLOWED_ORIGINS`, `MYSQL_SSL=true` trong `server/.env` và chuyển Preset trên Extension.
+
+---
+
+## Bước 1: Tạo Database bằng MySQL Workbench hoặc DBeaver
+
+1. Mở **MySQL Workbench** hoặc **DBeaver** và kết nối vào Local MySQL Server (`127.0.0.1:3306`, user `root`).
+   - *(Lưu ý trên DBeaver: nếu gặp lỗi `Public Key Retrieval is not allowed`, vào tab **Driver properties** đổi `allowPublicKeyRetrieval` thành `true`.)*
+2. Mở file `database/schema.sql`:
+   - **MySQL Workbench**: `File → Open SQL Script...` → bấm ⚡ (**Execute** / `Ctrl + Shift + Enter`).
+   - **DBeaver**: mở `database/schema.sql` → bấm **`Alt + X`** (**Execute SQL Script** — không dùng `Ctrl + Enter` để tránh chạy cả file thành 1 câu lệnh).
+   - **Hoặc qua CLI**: chạy `cd server` rồi `npm run init-db`.
+3. Refresh danh sách Schemas — bạn sẽ thấy database **`novellens_db`** cùng 4 bảng (`story_chapters`, `users`, `user_sessions`, `user_read_chapters`) và 2 view (`v_story_chapters_vi`, `v_user_read_history_vi`).
 
 *(Mẹo: Bạn có thể vào **Database → Reverse Engineer...** trong MySQL Workbench để xem sơ đồ quan hệ EER giữa các bảng.)*
 

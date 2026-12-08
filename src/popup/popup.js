@@ -6,6 +6,7 @@ import {
   ACTIONS,
   DEFAULT_MODELS,
   SOURCE_LANGUAGES,
+  STORAGE_KEYS,
   TARGET_LANGUAGES,
   TRANSLATION_STYLES
 } from '../shared/constants.js';
@@ -14,8 +15,27 @@ import { extractNormalizedDomain } from '../shared/dom-utils.js';
 const $ = (id) => document.getElementById(id);
 
 let currentTab = null;
-let appState = null; // { settings, novels, activeNovel, sitePattern, isSiteBound }
+let appState = null; // { settings, novels, activeNovel, sitePattern, isSiteBound, auth }
 let availableModels = [...DEFAULT_MODELS];
+let resumeFilterType = '';
+
+function openOptionsSection(hash = '') {
+  const path = hash ? `src/options/options.html#${hash}` : 'src/options/options.html';
+  chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'vừa xong';
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} giờ trước`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay} ngày trước`;
+}
 
 function sendBg(action, payload = {}) {
   return new Promise((resolve, reject) => {
@@ -65,6 +85,7 @@ async function sendToActiveTab(message) {
         'src/content/manga-extractor.js',
         'src/content/manga-renderer.js',
         'src/content/toolbar.js',
+        'src/content/reading-tracker.js',
         'src/content/content.js'
       ]
     });
@@ -265,6 +286,8 @@ function renderState() {
   powerBtn.className = `btn-power ${enabled ? 'on' : 'off'}`;
   powerBtn.title = enabled ? 'Tắt tiện ích NovelLens AI' : 'Bật lại tiện ích NovelLens AI';
 
+  renderAccountBar(appState.auth, settings, enabled);
+
   $('offScreen').classList.toggle('hidden', enabled);
   $('modePickerScreen').classList.toggle('hidden', !enabled || Boolean(readerType));
   $('mangaScreen').classList.toggle('hidden', !enabled || readerType !== 'manga');
@@ -343,7 +366,10 @@ function renderState() {
   if ($('chkMangaAutoDisableDomain')) $('chkMangaAutoDisableDomain').checked = settings.mangaAutoDisableOnDomainChange !== false;
   if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
   if ($('chkMangaDbSync')) $('chkMangaDbSync').checked = settings.dbSyncEnabled !== false;
+  if ($('chkMangaAutoTrackHistory')) $('chkMangaAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
+  if ($('mangaDbPresetSelect')) $('mangaDbPresetSelect').value = settings.dbPreset === 'cloud' ? 'cloud' : 'local';
   if ($('mangaDbApiUrlInput')) $('mangaDbApiUrlInput').value = settings.dbApiUrl || 'http://localhost:3845';
+  if ($('mangaDbModePill')) $('mangaDbModePill').textContent = settings.dbPreset === 'cloud' ? 'Cloud DB' : 'Local DB';
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -364,7 +390,10 @@ function renderState() {
   $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
   $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
   if ($('chkDbSync')) $('chkDbSync').checked = settings.dbSyncEnabled !== false;
+  if ($('chkAutoTrackHistory')) $('chkAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
+  if ($('dbPresetSelect')) $('dbPresetSelect').value = settings.dbPreset === 'cloud' ? 'cloud' : 'local';
   if ($('dbApiUrlInput')) $('dbApiUrlInput').value = settings.dbApiUrl || 'http://localhost:3845';
+  if ($('novelDbModePill')) $('novelDbModePill').textContent = settings.dbPreset === 'cloud' ? 'Cloud DB' : 'Local DB';
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -562,23 +591,42 @@ function wireEvents() {
 
   const testDbConnection = async (urlInputId, statusElId) => {
     const dbApiUrl = $(urlInputId)?.value.trim() || 'http://localhost:3845';
-    showInlineStatus($(statusElId), 'Đang kiểm tra kết nối Local MySQL Server...');
+    showInlineStatus($(statusElId), 'Đang kiểm tra kết nối MySQL Bridge Server...');
     try {
       const res = await sendBg(ACTIONS.DB_TEST_CONNECTION, { dbApiUrl });
       const c = res?.counts || {};
+      const modeTag = res?.serverMode === 'cloud' ? 'Cloud' : 'Local';
+      const authHint = res?.authRequiredForWrite ? ' • Yêu cầu đăng nhập khi ghi' : '';
       showInlineStatus(
         $(statusElId),
-        `✓ Đã kết nối "${res?.database || 'novellens_db'}" (${c.chapters || 0} chap: ${c.manga || 0} truyện tranh, ${c.novel || 0} truyện chữ; ${c.users || 0} tài khoản).`,
+        `✓ [${modeTag}] Đã kết nối "${res?.database || 'novellens_db'}" (${c.chapters || 0} chap: ${c.manga || 0} tranh, ${c.novel || 0} chữ; ${c.users || 0} tài khoản${authHint}).`,
         'ok'
       );
     } catch (err) {
       showInlineStatus(
         $(statusElId),
-        `${err.message} (Hãy chạy server/npm start sau khi tạo DB trong MySQL Workbench)`,
+        `${err.message} (Hãy chạy server/npm start hoặc kiểm tra địa chỉ máy chủ)`,
         'error'
       );
     }
   };
+
+  // Hybrid preset switcher helper (Local <-> Cloud)
+  const wirePresetPair = (selectId, urlInputId) => {
+    $(selectId)?.addEventListener('change', (e) => {
+      const mode = e.target.value;
+      const input = $(urlInputId);
+      if (!input) return;
+      if (mode === 'local') {
+        input.value = 'http://localhost:3845';
+      } else {
+        input.value = appState?.settings?.dbCloudUrl || 'https://';
+        input.focus();
+      }
+    });
+  };
+  wirePresetPair('mangaDbPresetSelect', 'mangaDbApiUrlInput');
+  wirePresetPair('dbPresetSelect', 'dbApiUrlInput');
 
   $('btnTestMangaDb')?.addEventListener('click', () =>
     testDbConnection('mangaDbApiUrlInput', 'mangaDbStatus')
@@ -592,6 +640,8 @@ function wireEvents() {
       const gemUrl = $('mangaGemUrlInput').value.trim() || 'https://gemini.google.com/app';
       const openMode = $('mangaOpenModeSelect').value || 'popup';
       const resetEvery = Math.max(1, Math.min(20, Number($('mangaResetEveryInput').value) || 4));
+      const dbPreset = $('mangaDbPresetSelect')?.value === 'cloud' ? 'cloud' : 'local';
+      const dbApiUrl = $('mangaDbApiUrlInput')?.value.trim() || 'http://localhost:3845';
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         mangaGemUrl: gemUrl,
         mangaOpenMode: openMode,
@@ -604,7 +654,10 @@ function wireEvents() {
         mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
         mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked,
         dbSyncEnabled: $('chkMangaDbSync') ? $('chkMangaDbSync').checked : true,
-        dbApiUrl: $('mangaDbApiUrlInput')?.value.trim() || 'http://localhost:3845'
+        autoTrackReadHistory: $('chkMangaAutoTrackHistory') ? $('chkMangaAutoTrackHistory').checked : true,
+        dbPreset,
+        dbApiUrl,
+        ...(dbPreset === 'cloud' && /^https?:\/\//i.test(dbApiUrl) ? { dbCloudUrl: dbApiUrl } : {})
       });
       await loadState();
       showInlineStatus($('mangaSettingsStatus'), '✓ Đã lưu cài đặt Truyện Tranh!', 'ok');
@@ -1125,6 +1178,8 @@ function wireEvents() {
       const resetEvery = Math.max(1, Math.min(20, Number($('geminiResetEveryInput').value) || 3));
       const autoGemini = $('chkAutoTranslateGemini').checked;
       const autoApi = !autoGemini && $('chkAutoTranslateApi').checked;
+      const dbPreset = $('dbPresetSelect')?.value === 'cloud' ? 'cloud' : 'local';
+      const dbApiUrl = $('dbApiUrlInput')?.value.trim() || 'http://localhost:3845';
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         geminiGemUrl: gemUrl,
         geminiOpenMode: openMode,
@@ -1138,7 +1193,10 @@ function wireEvents() {
         autoTranslateApi: autoApi,
         autoDisableOnDomainChange: $('chkAutoDisableDomain').checked,
         dbSyncEnabled: $('chkDbSync') ? $('chkDbSync').checked : true,
-        dbApiUrl: $('dbApiUrlInput')?.value.trim() || 'http://localhost:3845',
+        autoTrackReadHistory: $('chkAutoTrackHistory') ? $('chkAutoTrackHistory').checked : true,
+        dbPreset,
+        dbApiUrl,
+        ...(dbPreset === 'cloud' && /^https?:\/\//i.test(dbApiUrl) ? { dbCloudUrl: dbApiUrl } : {}),
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,
@@ -1156,6 +1214,264 @@ function wireEvents() {
   $('btnClearCache').addEventListener('click', async () => {
     await sendBg(ACTIONS.CLEAR_CACHE);
     showInlineStatus($('settingsStatus'), '✓ Đã xóa toàn bộ bộ nhớ đệm bản dịch.', 'ok');
+  });
+
+  // =========================================================================
+  // Phase 2: Account Bar, Auth Drawer & Continue Reading ("Đọc tiếp")
+  // =========================================================================
+  wirePhase2PopupEvents();
+}
+
+function renderAccountBar(auth, settings, extensionEnabled) {
+  const bar = $('accountBar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', !extensionEnabled);
+  if (!extensionEnabled) {
+    $('authDrawer')?.classList.add('hidden');
+    $('resumeDrawer')?.classList.add('hidden');
+    return;
+  }
+
+  const loggedIn = Boolean(auth?.loggedIn);
+  const badge = $('accountTierBadge');
+  const serverPill = $('serverModeBadge');
+  const btnResume = $('btnToggleResumeDrawer');
+  const btnLibrary = $('btnOpenDbLibraryShortcut');
+  const btnAuth = $('btnToggleAuthDrawer');
+
+  const isCloud = settings?.dbPreset === 'cloud';
+  if (serverPill) {
+    serverPill.textContent = isCloud ? 'Cloud DB' : 'Local DB';
+    serverPill.className = `server-pill${isCloud ? ' cloud' : ''}`;
+    serverPill.classList.toggle('hidden', !loggedIn);
+  }
+
+  if (loggedIn) {
+    const label = auth.user?.display_name || auth.user?.username || 'Thành viên';
+    badge.textContent = `✨ ${label}`;
+    badge.className = 'tier-badge member';
+    badge.title = `Đã đăng nhập (@${auth.user?.username || ''}) — Đang bật đồng bộ MySQL DB & Lịch sử đọc`;
+    btnResume?.classList.remove('hidden');
+    btnLibrary?.classList.remove('hidden');
+    btnAuth.textContent = 'Tài khoản';
+    btnAuth.className = 'mini-pill-btn';
+  } else {
+    badge.textContent = '👤 Khách • Cache trình duyệt';
+    badge.className = 'tier-badge guest';
+    badge.title = 'Đọc không cần tài khoản — lưu cache trình duyệt đủ tính năng như v2.1';
+    btnResume?.classList.add('hidden');
+    btnLibrary?.classList.add('hidden');
+    $('resumeDrawer')?.classList.add('hidden');
+    btnAuth.textContent = 'Đăng nhập';
+    btnAuth.className = 'mini-pill-btn accent';
+  }
+
+  $('authGuestPane')?.classList.toggle('hidden', loggedIn);
+  $('authMemberPane')?.classList.toggle('hidden', !loggedIn);
+  if ($('authDrawerTitle')) {
+    $('authDrawerTitle').textContent = loggedIn ? '✨ Tài khoản Thành viên (Phase 2)' : '✨ Nâng cấp Thành viên (Phase 2)';
+  }
+  if ($('authOriginHint')) {
+    $('authOriginHint').textContent = `Máy chủ: ${auth?.serverOrigin || settings?.dbApiUrl || 'http://localhost:3845'}`;
+  }
+  if (loggedIn && $('authMemberName')) {
+    $('authMemberName').textContent = `${auth.user?.display_name || auth.user?.username} (@${auth.user?.username || ''})`;
+    $('authMemberMeta').textContent = `${auth.user?.email || ''} • ${isCloud ? 'Cloud DB' : 'Local DB'} (${auth.serverOrigin || ''})`;
+  }
+}
+
+async function loadPopupResumeList() {
+  const listEl = $('popupResumeList');
+  const statusEl = $('popupResumeStatus');
+  if (!listEl) return;
+  listEl.textContent = '';
+  showInlineStatus(statusEl, 'Đang tải danh sách đọc tiếp...');
+
+  try {
+    const res = await sendBg(ACTIONS.HISTORY_RESUME_LIST, {
+      storyType: resumeFilterType || '',
+      limit: 12
+    });
+    const items = Array.isArray(res?.items) ? res.items : [];
+    showInlineStatus(statusEl, '');
+
+    if (items.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted tiny-text';
+      empty.textContent = 'Chưa có lịch sử đọc nào. Hãy dịch hoặc cuộn đọc một chapter truyện để tự động lưu tại đây!';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'resume-item';
+
+      const info = document.createElement('div');
+      info.className = 'resume-item-info';
+
+      const title = document.createElement('div');
+      title.className = 'resume-item-title';
+      title.textContent = `${item.story_type === 'manga' ? '🖼️' : '📖'} ${item.story_name}`;
+      title.title = item.story_name;
+
+      const meta = document.createElement('div');
+      meta.className = 'resume-item-meta';
+      const unit = item.story_type === 'manga' ? 'ảnh' : 'đoạn';
+      const progressStr = item.is_completed
+        ? '✓ Đã xong'
+        : `Đọc dở ${unit} #${Number(item.last_page_index || 0) + 1}`;
+      const timeStr = formatRelativeTime(item.read_at);
+      meta.textContent = `Chap ${item.chapter} • ${progressStr} • ${item.website}${timeStr ? ` • ${timeStr}` : ''}`;
+
+      info.append(title, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'resume-item-actions';
+
+      if (item.chapter_url) {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'mini-pill-btn accent';
+        openBtn.textContent = 'Đọc tiếp';
+        openBtn.addEventListener('click', () => {
+          chrome.tabs.create({ url: item.chapter_url });
+        });
+        actions.appendChild(openBtn);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'close-x-btn';
+      delBtn.textContent = '×';
+      delBtn.title = 'Xóa khỏi lịch sử đọc';
+      delBtn.addEventListener('click', async () => {
+        try {
+          await sendBg(ACTIONS.HISTORY_DELETE, { id: item.id });
+          await loadPopupResumeList();
+        } catch (err) {
+          showInlineStatus(statusEl, err.message, 'error');
+        }
+      });
+      actions.appendChild(delBtn);
+
+      row.append(info, actions);
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    showInlineStatus(statusEl, err.message, 'error');
+  }
+}
+
+function wirePhase2PopupEvents() {
+  $('btnToggleAuthDrawer')?.addEventListener('click', () => {
+    $('resumeDrawer')?.classList.add('hidden');
+    $('authDrawer')?.classList.toggle('hidden');
+    showInlineStatus($('popupAuthStatus'), '');
+  });
+
+  $('btnCloseAuthDrawer')?.addEventListener('click', () => {
+    $('authDrawer')?.classList.add('hidden');
+  });
+
+  $('btnToggleResumeDrawer')?.addEventListener('click', () => {
+    $('authDrawer')?.classList.add('hidden');
+    const opening = $('resumeDrawer')?.classList.toggle('hidden') === false;
+    if (opening) {
+      loadPopupResumeList();
+    }
+  });
+
+  $('btnCloseResumeDrawer')?.addEventListener('click', () => {
+    $('resumeDrawer')?.classList.add('hidden');
+  });
+
+  $('btnOpenDbLibraryShortcut')?.addEventListener('click', () => openOptionsSection('library'));
+  $('btnOpenFullLibrary')?.addEventListener('click', () => openOptionsSection('library'));
+  $('btnOpenFullHistory')?.addEventListener('click', () => openOptionsSection('history'));
+  $('btnOpenAccountOptions')?.addEventListener('click', () => openOptionsSection('account'));
+  $('btnOpenAccountOptionsGuest')?.addEventListener('click', () => openOptionsSection('account'));
+
+  // Auth Login / Register tab switch
+  const setAuthTab = (mode) => {
+    const isLogin = mode === 'login';
+    $('btnAuthTabLogin')?.classList.toggle('active', isLogin);
+    $('btnAuthTabRegister')?.classList.toggle('active', !isLogin);
+    $('popupLoginForm')?.classList.toggle('hidden', !isLogin);
+    $('popupRegisterForm')?.classList.toggle('hidden', isLogin);
+    showInlineStatus($('popupAuthStatus'), '');
+  };
+  $('btnAuthTabLogin')?.addEventListener('click', () => setAuthTab('login'));
+  $('btnAuthTabRegister')?.addEventListener('click', () => setAuthTab('register'));
+
+  $('popupLoginForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const identifier = $('popupLoginIdentifier').value.trim();
+    const password = $('popupLoginPassword').value;
+    if (!identifier || !password) {
+      showInlineStatus($('popupAuthStatus'), 'Vui lòng nhập đầy đủ tài khoản và mật khẩu.', 'error');
+      return;
+    }
+    showInlineStatus($('popupAuthStatus'), 'Đang đăng nhập...');
+    try {
+      await sendBg(ACTIONS.AUTH_LOGIN, { identifier, password });
+      $('popupLoginPassword').value = '';
+      await loadState();
+      showInlineStatus($('popupAuthStatus'), '✓ Đăng nhập thành công! Đã mở khóa đồng bộ DB & Lịch sử đọc.', 'ok');
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('popupAuthStatus'), err.message, 'error');
+    }
+  });
+
+  $('popupRegisterForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const username = $('popupRegUsername').value.trim();
+    const email = $('popupRegEmail').value.trim();
+    const displayName = $('popupRegDisplayName').value.trim();
+    const password = $('popupRegPassword').value;
+    if (!username || !email || !password) {
+      showInlineStatus($('popupAuthStatus'), 'Vui lòng nhập Username, Email và Mật khẩu.', 'error');
+      return;
+    }
+    showInlineStatus($('popupAuthStatus'), 'Đang tạo tài khoản...');
+    try {
+      await sendBg(ACTIONS.AUTH_REGISTER, { username, email, displayName, password });
+      $('popupRegPassword').value = '';
+      await loadState();
+      showInlineStatus($('popupAuthStatus'), '✓ Tạo tài khoản & đăng nhập thành công!', 'ok');
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('popupAuthStatus'), err.message, 'error');
+    }
+  });
+
+  $('btnPopupLogout')?.addEventListener('click', async () => {
+    try {
+      await sendBg(ACTIONS.AUTH_LOGOUT, { allDevices: false });
+      await loadState();
+      showInlineStatus($('popupAuthStatus'), 'Đã đăng xuất — tiện ích đã chuyển về Chế độ Khách (cache trình duyệt).', 'ok');
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('popupAuthStatus'), err.message, 'error');
+    }
+  });
+
+  document.querySelectorAll('#resumeFilterChips .chip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      resumeFilterType = btn.dataset.resumeType || '';
+      document.querySelectorAll('#resumeFilterChips .chip-btn').forEach((b) =>
+        b.classList.toggle('active', b === btn)
+      );
+      loadPopupResumeList();
+    });
+  });
+
+  // Live sync if user logs in/out from Options Dashboard
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && (changes[STORAGE_KEYS.AUTH_SESSIONS] || changes[STORAGE_KEYS.SETTINGS])) {
+      loadState().catch(() => {});
+    }
   });
 }
 

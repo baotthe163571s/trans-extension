@@ -6,7 +6,7 @@
   if (window.__NOVELLENS_CONTENT_LOADED__) return;
   window.__NOVELLENS_CONTENT_LOADED__ = true;
 
-  const { Extractor, Renderer, Toolbar, MangaExtractor, MangaRenderer } = window.NovelLens;
+  const { Extractor, Renderer, Toolbar, MangaExtractor, MangaRenderer, ReadingTracker } = window.NovelLens;
 
   const ACTIONS = {
     GET_STATE_FOR_URL: 'GET_STATE_FOR_URL',
@@ -22,6 +22,8 @@
     SAVE_MANGA_CHAPTER_CACHE: 'SAVE_MANGA_CHAPTER_CACHE',
     DB_LOOKUP_CHAPTER: 'DB_LOOKUP_CHAPTER',
     DB_SAVE_CHAPTER: 'DB_SAVE_CHAPTER',
+    HISTORY_UPSERT: 'HISTORY_UPSERT',
+    HISTORY_LOOKUP_CURRENT: 'HISTORY_LOOKUP_CURRENT',
     CONTENT_PING: 'CONTENT_PING',
     CONTENT_GET_STATUS: 'CONTENT_GET_STATUS',
     CONTENT_START_TRANSLATE: 'CONTENT_START_TRANSLATE',
@@ -39,7 +41,8 @@
     CONTENT_CLEAR_MANGA_OVERLAY: 'CONTENT_CLEAR_MANGA_OVERLAY',
     CONTENT_APPLY_MANGA_BATCH: 'CONTENT_APPLY_MANGA_BATCH',
     CONTENT_TRANSLATE_SINGLE_IMAGE: 'CONTENT_TRANSLATE_SINGLE_IMAGE',
-    CONTENT_EXPORT_MANGA_CHAPTER: 'CONTENT_EXPORT_MANGA_CHAPTER'
+    CONTENT_EXPORT_MANGA_CHAPTER: 'CONTENT_EXPORT_MANGA_CHAPTER',
+    CONTENT_RESUME_POSITION: 'CONTENT_RESUME_POSITION'
   };
 
   let customContainer = null;
@@ -94,6 +97,72 @@
     return batches;
   }
 
+  let lastResumeCheckedUrl = '';
+
+  function syncReadingTrackerWithState(state) {
+    if (!ReadingTracker) return;
+    const settings = state?.settings || {};
+    const isMember = Boolean(state?.auth?.loggedIn);
+    const isManga = settings.readerType === 'manga';
+    const isActive =
+      isMember &&
+      settings.extensionEnabled !== false &&
+      settings.dbSyncEnabled !== false &&
+      settings.autoTrackReadHistory !== false &&
+      (isManga ? !settings.mangaPaused : !settings.webNovelPaused) &&
+      isChapterLikeUrl(window.location.href);
+
+    ReadingTracker.configure({
+      enabled: isActive,
+      readerType: isManga ? 'manga' : 'novel',
+      customContainer,
+      onSync: ({ lastPageIndex, isCompleted }) => {
+        sendBackgroundMessage(ACTIONS.HISTORY_UPSERT, {
+          pageUrl: window.location.href,
+          pageTitle: document.title || '',
+          domHints: getPageHintsSafe(),
+          readerType: isManga ? 'manga' : 'novel',
+          lastPageIndex,
+          isCompleted
+        }).catch(() => {});
+      }
+    });
+  }
+
+  async function probeQuickResumeForCurrentChapter(state) {
+    const isMember = Boolean(state?.auth?.loggedIn);
+    const settings = state?.settings || {};
+    if (!isMember || settings.dbSyncEnabled === false || !isChapterLikeUrl(window.location.href)) {
+      Toolbar.update({ resumeInfo: null });
+      return;
+    }
+    if (window.location.href === lastResumeCheckedUrl) return;
+    lastResumeCheckedUrl = window.location.href;
+
+    const readerType = settings.readerType === 'manga' ? 'manga' : 'novel';
+    try {
+      const res = await sendBackgroundMessage(ACTIONS.HISTORY_LOOKUP_CURRENT, {
+        pageUrl: window.location.href,
+        pageTitle: document.title || '',
+        domHints: getPageHintsSafe(),
+        readerType
+      });
+      const rec = res?.found ? res.record : null;
+      if (rec && !rec.is_completed && Number(rec.last_page_index) > 0) {
+        Toolbar.update({
+          resumeInfo: {
+            lastPageIndex: Number(rec.last_page_index),
+            storyType: rec.story_type || readerType
+          }
+        });
+      } else {
+        Toolbar.update({ resumeInfo: null });
+      }
+    } catch {
+      Toolbar.update({ resumeInfo: null });
+    }
+  }
+
   async function refreshStateAndToolbar() {
     try {
       cachedState = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
@@ -120,8 +189,13 @@
             ? 'translating'
             : stats.isShowingTranslation
               ? 'translated'
-              : 'idle'
+              : 'idle',
+          ...(cachedState?.auth?.loggedIn ? {} : { resumeInfo: null })
         });
+      }
+      syncReadingTrackerWithState(cachedState);
+      if (show && cachedState?.auth?.loggedIn) {
+        probeQuickResumeForCurrentChapter(cachedState);
       }
     } catch (err) {
       console.warn('[NovelLens] Failed to fetch state:', err);
@@ -144,6 +218,9 @@
    * If found -> immediately overlays saved translation onto the DOM (0 AI calls!).
    */
   async function tryApplyNovelFromDb(items, mode, { forceFresh = false, onlyUntranslated = false } = {}) {
+    if (!cachedState?.auth?.loggedIn) {
+      return { hit: false };
+    }
     if (forceFresh || onlyUntranslated || !Array.isArray(items) || items.length === 0) {
       return { hit: false };
     }
@@ -190,6 +267,8 @@
    */
   function saveNovelChapterToDb(items, translatedByIndex = {}, state = null) {
     if (!Array.isArray(items) || items.length === 0) return;
+    const authLoggedIn = state?.auth?.loggedIn ?? cachedState?.auth?.loggedIn;
+    if (!authLoggedIn) return;
     if (state?.settings?.dbSyncEnabled === false) return;
 
     const paragraphs = [];
@@ -928,9 +1007,23 @@
       }
       return sendChapterToGeminiUltra(opts);
     },
-    onToggleAutoPullBack: (enabled) => toggleAutoPullBack(enabled)
+    onToggleAutoPullBack: (enabled) => toggleAutoPullBack(enabled),
+    onResumePosition: (info) => {
+      if (ReadingTracker && info) {
+        ReadingTracker.scrollToPosition(info.lastPageIndex, info.storyType, customContainer);
+      }
+    }
   });
   refreshStateAndToolbar();
+
+  if (chrome?.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName === 'local' && (changes.novellens_auth_sessions || changes.novellens_settings)) {
+        lastResumeCheckedUrl = '';
+        refreshStateAndToolbar();
+      }
+    });
+  }
 
   // Auto-send to Gemini Ultra / direct DB overlay when navigating to a new chapter (supports full reload & Next.js/SPA)
   let lastObservedUrl = window.location.href;
@@ -958,11 +1051,11 @@
         if (!s || s.extensionEnabled === false) return;
         if (window.location.href !== currentUrl || currentUrl === lastAutoSentUrl) return;
 
-        // Manga chapter auto-translate & instant DB overlay
+        // Manga chapter auto-translate & instant DB overlay (DB only for authenticated Members)
         if (s.readerType === 'manga') {
           if (s.mangaPaused) return;
           const autoAi = s.mangaAutoDetectNav !== false && Boolean(s.mangaAutoTranslateGemini);
-          const autoDb = s.dbSyncEnabled !== false;
+          const autoDb = Boolean(state?.auth?.loggedIn) && s.dbSyncEnabled !== false;
           if (!autoAi && !autoDb) return;
 
           const imgs = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
@@ -978,7 +1071,7 @@
         if (s.webNovelPaused) return;
         const autoAi =
           s.autoDetectChapterNav !== false && (Boolean(s.autoTranslateGemini) || Boolean(s.autoTranslateApi));
-        const autoDb = s.dbSyncEnabled !== false;
+        const autoDb = Boolean(state?.auth?.loggedIn) && s.dbSyncEnabled !== false;
         if (!autoAi && !autoDb) return;
 
         const { items } = Extractor.extractParagraphNodes(customContainer);
@@ -1016,8 +1109,11 @@
   const checkUrlChange = () => {
     if (window.location.href !== lastObservedUrl) {
       lastObservedUrl = window.location.href;
+      lastResumeCheckedUrl = '';
       lastTranslationSource = '';
       customContainer = null;
+      ReadingTracker?.stop();
+      Toolbar.update({ resumeInfo: null });
       Renderer.restoreOriginal({ clearMemory: true });
       if (mangaTranslating) {
         mangaAbortFlag = true;
@@ -1263,6 +1359,18 @@
           .then((data) => sendResponse({ ok: true, data }))
           .catch((err) => sendResponse({ ok: false, error: err.message }));
         return true;
+      }
+
+      case ACTIONS.CONTENT_RESUME_POSITION: {
+        const jumped = ReadingTracker
+          ? ReadingTracker.scrollToPosition(
+              message.lastPageIndex || 0,
+              message.storyType || (cachedState?.settings?.readerType === 'manga' ? 'manga' : 'novel'),
+              customContainer
+            )
+          : false;
+        sendResponse({ ok: true, jumped });
+        return false;
       }
 
       default:
