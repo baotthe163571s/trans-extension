@@ -21,7 +21,7 @@ const DB_CONFIG = {
   host: process.env.MYSQL_HOST || '127.0.0.1',
   port: Number(process.env.MYSQL_PORT || 3306),
   user: process.env.MYSQL_USER || 'root',
-  password: process.env.MYSQL_PASSWORD || '',
+  password: process.env.MYSQL_PASSWORD ?? '12345678',
   database: process.env.MYSQL_DATABASE || 'novellens_db',
   charset: 'utf8mb4',
   waitForConnections: true,
