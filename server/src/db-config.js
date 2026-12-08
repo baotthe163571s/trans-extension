@@ -89,6 +89,12 @@ export function buildServerConfig(env = process.env) {
     max: 24 * 60 * 60 * 1000
   });
 
+  // Storage quota & 10-day retention policy (0 = unlimited / disabled)
+  const dbMaxStories = parseIntEnv(env.DB_MAX_STORIES, 5, { min: 0, max: 1_000_000 });
+  const dbMaxChapters = parseIntEnv(env.DB_MAX_CHAPTERS, 150, { min: 0, max: 10_000_000 });
+  const dbRetentionDays = parseIntEnv(env.DB_RETENTION_DAYS, 10, { min: 0, max: 3650 });
+  const dbQuotaAdminBypass = parseBoolEnv(env.DB_QUOTA_ADMIN_BYPASS, true);
+
   return {
     port: parseIntEnv(env.PORT, 3845, { min: 1, max: 65535 }),
     host: String(env.HOST || '127.0.0.1').trim(),
@@ -98,6 +104,10 @@ export function buildServerConfig(env = process.env) {
     trustProxy,
     corsAllowedOrigins,
     rateLimitAuthMax,
-    rateLimitAuthWindowMs
+    rateLimitAuthWindowMs,
+    dbMaxStories,
+    dbMaxChapters,
+    dbRetentionDays,
+    dbQuotaAdminBypass
   };
 }

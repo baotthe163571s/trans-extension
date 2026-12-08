@@ -363,35 +363,41 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
 
 async function autoPasteAndSendToGeminiTab(tabId, promptText) {
   if (!tabId || !promptText) return { autoSent: false };
+  const swSleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
-    const results = await chrome.scripting.executeScript({
+    // Step 1: Poll from Service Worker until Gemini editor mounts (avoids background-tab setTimeout throttling!)
+    let editorReady = false;
+    for (let i = 0; i < 36; i++) {
+      const check = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () =>
+          Boolean(
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+              document.querySelector('div.ql-editor[contenteditable="true"]') ||
+              document.querySelector('[role="textbox"][contenteditable="true"]')
+          )
+      });
+      if (check?.[0]?.result) {
+        editorReady = true;
+        break;
+      }
+      await swSleep(250);
+    }
+    if (!editorReady) return { autoSent: false, reason: 'no-editor' };
+
+    // Step 2: Insert prompt text cleanly (zero sleep inside tab)
+    await chrome.scripting.executeScript({
       target: { tabId },
       args: [promptText],
-      func: async (textToSend) => {
-        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-        const findEditor = () =>
+      func: (textToSend) => {
+        const editor =
           document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
           document.querySelector('div.ql-editor[contenteditable="true"]') ||
           document.querySelector('[role="textbox"][contenteditable="true"]');
-
-        const findSendBtn = () =>
-          document.querySelector('button.send-button:not([disabled])') ||
-          document.querySelector('button[aria-label*="Send"]:not([disabled])') ||
-          document.querySelector('button[aria-label*="Gửi"]:not([disabled])') ||
-          document.querySelector('button[data-test-id="send-button"]:not([disabled])');
-
-        let editor = null;
-        for (let i = 0; i < 30; i++) {
-          editor = findEditor();
-          if (editor) break;
-          await sleep(300);
-        }
-        if (!editor) return { ok: false, reason: 'no-editor' };
-
+        if (!editor) return false;
         editor.focus();
-        // Insert text cleanly as paragraphs so Gemini rich-textarea detects it reliably
         editor.textContent = '';
-        const lines = textToSend.split('\n');
+        const lines = String(textToSend || '').split('\n');
         for (const line of lines) {
           const p = document.createElement('p');
           if (line.length > 0) {
@@ -403,41 +409,116 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
         }
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
         editor.dispatchEvent(new Event('change', { bubbles: true }));
-
-        await sleep(450);
-
-        let sendBtn = null;
-        for (let i = 0; i < 10; i++) {
-          sendBtn = findSendBtn();
-          if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') break;
-          await sleep(200);
-        }
-
-        if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') {
-          sendBtn.click();
-          return { ok: true, method: 'button' };
-        }
-
-        // Fallback: dispatch Enter key on editor
-        editor.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
-        );
-        return { ok: true, method: 'enter' };
+        return true;
       }
     });
-    const res = results?.[0]?.result;
-    return { autoSent: Boolean(res?.ok), method: res?.method || null };
+
+    // Step 3: Poll from Service Worker (250ms) until Send button (including Gemini Hydrogen blue up-arrow) is ready & verify submission
+    for (let i = 0; i < 16; i++) {
+      await swSleep(250);
+      const sent = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          const isStopOrNonSend = (el) => {
+            if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return true;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 16 || rect.height < 16) return true;
+            const label = (el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
+            if (
+              /stop|dừng|ngừng|cancel|hủy|mic|voice|micro|ghi âm|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa/.test(
+                label
+              )
+            ) {
+              return true;
+            }
+            if (
+              el.classList.contains('stop') ||
+              el.querySelector('.stop-icon, mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
+            ) {
+              return true;
+            }
+            return false;
+          };
+
+          const explicit = Array.from(
+            document.querySelectorAll(
+              'button.send-button, button[aria-label*="Send"], button[aria-label*="Gửi"], button[aria-label*="Submit"], button[data-test-id="send-button"]'
+            )
+          ).find((el) => !isStopOrNonSend(el));
+
+          if (explicit) {
+            explicit.click();
+            return { ok: true, method: 'explicit' };
+          }
+
+          // Gemini Hydrogen blue up-arrow fallback inside input area
+          const editor =
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[role="textbox"][contenteditable="true"]');
+          const inputRoot =
+            editor?.closest('input-area-v2, .input-area-container, .input-area, form') ||
+            editor?.parentElement?.parentElement?.parentElement?.parentElement;
+          const areaBtns = inputRoot ? Array.from(inputRoot.querySelectorAll('button')) : [];
+          const validBtns = areaBtns.filter((el) => !isStopOrNonSend(el));
+          const arrowBtn =
+            validBtns.find((el) =>
+              Boolean(el.querySelector('mat-icon[fonticon*="arrow"], mat-icon[fonticon*="send"], svg'))
+            ) || validBtns[validBtns.length - 1];
+
+          if (arrowBtn) {
+            arrowBtn.click();
+            return { ok: true, method: 'hydrogen-area-btn' };
+          }
+          return { ok: false };
+        }
+      });
+
+      if (sent?.[0]?.result?.ok) {
+        await swSleep(350);
+        const verify = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => {
+            const ed =
+              document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+              document.querySelector('div.ql-editor[contenteditable="true"]') ||
+              document.querySelector('[role="textbox"][contenteditable="true"]');
+            return (ed?.innerText || ed?.textContent || '').trim().length;
+          }
+        });
+        if ((verify?.[0]?.result ?? 0) === 0) {
+          return { autoSent: true, method: sent[0].result.method };
+        }
+      }
+    }
+
+    // Fallback: dispatch Enter key on editor
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const editor =
+          document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+          document.querySelector('div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('[role="textbox"][contenteditable="true"]');
+        editor?.focus();
+        editor?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+        );
+      }
+    });
+    return { autoSent: true, method: 'enter' };
   } catch (err) {
     console.warn('[NovelLens] Auto-paste into Gemini failed:', err);
     return { autoSent: false };
   }
 }
 
-async function readGeminiSnapshot(tabId) {
+async function readGeminiSnapshot(tabId, { nudgeHidden = false } = {}) {
   try {
     const res = await chrome.scripting.executeScript({
       target: { tabId },
-      func: () => {
+      args: [Boolean(nudgeHidden)],
+      func: (shouldNudge) => {
         const primary = Array.from(document.querySelectorAll('model-response'));
         const list =
           primary.length > 0
@@ -446,38 +527,169 @@ async function readGeminiSnapshot(tabId) {
         const count = list.length;
         let text = '';
         let codeBlocks = [];
+        let responseComplete = false;
+
         if (count > 0) {
           const latest = list[count - 1];
+          if (shouldNudge) {
+            try {
+              latest.scrollIntoView({ block: 'end' });
+              const scroller = latest.closest('infinite-scroller, .chat-history, main');
+              if (scroller) scroller.scrollTop = scroller.scrollHeight;
+            } catch {
+              // ignore
+            }
+          }
+
           const md =
             latest.querySelector('.markdown, .model-response-text, message-content') || latest;
-          text = (md.innerText || '').trim();
+
+          // Prefer innerText, with clean block-level textContent fallback when hidden tab pauses layout
+          const inner = (md.innerText || '').trim();
+          if (inner.length > 0) {
+            text = inner;
+          } else {
+            const clone = md.cloneNode(true);
+            clone
+              .querySelectorAll('model-thoughts, .thoughts-container, button, mat-icon, style, script')
+              .forEach((n) => n.remove());
+            const blocks = Array.from(clone.querySelectorAll('p, li, h1, h2, h3, h4, blockquote, pre'));
+            text =
+              blocks.length > 0
+                ? blocks
+                    .map((el) => (el.textContent || '').trim())
+                    .filter(Boolean)
+                    .join('\n\n')
+                : (clone.textContent || '').trim();
+          }
+
           codeBlocks = Array.from(latest.querySelectorAll('pre code, code-block code'))
             .map((el) => (el.innerText || el.textContent || '').trim())
             .filter(Boolean);
+
+          // Completion action bar (Copy / Good response / Bad response) appears ONLY once Gemini finishes generating
+          responseComplete = Boolean(
+            latest.querySelector(
+              'message-actions button, copy-button, button[data-test-id="copy-button"], ' +
+                'button[aria-label*="Copy"], button[aria-label*="Sao chép"], ' +
+                'thumb-up-button, button[aria-label*="Good response"], button[aria-label*="Phản hồi tốt"], ' +
+                'button[aria-label*="Share"], button[aria-label*="Chia sẻ"], ' +
+                '.response-footer.complete'
+            )
+          );
         }
+
+        // Expanded stop/generating detection (including Gemini Hydrogen black-square Stop button)
+        const inputRoot =
+          document.querySelector('input-area-v2, .input-area-container, .input-area') || document;
+        const hasSquareStopSvg = Array.from(inputRoot.querySelectorAll('button')).some((btn) => {
+          if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+          const lbl = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
+          if (/stop|dừng|ngừng|cancel|hủy/.test(lbl)) return true;
+          if (btn.classList.contains('stop')) return true;
+          // Gemini Hydrogen renders a small square <rect> inside the right-hand submit button while streaming
+          const rectSvg = btn.querySelector('svg rect');
+          if (rectSvg) {
+            const w = Number(rectSvg.getAttribute('width') || 0);
+            const h = Number(rectSvg.getAttribute('height') || 0);
+            if (w > 0 && h > 0 && Math.abs(w - h) <= 3 && w <= 20) return true;
+          }
+          return false;
+        });
+
         const generating = Boolean(
-          document.querySelector('button[aria-label*="Stop"]') ||
+          hasSquareStopSvg ||
+            document.querySelector('button[aria-label*="Stop"]') ||
             document.querySelector('button[aria-label*="Dừng"]') ||
+            document.querySelector('button[aria-label*="Ngừng"]') ||
             document.querySelector('button[aria-label*="Cancel"]') ||
             document.querySelector('button[aria-label*="Hủy"]') ||
             document.querySelector('button[data-test-id="stop-button"]') ||
-            document.querySelector('button.stop, .stop-icon, mat-icon[fonticon="stop"]') ||
-            document.querySelector('model-response:last-of-type .thinking-indicator, model-response:last-of-type mat-progress-bar')
+            document.querySelector(
+              'button.stop, .stop-icon, mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]'
+            ) ||
+            document.querySelector(
+              'model-response:last-of-type .thinking-indicator, model-response:last-of-type mat-progress-bar, model-response:last-of-type mat-progress-spinner, model-response:last-of-type .streaming'
+            )
         );
-        return { ok: true, count, text, codeBlocks, generating };
+
+        return {
+          ok: true,
+          count,
+          text,
+          codeBlocks,
+          generating,
+          responseComplete,
+          hidden: Boolean(document.hidden)
+        };
       }
     });
-    return res?.[0]?.result || { ok: false, count: 0, text: '', codeBlocks: [], generating: false };
+    return (
+      res?.[0]?.result || {
+        ok: false,
+        count: 0,
+        text: '',
+        codeBlocks: [],
+        generating: false,
+        responseComplete: false,
+        hidden: false
+      }
+    );
   } catch (err) {
-    return { ok: false, count: 0, text: '', codeBlocks: [], generating: false, error: err?.message };
+    return {
+      ok: false,
+      count: 0,
+      text: '',
+      codeBlocks: [],
+      generating: false,
+      responseComplete: false,
+      hidden: false,
+      error: err?.message
+    };
   }
 }
 
-async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCount) {
+async function wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const gemTab = await chrome.tabs.get(geminiTabId);
+    if (!gemTab) return;
+
+    // Case 1: Dedicated Gemini popup window was minimized -> restore to normal WITHOUT stealing focus!
+    if (gemTab.windowId) {
+      const gemWin = await chrome.windows.get(gemTab.windowId).catch(() => null);
+      if (gemWin && gemWin.state === 'minimized') {
+        await chrome.windows.update(gemTab.windowId, { state: 'normal', focused: false }).catch(() => {});
+        return;
+      }
+    }
+
+    // Case 2: Gemini is an inactive background tab in the same window -> brief 220ms paint flush then restore story tab
+    if (!gemTab.active && sourceTabId) {
+      const srcTab = await chrome.tabs.get(sourceTabId).catch(() => null);
+      if (srcTab && srcTab.windowId === gemTab.windowId && srcTab.active) {
+        await chrome.tabs.update(geminiTabId, { active: true }).catch(() => {});
+        await sleep(220);
+        await chrome.tabs.update(sourceTabId, { active: true }).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore tab/window race conditions
+  }
+}
+
+async function streamGeminiResponseToSourceTab(
+  geminiTabId,
+  sourceTabId,
+  prevCount,
+  { expectedMinChars = 0 } = {}
+) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const startedAt = Date.now();
   let lastText = '';
   let stableTicks = 0;
+  let silentWhileGeneratingTicks = 0;
+  let wakeAttempts = 0;
 
   // Keep MV3 Service Worker alive during long chapter streaming
   const keepalive = setInterval(() => {
@@ -485,23 +697,33 @@ async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCou
   }, 20000);
 
   try {
-    while (Date.now() - startedAt < 180000) {
+    while (Date.now() - startedAt < 210000) {
       await sleep(300);
-      const snap = await readGeminiSnapshot(geminiTabId);
+      const shouldNudge = stableTicks >= 6 || silentWhileGeneratingTicks >= 10;
+      const snap = await readGeminiSnapshot(geminiTabId, { nudgeHidden: shouldNudge });
       if (!snap.ok) continue;
 
       const hasNew = snap.count > prevCount && snap.text.length >= 4;
-      if (!hasNew) continue;
+      if (!hasNew) {
+        // If hidden tab hasn't even rendered first tokens after ~6s, wake its paint loop once
+        if (snap.hidden && Date.now() - startedAt > 6000 && wakeAttempts < 2) {
+          wakeAttempts++;
+          await wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId);
+        }
+        continue;
+      }
 
       // Ignore intermediate "Thinking..." placeholder text so it never cuts off streaming
       if (/^(show thinking|thinking|đang suy nghĩ|hiển thị quá trình suy nghĩ)[\s.]*$/i.test(snap.text)) {
         stableTicks = 0;
+        silentWhileGeneratingTicks++;
         continue;
       }
 
       if (snap.text !== lastText) {
         lastText = snap.text;
         stableTicks = 0;
+        silentWhileGeneratingTicks = 0;
         // Live-stream partial translation onto the novel page immediately as Gemini types each paragraph!
         chrome.tabs
           .sendMessage(sourceTabId, {
@@ -510,10 +732,10 @@ async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCou
             streaming: true
           })
           .catch(() => {});
-      } else if (!snap.generating) {
+      } else if (snap.responseComplete && !snap.generating) {
+        // Definitive completion footer (Copy / Good response) is present -> finalize quickly (~1.2s)
         stableTicks++;
-        // Wait ~3.0s (10 x 300ms) of complete silence after !generating so brief pauses after chapter title [P0] never abort the body
-        if (stableTicks >= 10) {
+        if (stableTicks >= 4) {
           chrome.tabs
             .sendMessage(sourceTabId, {
               action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
@@ -523,9 +745,52 @@ async function streamGeminiResponseToSourceTab(geminiTabId, sourceTabId, prevCou
             .catch(() => {});
           return;
         }
-      } else {
+      } else if (snap.generating) {
+        // Still actively generating, but if hidden tab froze DOM painting for >5s -> nudge/wake paint loop!
         stableTicks = 0;
+        silentWhileGeneratingTicks++;
+        if (snap.hidden && silentWhileGeneratingTicks >= 16 && wakeAttempts < 3) {
+          wakeAttempts++;
+          silentWhileGeneratingTicks = 0;
+          await wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId);
+        }
+      } else {
+        // !snap.generating AND !snap.responseComplete:
+        // Common when Chrome throttles a hidden/background Gemini tab right after the first line (e.g. "Chương 297:")!
+        stableTicks++;
+        const looksTruncated = expectedMinChars > 0 && snap.text.length < expectedMinChars;
+
+        // Wake hidden tab if stalled > 3.6s without completion footer
+        if (snap.hidden && stableTicks === 12 && wakeAttempts < 3) {
+          wakeAttempts++;
+          await wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId);
+          continue;
+        }
+
+        // Wait longer if response appears truncated or completion footer hasn't rendered yet
+        const requiredTicks = looksTruncated ? 45 : 20; // 13.5s if suspiciously short, 6s otherwise
+        if (stableTicks >= requiredTicks) {
+          chrome.tabs
+            .sendMessage(sourceTabId, {
+              action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
+              text: snap.text,
+              streaming: false
+            })
+            .catch(() => {});
+          return;
+        }
       }
+    }
+
+    // Timeout safety flush: apply whatever we received if loop hit 210s cap
+    if (lastText) {
+      chrome.tabs
+        .sendMessage(sourceTabId, {
+          action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
+          text: lastText,
+          streaming: false
+        })
+        .catch(() => {});
     }
   } finally {
     clearInterval(keepalive);
@@ -705,8 +970,11 @@ async function handleOpenGeminiUltra(payload = {}, sender = null) {
 
     if (autoSent && autoPullBack && sourceTabId) {
       pullingBack = true;
+      const expectedMinChars = Math.min(800, Math.floor(String(payload.promptText || '').length * 0.2));
       // Stream translated paragraphs live onto the novel page as Gemini generates them
-      streamGeminiResponseToSourceTab(targetTabId, sourceTabId, prevSnap.count || 0).catch(() => {});
+      streamGeminiResponseToSourceTab(targetTabId, sourceTabId, prevSnap.count || 0, {
+        expectedMinChars
+      }).catch(() => {});
     }
   }
 

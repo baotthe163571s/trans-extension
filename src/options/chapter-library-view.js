@@ -59,10 +59,56 @@ export function createChapterLibraryView(ctx) {
     try {
       const info = await ctx.sendBg(ACTIONS.DB_TEST_CONNECTION, {});
       const c = info?.counts || {};
-      if ($('libStatTotal')) $('libStatTotal').textContent = String(c.chapters || 0);
-      if ($('libStatManga')) $('libStatManga').textContent = String(c.manga || 0);
-      if ($('libStatNovel')) $('libStatNovel').textContent = String(c.novel || 0);
-      if ($('libStatHistory')) $('libStatHistory').textContent = String(c.readHistory || 0);
+      const q = info?.quota || {};
+      const auth = ctx.getState()?.auth;
+      const isAdminUnlimited = Boolean(q.adminBypass && auth?.user?.role === 'admin');
+      const usedStories = Number(q.usedStories ?? c.stories ?? 0);
+      const usedChapters = Number(q.usedChapters ?? c.chapters ?? 0);
+      const maxStories = Number(q.maxStories ?? 5);
+      const maxChapters = Number(q.maxChapters ?? 150);
+      const retentionDays = Number(q.retentionDays ?? 10);
+
+      if ($('libStatStories')) {
+        $('libStatStories').textContent =
+          isAdminUnlimited || maxStories <= 0 ? `${usedStories} / ∞` : `${usedStories} / ${maxStories}`;
+      }
+      if ($('libStatTotal')) {
+        $('libStatTotal').textContent =
+          isAdminUnlimited || maxChapters <= 0 ? `${usedChapters} / ∞` : `${usedChapters} / ${maxChapters}`;
+      }
+      if ($('libStatSplit')) {
+        $('libStatSplit').textContent = `${c.manga || 0} / ${c.novel || 0}`;
+      }
+      if ($('libStatRetention')) {
+        $('libStatRetention').textContent = retentionDays > 0 ? `${retentionDays} ngày` : 'Vĩnh viễn';
+      }
+
+      const banner = $('libraryQuotaBanner');
+      if (banner) {
+        if (isAdminUnlimited) {
+          ctx.setMsg(
+            banner,
+            `👑 Tài khoản Admin (Toàn quyền): Không giới hạn số tên truyện & chapter trong DB (lịch tự dọn mặc định: ${
+              retentionDays > 0 ? `${retentionDays} ngày` : 'tắt'
+            }).`,
+            'ok'
+          );
+        } else if (
+          (maxStories > 0 && usedStories >= maxStories) ||
+          (maxChapters > 0 && usedChapters >= maxChapters)
+        ) {
+          ctx.setMsg(
+            banner,
+            `⚠️ Đã chạm hạn mức gói Tiêu chuẩn (${usedStories}/${maxStories} tên truyện, ${usedChapters}/${maxChapters} chapter, tự dọn sau ${retentionDays} ngày). Xóa bớt dữ liệu cũ hoặc nâng cấp gói Không giới hạn (Phase 3).`,
+            'error'
+          );
+        } else {
+          ctx.setMsg(
+            banner,
+            `📊 Gói Tiêu chuẩn: tối đa ${maxStories} tên truyện & ${maxChapters} chapter • Tự động dọn chapter cũ sau ${retentionDays} ngày (gói nâng cấp Phase 3 sẽ mở khóa Không giới hạn).`
+          );
+        }
+      }
     } catch {
       // Handled by main table error banner
     }

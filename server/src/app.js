@@ -92,7 +92,11 @@ export function createAppServer(repo, rawConfig = {}) {
     trustProxy: Boolean(rawConfig.trustProxy),
     corsAllowedOrigins: Array.isArray(rawConfig.corsAllowedOrigins) ? rawConfig.corsAllowedOrigins : [],
     rateLimitAuthMax: Number(rawConfig.rateLimitAuthMax || 15),
-    rateLimitAuthWindowMs: Number(rawConfig.rateLimitAuthWindowMs || 15 * 60 * 1000)
+    rateLimitAuthWindowMs: Number(rawConfig.rateLimitAuthWindowMs || 15 * 60 * 1000),
+    dbMaxStories: rawConfig.dbMaxStories !== undefined ? Number(rawConfig.dbMaxStories) : 5,
+    dbMaxChapters: rawConfig.dbMaxChapters !== undefined ? Number(rawConfig.dbMaxChapters) : 150,
+    dbRetentionDays: rawConfig.dbRetentionDays !== undefined ? Number(rawConfig.dbRetentionDays) : 10,
+    dbQuotaAdminBypass: rawConfig.dbQuotaAdminBypass !== false
   };
 
   const authRateLimiter = createAuthRateLimiter({
@@ -151,12 +155,31 @@ export function createAppServer(repo, rawConfig = {}) {
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/health') {
         const info = await repo.healthCheck();
+        const usedStories =
+          info?.counts?.stories !== undefined
+            ? Number(info.counts.stories)
+            : typeof repo.getStorageUsage === 'function'
+              ? (await repo.getStorageUsage()).usedStories
+              : 0;
+        const usedChapters = Number(info?.counts?.chapters || 0);
         return sendJson(res, 200, {
           ok: true,
           apiVersion: config.apiVersion,
           serverMode: config.serverMode,
           authRequiredForWrite: config.requireAuthForWrite,
-          ...info
+          ...info,
+          counts: {
+            stories: usedStories,
+            ...(info.counts || {})
+          },
+          quota: {
+            maxStories: config.dbMaxStories,
+            maxChapters: config.dbMaxChapters,
+            retentionDays: config.dbRetentionDays,
+            usedStories,
+            usedChapters,
+            adminBypass: config.dbQuotaAdminBypass
+          }
         });
       }
 
@@ -219,6 +242,8 @@ export function createAppServer(repo, rawConfig = {}) {
 
       // -----------------------------------------------------------------------
       // POST /api/chapters — Save or update translated chapter in MySQL
+      // Enforces Standard Tier DB Quota (max 5 stories, max 150 chapters, 10-day retention)
+      // while allowing Admin full bypass & unlimited updates on existing chapters.
       // -----------------------------------------------------------------------
       if (req.method === 'POST' && pathname === '/api/chapters') {
         if (!(await requireWriteAuthIfConfigured(req, res))) return;
@@ -247,6 +272,55 @@ export function createAppServer(repo, rawConfig = {}) {
         }
         if (!content) {
           return sendJson(res, 400, { ok: false, error: 'Thiếu nội dung chương (content).' });
+        }
+
+        // Enforce DB storage quota for brand-new chapter rows (updates to existing chapter always allowed)
+        const hasLimits = config.dbMaxStories > 0 || config.dbMaxChapters > 0;
+        if (hasLimits && typeof repo.getStorageUsage === 'function') {
+          const authCtx = await resolveAuthenticatedUser(req, repo);
+          const isAdminUnlimited = Boolean(config.dbQuotaAdminBypass && authCtx?.user?.role === 'admin');
+          if (!isAdminUnlimited) {
+            const existingRow = await repo.lookupChapter({ storyName, chapter, website, storyType });
+            if (!existingRow) {
+              // Opportunistically clear expired (> retentionDays) chapters before checking quota
+              if (config.dbRetentionDays > 0 && typeof repo.pruneExpiredChapters === 'function') {
+                await repo.pruneExpiredChapters(config.dbRetentionDays).catch(() => 0);
+              }
+              const usage = await repo.getStorageUsage();
+              const storyExists =
+                typeof repo.hasStoryName === 'function' ? await repo.hasStoryName(storyName) : false;
+
+              if (config.dbMaxStories > 0 && !storyExists && usage.usedStories >= config.dbMaxStories) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'QUOTA_STORIES_LIMIT',
+                  error: `Đã đạt giới hạn tối đa ${config.dbMaxStories} tên truyện trong DB (${usage.usedStories}/${config.dbMaxStories}). Hãy xóa bớt truyện cũ trong Kho Chapter DB hoặc nâng cấp gói Không giới hạn.`,
+                  quota: {
+                    maxStories: config.dbMaxStories,
+                    maxChapters: config.dbMaxChapters,
+                    retentionDays: config.dbRetentionDays,
+                    usedStories: usage.usedStories,
+                    usedChapters: usage.usedChapters
+                  }
+                });
+              }
+
+              if (config.dbMaxChapters > 0 && usage.usedChapters >= config.dbMaxChapters) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'QUOTA_CHAPTERS_LIMIT',
+                  error: `Đã đạt giới hạn tối đa ${config.dbMaxChapters} chapter trong DB (${usage.usedChapters}/${config.dbMaxChapters}). Hãy xóa bớt chapter cũ hoặc nâng cấp gói Không giới hạn.`,
+                  quota: {
+                    maxStories: config.dbMaxStories,
+                    maxChapters: config.dbMaxChapters,
+                    retentionDays: config.dbRetentionDays,
+                    usedStories: usage.usedStories,
+                    usedChapters: usage.usedChapters
+                  }
+                });
+              }
+            }
+          }
         }
 
         const rawOverlay = body.overlay_data ?? body.overlayData ?? null;

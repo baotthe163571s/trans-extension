@@ -38,9 +38,11 @@ export function createInMemoryRepo() {
   return {
     async healthCheck() {
       const all = Array.from(chapters.values());
+      const distinctStories = new Set(all.map((c) => c.story_name.toLowerCase())).size;
       return {
         database: 'novellens_db',
         counts: {
+          stories: distinctStories,
           chapters: all.length,
           manga: all.filter((c) => c.story_type === 'manga').length,
           novel: all.filter((c) => c.story_type === 'novel').length,
@@ -48,6 +50,53 @@ export function createInMemoryRepo() {
           readHistory: readHistory.size
         }
       };
+    },
+
+    async getStorageUsage() {
+      const all = Array.from(chapters.values());
+      return {
+        usedStories: new Set(all.map((c) => c.story_name.toLowerCase())).size,
+        usedChapters: all.length
+      };
+    },
+
+    async hasStoryName(storyName) {
+      const needle = String(storyName || '').toLowerCase();
+      for (const row of chapters.values()) {
+        if (row.story_name.toLowerCase() === needle) return true;
+      }
+      return false;
+    },
+
+    async pruneExpiredChapters(retentionDays = 10) {
+      const days = Math.floor(Number(retentionDays) || 0);
+      if (days <= 0) return 0;
+      const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+      let removed = 0;
+      for (const [k, row] of chapters.entries()) {
+        const ts = Date.parse(row.updated_at || row.saved_at || '');
+        if (Number.isFinite(ts) && ts < cutoffMs) {
+          chapters.delete(k);
+          removed++;
+        }
+      }
+      return removed;
+    },
+
+    _setChapterUpdatedAtForTest(id, isoTimestamp) {
+      for (const row of chapters.values()) {
+        if (row.id === id) {
+          row.updated_at = isoTimestamp;
+          row.saved_at = isoTimestamp;
+          return true;
+        }
+      }
+      return false;
+    },
+
+    _promoteUserToAdminForTest(userId) {
+      const u = users.get(userId);
+      if (u) u.role = 'admin';
     },
 
     async lookupChapter({ storyName, chapter, website, storyType = null }) {

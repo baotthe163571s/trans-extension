@@ -62,6 +62,7 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
 
       const [countsRows] = await pool.query(`
         SELECT
+          (SELECT COUNT(DISTINCT story_name) FROM story_chapters) AS stories,
           (SELECT COUNT(*) FROM story_chapters) AS chapters,
           (SELECT COUNT(*) FROM story_chapters WHERE story_type = 'manga') AS manga,
           (SELECT COUNT(*) FROM story_chapters WHERE story_type = 'novel') AS novel,
@@ -72,6 +73,7 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       return {
         database: databaseName,
         counts: {
+          stories: Number(c.stories || 0),
           chapters: Number(c.chapters || 0),
           manga: Number(c.manga || 0),
           novel: Number(c.novel || 0),
@@ -79,6 +81,37 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
           readHistory: Number(c.readHistory || 0)
         }
       };
+    },
+
+    async getStorageUsage() {
+      const [rows] = await pool.query(`
+        SELECT
+          COUNT(DISTINCT story_name) AS usedStories,
+          COUNT(*) AS usedChapters
+        FROM story_chapters
+      `);
+      return {
+        usedStories: Number(rows[0]?.usedStories || 0),
+        usedChapters: Number(rows[0]?.usedChapters || 0)
+      };
+    },
+
+    async hasStoryName(storyName) {
+      const [rows] = await pool.execute(
+        'SELECT 1 AS found FROM story_chapters WHERE story_name = ? LIMIT 1',
+        [storyName]
+      );
+      return rows.length > 0;
+    },
+
+    async pruneExpiredChapters(retentionDays = 10) {
+      const days = Math.floor(Number(retentionDays) || 0);
+      if (days <= 0) return 0;
+      const [result] = await pool.execute(
+        'DELETE FROM story_chapters WHERE COALESCE(updated_at, saved_at) < DATE_SUB(NOW(), INTERVAL ? DAY)',
+        [days]
+      );
+      return Number(result.affectedRows || 0);
     },
 
     async lookupChapter({ storyName, chapter, website, storyType = null }) {

@@ -30,9 +30,17 @@ async function start() {
       `[NovelLens MySQL] Kết nối thành công tới "${info.database}" ` +
         `(${info.counts.chapters} chap: ${info.counts.manga} truyện tranh, ${info.counts.novel} truyện chữ; ${info.counts.users} tài khoản; ${info.counts.readHistory} lịch sử đọc).`
     );
-    const pruned = await repo.pruneExpiredSessions().catch(() => 0);
-    if (pruned > 0) {
-      console.log(`[NovelLens MySQL] Đã dọn ${pruned} phiên đăng nhập hết hạn.`);
+    const prunedSessions = await repo.pruneExpiredSessions().catch(() => 0);
+    if (prunedSessions > 0) {
+      console.log(`[NovelLens MySQL] Đã dọn ${prunedSessions} phiên đăng nhập hết hạn.`);
+    }
+    if (SERVER_CONFIG.dbRetentionDays > 0) {
+      const prunedChapters = await repo.pruneExpiredChapters(SERVER_CONFIG.dbRetentionDays).catch(() => 0);
+      if (prunedChapters > 0) {
+        console.log(
+          `[NovelLens MySQL] Đã tự động dọn ${prunedChapters} chapter cũ quá ${SERVER_CONFIG.dbRetentionDays} ngày.`
+        );
+      }
     }
   } catch (err) {
     console.error('[NovelLens MySQL] Không thể kết nối MySQL hoặc chưa chạy database/schema.sql:');
@@ -45,6 +53,9 @@ async function start() {
 
   const pruneTimer = setInterval(() => {
     repo.pruneExpiredSessions().catch(() => {});
+    if (SERVER_CONFIG.dbRetentionDays > 0) {
+      repo.pruneExpiredChapters(SERVER_CONFIG.dbRetentionDays).catch(() => {});
+    }
   }, SESSION_PRUNE_INTERVAL_MS);
   if (typeof pruneTimer.unref === 'function') {
     pruneTimer.unref();
@@ -55,9 +66,12 @@ async function start() {
     console.log(
       `[NovelLens MySQL] Bridge API Server v${SERVER_CONFIG.apiVersion} đang chạy tại http://${SERVER_CONFIG.host}:${SERVER_CONFIG.port}`
     );
+    const storyLimitTxt = SERVER_CONFIG.dbMaxStories > 0 ? `${SERVER_CONFIG.dbMaxStories} truyện` : 'Không giới hạn truyện';
+    const chapLimitTxt = SERVER_CONFIG.dbMaxChapters > 0 ? `${SERVER_CONFIG.dbMaxChapters} chapter` : 'Không giới hạn chapter';
+    const ttlTxt = SERVER_CONFIG.dbRetentionDays > 0 ? `Tự dọn sau ${SERVER_CONFIG.dbRetentionDays} ngày` : 'Lưu vĩnh viễn';
     console.log(
-      `[NovelLens MySQL] Chế độ: ${SERVER_CONFIG.serverMode.toUpperCase()} | Yêu cầu đăng nhập khi ghi DB: ${
-        SERVER_CONFIG.requireAuthForWrite ? 'BẬT' : 'TẮT'
+      `[NovelLens MySQL] Chế độ: ${SERVER_CONFIG.serverMode.toUpperCase()} | Hạn mức DB: ${storyLimitTxt} / ${chapLimitTxt} (${ttlTxt}) | Admin toàn quyền: ${
+        SERVER_CONFIG.dbQuotaAdminBypass ? 'Không giới hạn' : 'Áp dụng chung'
       }`
     );
     console.log(`[NovelLens MySQL] Kiểm tra sức khỏe: http://${SERVER_CONFIG.host}:${SERVER_CONFIG.port}/api/health`);

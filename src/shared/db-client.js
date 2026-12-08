@@ -267,6 +267,8 @@ export async function saveChapterToDb(
       saved: false,
       offline: Boolean(res.offline),
       unauthorized: Boolean(res.unauthorized),
+      code: res.data?.code || null,
+      quota: res.data?.quota || null,
       error: res.error
     };
   }

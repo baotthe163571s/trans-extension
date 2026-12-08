@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createAppServer } from '../server/src/app.js';
 import { buildMysqlConfig, buildServerConfig } from '../server/src/db-config.js';
+import { parseSeedAdminArgs } from '../server/seed-admin.js';
 import { createInMemoryRepo } from './helpers/in-memory-repo.js';
 import {
   checkDbHealth,
@@ -65,6 +66,20 @@ test('db-config builds secure local and cloud configs without hardcoded password
   assert.equal(cloudSrv.serverMode, 'cloud');
   assert.equal(cloudSrv.requireAuthForWrite, true);
   assert.deepEqual(cloudSrv.corsAllowedOrigins, ['chrome-extension://*', 'https://reader.example.com']);
+});
+
+test('seed-admin validates CLI/env inputs and refuses missing or weak passwords', () => {
+  assert.throws(() => parseSeedAdminArgs([], {}), /mật khẩu/i);
+  assert.throws(() => parseSeedAdminArgs(['--password', '12345'], {}), /mật khẩu/i);
+
+  const parsed = parseSeedAdminArgs(
+    ['--username', 'AdminRoot', '--email', 'Admin@NovelLens.Local', '--password', 'StrongPass#123', '--display-name', 'Super Admin'],
+    {}
+  );
+  assert.equal(parsed.username, 'adminroot');
+  assert.equal(parsed.email, 'admin@novellens.local');
+  assert.equal(parsed.displayName, 'Super Admin');
+  assert.equal(parsed.password, 'StrongPass#123');
 });
 
 test('Local MySQL Bridge HTTP server + db-client save, deduplicate, overlay lookup, auth, and read history end-to-end', async () => {
@@ -557,6 +572,122 @@ test('Phase 2 Hybrid Cloud Hardening: REQUIRE_AUTH_FOR_WRITE, CORS allowlist, an
     const limited = await loginAttempt();
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('DB Storage Quota enforces max 5 stories, max 150 chapters, 10-day auto-clear, and Admin unlimited bypass', async () => {
+  const repo = createInMemoryRepo();
+  // Use small chapter cap (7) alongside 5-story cap & 10-day retention to test all boundaries fast
+  const server = createAppServer(repo, {
+    dbMaxStories: 5,
+    dbMaxChapters: 7,
+    dbRetentionDays: 10,
+    dbQuotaAdminBypass: true
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Save 5 distinct stories (1 chapter each) -> all allowed
+    let firstChapterId = null;
+    for (let i = 1; i <= 5; i++) {
+      const res = await saveChapterToDb(baseUrl, {
+        storyName: `Truyen So ${i}`,
+        storyType: 'novel',
+        chapter: '1',
+        website: 'example.com',
+        content: `Noi dung truyen ${i}`
+      });
+      assert.equal(res.saved, true);
+      if (i === 1) firstChapterId = res.id;
+    }
+
+    // 6th distinct story blocked with QUOTA_STORIES_LIMIT
+    const blockedStory = await saveChapterToDb(baseUrl, {
+      storyName: 'Truyen So 6',
+      storyType: 'novel',
+      chapter: '1',
+      website: 'example.com',
+      content: 'Bi chan vuot 5 truyen'
+    });
+    assert.equal(blockedStory.saved, false);
+    assert.equal(blockedStory.code, 'QUOTA_STORIES_LIMIT');
+
+    // Adding chapters to existing 5 stories works up to maxChapters (7)
+    const ch6 = await saveChapterToDb(baseUrl, {
+      storyName: 'Truyen So 1',
+      storyType: 'novel',
+      chapter: '2',
+      website: 'example.com',
+      content: 'Chap 2 truyen 1'
+    });
+    assert.equal(ch6.saved, true);
+    const ch7 = await saveChapterToDb(baseUrl, {
+      storyName: 'Truyen So 1',
+      storyType: 'novel',
+      chapter: '3',
+      website: 'example.com',
+      content: 'Chap 3 truyen 1'
+    });
+    assert.equal(ch7.saved, true);
+
+    // 8th chapter blocked with QUOTA_CHAPTERS_LIMIT
+    const blockedChap = await saveChapterToDb(baseUrl, {
+      storyName: 'Truyen So 1',
+      storyType: 'novel',
+      chapter: '4',
+      website: 'example.com',
+      content: 'Bi chan vuot chapter'
+    });
+    assert.equal(blockedChap.saved, false);
+    assert.equal(blockedChap.code, 'QUOTA_CHAPTERS_LIMIT');
+
+    // Updating an existing chapter is ALWAYS allowed even when at quota
+    const updateExisting = await saveChapterToDb(baseUrl, {
+      storyName: 'Truyen So 1',
+      storyType: 'novel',
+      chapter: '3',
+      website: 'example.com',
+      content: 'Chap 3 cap nhat moi'
+    });
+    assert.equal(updateExisting.saved, true);
+
+    // Admin account bypasses both story and chapter quotas completely!
+    const regAdmin = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'superadmin', email: 'sa@test.local', password: 'password123' })
+    }).then((r) => r.json());
+    repo._promoteUserToAdminForTest(regAdmin.user.id);
+
+    const adminSave = await saveChapterToDb(
+      baseUrl,
+      {
+        storyName: 'Truyen Admin Thu 6',
+        storyType: 'novel',
+        chapter: '1',
+        website: 'example.com',
+        content: 'Admin khong gioi han'
+      },
+      { token: regAdmin.token }
+    );
+    assert.equal(adminSave.saved, true);
+
+    // 10-day retention auto-clear removes chapters older than 10 days cleanly
+    const oldDate = new Date(Date.now() - 11 * 24 * 60 * 60 * 1000).toISOString();
+    repo._setChapterUpdatedAtForTest(firstChapterId, oldDate);
+    const pruned = await repo.pruneExpiredChapters(10);
+    assert.equal(pruned, 1);
+
+    // Health endpoint exposes accurate quota metadata
+    const health = await checkDbHealth(baseUrl);
+    assert.equal(health.quota.maxStories, 5);
+    assert.equal(health.quota.maxChapters, 7);
+    assert.equal(health.quota.retentionDays, 10);
+    assert.equal(health.quota.adminBypass, true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

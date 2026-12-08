@@ -672,8 +672,17 @@
       });
     } else {
       if (applied > 0 && !lastUltraWasPartial) {
-        lastTranslationSource = 'ai';
-        saveNovelChapterToDb(items, parsedMap, state);
+        const totalOrigChars = items.reduce((sum, it) => sum + String(it.text || '').length, 0);
+        const totalTransChars = Object.values(parsedMap).reduce(
+          (sum, txt) => sum + String(txt || '').length,
+          0
+        );
+        const looksCompleteEnough =
+          totalOrigChars < 200 || totalTransChars >= Math.min(120, Math.floor(totalOrigChars * 0.12));
+        if (looksCompleteEnough) {
+          lastTranslationSource = 'ai';
+          saveNovelChapterToDb(items, parsedMap, state);
+        }
       }
       Toolbar.update({
         status: applied > 0 ? 'translated' : 'error',
