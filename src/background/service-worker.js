@@ -708,42 +708,27 @@ async function readGeminiSnapshot(tabId, { nudgeHidden = false } = {}) {
   }
 }
 
-async function wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId) {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function wakeHiddenGeminiTabBriefly(geminiTabId) {
+  // Zero-flicker keep-alive: never steals window focus or switches active tab!
   try {
     const gemTab = await chrome.tabs.get(geminiTabId);
     if (!gemTab) return;
-    const srcTab = sourceTabId ? await chrome.tabs.get(sourceTabId).catch(() => null) : null;
 
-    // First try pure MAIN-world rAF flush (zero flicker)
-    await flushGeminiHiddenRaf(geminiTabId);
+    // Prevent Chrome Memory Saver from discarding the background Gemini tab
+    if (gemTab.autoDiscardable !== false) {
+      await chrome.tabs.update(geminiTabId, { autoDiscardable: false }).catch(() => {});
+    }
 
-    // Case 1: Dedicated Gemini popup window was minimized -> restore to normal WITHOUT stealing focus
+    // If the user manually minimized the popup window, un-minimize silently WITHOUT stealing focus
     if (gemTab.windowId) {
       const gemWin = await chrome.windows.get(gemTab.windowId).catch(() => null);
       if (gemWin && gemWin.state === 'minimized') {
         await chrome.windows.update(gemTab.windowId, { state: 'normal', focused: false }).catch(() => {});
-        return;
-      }
-
-      // Case 3: Dedicated Gemini popup window is 100% occluded behind the main browser window (state === 'normal')
-      // Briefly un-occlude for 160ms so Chrome compositor flushes buffered Angular/SSE paint, then restore story window!
-      if (gemWin && srcTab?.windowId && gemTab.windowId !== srcTab.windowId) {
-        await chrome.windows.update(gemTab.windowId, { focused: true }).catch(() => {});
-        await sleep(160);
-        await flushGeminiHiddenRaf(geminiTabId);
-        await chrome.windows.update(srcTab.windowId, { focused: true }).catch(() => {});
-        return;
       }
     }
 
-    // Case 2: Gemini is an inactive background tab in the same window -> brief 200ms paint flush then restore story tab
-    if (!gemTab.active && srcTab && srcTab.windowId === gemTab.windowId && srcTab.active) {
-      await chrome.tabs.update(geminiTabId, { active: true }).catch(() => {});
-      await sleep(200);
-      await flushGeminiHiddenRaf(geminiTabId);
-      await chrome.tabs.update(sourceTabId, { active: true }).catch(() => {});
-    }
+    // Pump queued requestAnimationFrame callbacks directly inside Gemini's MAIN world
+    await flushGeminiHiddenRaf(geminiTabId);
   } catch {
     // Ignore tab/window race conditions
   }
@@ -938,6 +923,9 @@ async function ensureGeminiSessionTab(settings, payload = {}) {
       });
       const tab = createdWin.tabs?.[0];
       targetTabId = tab?.id || null;
+      if (targetTabId) {
+        await chrome.tabs.update(targetTabId, { autoDiscardable: false }).catch(() => {});
+      }
       await chrome.storage.local.set({
         [STORAGE_KEYS.ULTRA_SESSION]: {
           tabId: targetTabId,
@@ -948,6 +936,9 @@ async function ensureGeminiSessionTab(settings, payload = {}) {
     } else {
       const createdTab = await chrome.tabs.create({ url: gemUrl, active: true });
       targetTabId = createdTab.id || null;
+      if (targetTabId) {
+        await chrome.tabs.update(targetTabId, { autoDiscardable: false }).catch(() => {});
+      }
       await chrome.storage.local.set({
         [STORAGE_KEYS.ULTRA_SESSION]: {
           tabId: targetTabId,
@@ -959,6 +950,7 @@ async function ensureGeminiSessionTab(settings, payload = {}) {
   } else {
     // Reuse the existing Gemini tab/window!
     targetTabId = existingTab.id;
+    await chrome.tabs.update(existingTab.id, { autoDiscardable: false }).catch(() => {});
     const shouldFocus = !hideAfterFirst;
     hiddenInBackground = hideAfterFirst;
 

@@ -51,6 +51,12 @@
       ],
       "css": ["src/content/content.css"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["src/content/gemini-keepalive.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "commands": {

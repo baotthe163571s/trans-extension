@@ -49,6 +49,19 @@ export function installHiddenRafKeepAlive() {
     // Non-fatal if environment locks Document properties
   }
 
+  // Swallow visibilitychange transitions while natively occluded so Gemini's listeners don't pause UI updates
+  if (typeof document.addEventListener === 'function') {
+    const blockHiddenEvent = (e) => {
+      if (isNativelyHidden() && typeof e?.stopImmediatePropagation === 'function') {
+        e.stopImmediatePropagation();
+      }
+    };
+    document.addEventListener('visibilitychange', blockHiddenEvent, true);
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('visibilitychange', blockHiddenEvent, true);
+    }
+  }
+
   let nextId = 1;
   const pending = new Map(); // id -> { id, cb, done, nativeId, timerId }
 
