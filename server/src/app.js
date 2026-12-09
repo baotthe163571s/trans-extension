@@ -129,7 +129,7 @@ export function createAppServer(repo, rawConfig = {}) {
     } else if (!origin) {
       res.setHeader('Access-Control-Allow-Origin', '*');
     }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
 
@@ -151,10 +151,33 @@ export function createAppServer(repo, rawConfig = {}) {
 
     try {
       // -----------------------------------------------------------------------
-      // GET /api/health — Backward-compatible + Phase 2 Hybrid capabilities
+      // GET/HEAD / — Friendly Cloud landing check (Render / Browser preview)
       // -----------------------------------------------------------------------
-      if (req.method === 'GET' && pathname === '/api/health') {
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/') {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end();
+          return;
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'NovelLens AI MySQL Bridge Server',
+          apiVersion: config.apiVersion,
+          serverMode: config.serverMode,
+          health: '/api/health'
+        });
+      }
+
+      // -----------------------------------------------------------------------
+      // GET/HEAD /api/health — Backward-compatible + Phase 2 Hybrid + UptimeRobot HEAD
+      // -----------------------------------------------------------------------
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/health') {
         const info = await repo.healthCheck();
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end();
+          return;
+        }
         const usedStories =
           info?.counts?.stories !== undefined
             ? Number(info.counts.stories)

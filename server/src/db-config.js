@@ -52,7 +52,7 @@ export function buildMysqlConfig(env = process.env, { includeDatabase = true, mu
   };
 
   if (useSsl) {
-    config.ssl = { rejectUnauthorized };
+    config.ssl = { minVersion: 'TLSv1.2', rejectUnauthorized };
   }
 
   if (includeDatabase) {
@@ -95,9 +95,15 @@ export function buildServerConfig(env = process.env) {
   const dbRetentionDays = parseIntEnv(env.DB_RETENTION_DAYS, 10, { min: 0, max: 3650 });
   const dbQuotaAdminBypass = parseBoolEnv(env.DB_QUOTA_ADMIN_BYPASS, true);
 
+  // Zero-shell Cloud bootstrap toggles (useful on Render Free + TiDB Cloud Starter)
+  const autoInitDb = parseBoolEnv(env.AUTO_INIT_DB, false);
+  const autoSeedAdmin = parseBoolEnv(env.AUTO_SEED_ADMIN, false);
+  const isRenderEnv = parseBoolEnv(env.RENDER, false);
+  const defaultHost = serverMode === 'cloud' || isRenderEnv ? '0.0.0.0' : '127.0.0.1';
+
   return {
     port: parseIntEnv(env.PORT, 3845, { min: 1, max: 65535 }),
-    host: String(env.HOST || '127.0.0.1').trim(),
+    host: String(env.HOST || defaultHost).trim(),
     apiVersion: '2.0',
     serverMode,
     requireAuthForWrite,
@@ -108,6 +114,8 @@ export function buildServerConfig(env = process.env) {
     dbMaxStories,
     dbMaxChapters,
     dbRetentionDays,
-    dbQuotaAdminBypass
+    dbQuotaAdminBypass,
+    autoInitDb,
+    autoSeedAdmin
   };
 }

@@ -8,6 +8,7 @@ import {
   deleteReadHistoryInDb,
   getAuthMe,
   getChapterByIdInDb,
+  isLocalApiUrl,
   listChaptersInDb,
   listReadHistoryInDb,
   listResumeHistoryInDb,
@@ -15,6 +16,7 @@ import {
   loginAuth,
   logoutAuth,
   registerAuth,
+  resolveRequestTimeoutMs,
   saveChapterToDb,
   updateAuthProfile,
   updateChapterInDb,
@@ -57,6 +59,14 @@ test('Origin-scoped auth session helpers isolate Local vs Cloud origins and enfo
   assert.equal(member.tier, 'member');
   assert.equal(member.user.username, 'reader07');
   assert.equal('token' in member, false);
+
+  // Adaptive Cloud vs Local timeout detection
+  assert.equal(isLocalApiUrl('http://localhost:3845'), true);
+  assert.equal(isLocalApiUrl('http://127.0.0.1:3845'), true);
+  assert.equal(isLocalApiUrl('https://novellens-bridge-api.onrender.com'), false);
+  assert.equal(resolveRequestTimeoutMs('http://localhost:3845', 3000, 15000), 3000);
+  assert.equal(resolveRequestTimeoutMs('https://novellens-bridge-api.onrender.com', 3000, 15000), 15000);
+  assert.equal(resolveRequestTimeoutMs('https://novellens-bridge-api.onrender.com', 3000, 15000, 7777), 7777);
 });
 
 test('db-client Phase 2 wrappers handle auth, 401 unauthorized flags, reading history, and chapter CRUD end-to-end', async () => {

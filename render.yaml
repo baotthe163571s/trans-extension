@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+# ==============================================================================
+# NovelLens AI — Render Free Blueprint (Node.js Bridge API + TiDB Cloud Starter)
+# Hướng dẫn chi tiết: database/HUONG_DAN_DEPLOY_CLOUD.md
+# ==============================================================================
+
+services:
+  - type: web
+    name: novellens-bridge-api
+    runtime: node
+    region: singapore
+    plan: free
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: SERVER_MODE
+        value: cloud
+      - key: REQUIRE_AUTH_FOR_WRITE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: CORS_ALLOWED_ORIGINS
+        value: "chrome-extension://*"
+
+      # --- TiDB Cloud Starter (MySQL 8 tương thích, SSL bắt buộc, cổng 4000) ---
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "4000"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: novellens_db
+      - key: MYSQL_SSL
+        value: "true"
+      - key: MYSQL_SSL_REJECT_UNAUTHORIZED
+        value: "true"
+      - key: MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL
+        value: "false"
+
+      # --- Tự động tạo bảng + tài khoản Admin lần đầu (không cần Render Shell) ---
+      - key: AUTO_INIT_DB
+        value: "true"
+      - key: AUTO_SEED_ADMIN
+        value: "true"
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_EMAIL
+        value: admin@novellens.local
+      - key: ADMIN_DISPLAY_NAME
+        value: Super Admin
+      - key: ADMIN_PASSWORD
+        sync: false
+
+      # --- Hạn mức DB (Standard Plan) & Tự dọn sau 10 ngày ---
+      - key: DB_MAX_STORIES
+        value: "5"
+      - key: DB_MAX_CHAPTERS
+        value: "150"
+      - key: DB_RETENTION_DAYS
+        value: "10"
+      - key: DB_QUOTA_ADMIN_BYPASS
+        value: "true"

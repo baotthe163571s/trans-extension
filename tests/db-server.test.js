@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createAppServer } from '../server/src/app.js';
 import { buildMysqlConfig, buildServerConfig } from '../server/src/db-config.js';
+import { ensureSeedAdmin, prepareSchemaSql } from '../server/src/bootstrap.js';
 import { parseSeedAdminArgs } from '../server/seed-admin.js';
 import { createInMemoryRepo } from './helpers/in-memory-repo.js';
 import {
@@ -53,18 +54,26 @@ test('db-config builds secure local and cloud configs without hardcoded password
   });
   assert.equal(cloudDb.password, 'strong-secret');
   assert.equal(cloudDb.allowPublicKeyRetrieval, false);
-  assert.deepEqual(cloudDb.ssl, { rejectUnauthorized: true });
+  assert.deepEqual(cloudDb.ssl, { minVersion: 'TLSv1.2', rejectUnauthorized: true });
 
   const localSrv = buildServerConfig({});
   assert.equal(localSrv.serverMode, 'local');
+  assert.equal(localSrv.host, '127.0.0.1');
   assert.equal(localSrv.requireAuthForWrite, false);
+  assert.equal(localSrv.autoInitDb, false);
+  assert.equal(localSrv.autoSeedAdmin, false);
 
   const cloudSrv = buildServerConfig({
     SERVER_MODE: 'cloud',
-    CORS_ALLOWED_ORIGINS: 'chrome-extension://*,https://reader.example.com'
+    CORS_ALLOWED_ORIGINS: 'chrome-extension://*,https://reader.example.com',
+    AUTO_INIT_DB: 'true',
+    AUTO_SEED_ADMIN: 'true'
   });
   assert.equal(cloudSrv.serverMode, 'cloud');
+  assert.equal(cloudSrv.host, '0.0.0.0');
   assert.equal(cloudSrv.requireAuthForWrite, true);
+  assert.equal(cloudSrv.autoInitDb, true);
+  assert.equal(cloudSrv.autoSeedAdmin, true);
   assert.deepEqual(cloudSrv.corsAllowedOrigins, ['chrome-extension://*', 'https://reader.example.com']);
 });
 
@@ -688,6 +697,100 @@ test('DB Storage Quota enforces max 5 stories, max 150 chapters, 10-day auto-cle
     assert.equal(health.quota.maxChapters, 7);
     assert.equal(health.quota.retentionDays, 10);
     assert.equal(health.quota.adminBypass, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Cloud bootstrap helpers (prepareSchemaSql, ensureSeedAdmin), Render Blueprint, and HEAD/root health checks work cleanly', async () => {
+  // 1. prepareSchemaSql adapts custom database name safely and rejects invalid characters
+  const sampleSql = 'CREATE DATABASE IF NOT EXISTS `novellens_db`;\nUSE `novellens_db`;';
+  assert.match(prepareSchemaSql(sampleSql, 'test'), /`test`[\s\S]*USE `test`/);
+  assert.equal(prepareSchemaSql(sampleSql, 'invalid; DROP TABLE users;'), sampleSql);
+
+  // 2. ensureSeedAdmin skips cleanly when ADMIN_PASSWORD is unset, creates once, and preserves existing admin password
+  const users = [];
+  const fakePool = {
+    async execute(sql, params) {
+      if (sql.includes('SELECT id, username')) {
+        const found = users.filter((u) => u.username === params[0] || u.email === params[1]);
+        return [found];
+      }
+      if (sql.includes('INSERT INTO users')) {
+        const rec = {
+          id: users.length + 1,
+          username: params[0],
+          email: params[1],
+          password_hash: params[2],
+          display_name: params[3],
+          role: 'admin',
+          is_active: 1
+        };
+        users.push(rec);
+        return [{ insertId: rec.id }];
+      }
+      if (sql.includes('UPDATE users SET role')) {
+        const rec = users.find((u) => u.id === params[0]);
+        if (rec) {
+          rec.role = 'admin';
+          rec.is_active = 1;
+        }
+        return [{ affectedRows: 1 }];
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    }
+  };
+
+  const skipRes = await ensureSeedAdmin(fakePool, {});
+  assert.equal(skipRes.skipped, true);
+
+  const created = await ensureSeedAdmin(fakePool, {
+    ADMIN_USERNAME: 'admin',
+    ADMIN_EMAIL: 'admin@novellens.local',
+    ADMIN_PASSWORD: 'StrongPassword#2026'
+  });
+  assert.equal(created.action, 'created');
+  assert.equal(users.length, 1);
+  const originalHash = users[0].password_hash;
+
+  // Running again on restart preserves existing admin & password
+  const secondRun = await ensureSeedAdmin(fakePool, {
+    ADMIN_USERNAME: 'admin',
+    ADMIN_EMAIL: 'admin@novellens.local',
+    ADMIN_PASSWORD: 'DifferentPassword#999'
+  });
+  assert.equal(secondRun.action, 'exists');
+  assert.equal(users[0].password_hash, originalHash);
+
+  // 3. render.yaml Blueprint exists and configures secure Cloud + TiDB defaults with no hardcoded passwords
+  const renderYamlPath = path.resolve(__dirname, '..', 'render.yaml');
+  const renderYaml = fs.readFileSync(renderYamlPath, 'utf8');
+  assert.match(renderYaml, /rootDir:\s*server/);
+  assert.match(renderYaml, /region:\s*singapore/);
+  assert.match(renderYaml, /plan:\s*free/);
+  assert.match(renderYaml, /healthCheckPath:\s*\/api\/health/);
+  assert.match(renderYaml, /key:\s*MYSQL_SSL[\s\S]*?value:\s*"true"/);
+  assert.match(renderYaml, /key:\s*MYSQL_PASSWORD[\s\S]*?sync:\s*false/);
+  assert.match(renderYaml, /key:\s*ADMIN_PASSWORD[\s\S]*?sync:\s*false/);
+
+  // 4. GET /, HEAD /, and HEAD /api/health return 200 OK (UptimeRobot & Render probe support)
+  const repo = createInMemoryRepo();
+  const server = createAppServer(repo, { serverMode: 'cloud', corsAllowedOrigins: ['chrome-extension://*'] });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const rootGet = await fetch(`${baseUrl}/`);
+    assert.equal(rootGet.status, 200);
+    const rootJson = await rootGet.json();
+    assert.equal(rootJson.ok, true);
+    assert.equal(rootJson.health, '/api/health');
+
+    const rootHead = await fetch(`${baseUrl}/`, { method: 'HEAD' });
+    assert.equal(rootHead.status, 200);
+
+    const healthHead = await fetch(`${baseUrl}/api/health`, { method: 'HEAD' });
+    assert.equal(healthHead.status, 200);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

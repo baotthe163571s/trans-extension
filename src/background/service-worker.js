@@ -2653,7 +2653,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         if (payload.verifyRemote) {
           try {
-            serverInfo = await checkDbHealth(apiUrl, { timeoutMs: 2500 });
+            serverInfo = await checkDbHealth(apiUrl);
           } catch {
             offline = true;
           }

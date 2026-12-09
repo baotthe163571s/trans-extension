@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import { loadDefaultEnv } from './env.js';
 import { buildMysqlConfig, buildServerConfig } from './db-config.js';
+import { ensureSeedAdmin, initDatabaseSchema } from './bootstrap.js';
 import { createMysqlRepository } from './repository.js';
 import { createAppServer } from './app.js';
 
@@ -21,6 +22,17 @@ const DB_CONFIG = buildMysqlConfig(process.env, { includeDatabase: true });
 const SESSION_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 async function start() {
+  if (SERVER_CONFIG.autoInitDb) {
+    const schemaPath = path.resolve(serverRoot, '..', 'database', 'schema.sql');
+    try {
+      const { database } = await initDatabaseSchema({ env: process.env, schemaPath });
+      console.log(`[NovelLens MySQL] AUTO_INIT_DB: Đã khởi tạo/kiểm tra schema cho database "${database}".`);
+    } catch (err) {
+      console.error('[NovelLens MySQL] AUTO_INIT_DB lỗi khi khởi tạo schema:', err.message);
+      process.exit(1);
+    }
+  }
+
   const pool = mysql.createPool(DB_CONFIG);
   const repo = createMysqlRepository(pool, DB_CONFIG.database);
 
@@ -30,6 +42,24 @@ async function start() {
       `[NovelLens MySQL] Kết nối thành công tới "${info.database}" ` +
         `(${info.counts.chapters} chap: ${info.counts.manga} truyện tranh, ${info.counts.novel} truyện chữ; ${info.counts.users} tài khoản; ${info.counts.readHistory} lịch sử đọc).`
     );
+    if (SERVER_CONFIG.autoSeedAdmin) {
+      try {
+        const seedRes = await ensureSeedAdmin(pool, process.env);
+        if (seedRes.action === 'created') {
+          console.log(
+            `[NovelLens MySQL] AUTO_SEED_ADMIN: Đã tạo tài khoản ADMIN "${seedRes.username}" (${seedRes.email}). Bạn có thể xóa biến ADMIN_PASSWORD sau khi đăng nhập thành công.`
+          );
+        } else if (seedRes.action === 'promoted') {
+          console.log(
+            `[NovelLens MySQL] AUTO_SEED_ADMIN: Đã nâng cấp tài khoản "${seedRes.username}" lên quyền ADMIN.`
+          );
+        } else if (seedRes.action === 'exists') {
+          console.log(`[NovelLens MySQL] AUTO_SEED_ADMIN: Tài khoản ADMIN "${seedRes.username}" đã tồn tại.`);
+        }
+      } catch (seedErr) {
+        console.warn('[NovelLens MySQL] AUTO_SEED_ADMIN cảnh báo:', seedErr.message);
+      }
+    }
     const prunedSessions = await repo.pruneExpiredSessions().catch(() => 0);
     if (prunedSessions > 0) {
       console.log(`[NovelLens MySQL] Đã dọn ${prunedSessions} phiên đăng nhập hết hạn.`);

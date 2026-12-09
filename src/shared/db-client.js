@@ -20,6 +20,23 @@ export function normalizeDbApiBase(rawUrl) {
   }
 }
 
+export function isLocalApiUrl(rawUrl) {
+  const normalized = normalizeDbApiBase(rawUrl);
+  try {
+    const hostname = new URL(normalized).hostname.toLowerCase();
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return true;
+  }
+}
+
+export function resolveRequestTimeoutMs(apiBaseUrl, localMs, cloudMs, explicitTimeoutMs) {
+  if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  return isLocalApiUrl(apiBaseUrl) ? localMs : cloudMs;
+}
+
 function buildHeaders({ json = false, token = '' } = {}) {
   const headers = {};
   if (json) {
@@ -77,9 +94,10 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 2500) {
 // Health & Capabilities
 // =============================================================================
 
-export async function checkDbHealth(apiBaseUrl, { timeoutMs = 3000 } = {}) {
+export async function checkDbHealth(apiBaseUrl, { timeoutMs } = {}) {
   const base = normalizeDbApiBase(apiBaseUrl);
-  const res = await fetchJsonWithTimeout(`${base}/api/health`, { method: 'GET' }, timeoutMs);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 3000, 15000, timeoutMs);
+  const res = await fetchJsonWithTimeout(`${base}/api/health`, { method: 'GET' }, resolvedTimeout);
   if (!res.ok) {
     throw new Error(res.error || 'Không thể kết nối tới MySQL Bridge Server.');
   }
@@ -93,9 +111,10 @@ export async function checkDbHealth(apiBaseUrl, { timeoutMs = 3000 } = {}) {
 export async function registerAuth(
   apiBaseUrl,
   { username, email, password, displayName = '' },
-  { timeoutMs = 5000 } = {}
+  { timeoutMs } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 5000, 20000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/auth/register`,
     {
@@ -109,16 +128,17 @@ export async function registerAuth(
         auto_login: true
       })
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
 export async function loginAuth(
   apiBaseUrl,
   { identifier, password },
-  { timeoutMs = 5000 } = {}
+  { timeoutMs } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 5000, 20000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/auth/login`,
     {
@@ -126,19 +146,20 @@ export async function loginAuth(
       headers: buildHeaders({ json: true }),
       body: JSON.stringify({ identifier, password })
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
-export async function getAuthMe(apiBaseUrl, token, { timeoutMs = 3000 } = {}) {
+export async function getAuthMe(apiBaseUrl, token, { timeoutMs } = {}) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 3000, 10000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/auth/me`,
     {
       method: 'GET',
       headers: buildHeaders({ token })
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
@@ -146,9 +167,10 @@ export async function updateAuthProfile(
   apiBaseUrl,
   token,
   { displayName, currentPassword, newPassword },
-  { timeoutMs = 5000 } = {}
+  { timeoutMs } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 5000, 20000, timeoutMs);
   const payload = {};
   if (displayName !== undefined) payload.display_name = displayName;
   if (newPassword) {
@@ -162,12 +184,13 @@ export async function updateAuthProfile(
       headers: buildHeaders({ json: true, token }),
       body: JSON.stringify(payload)
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
-export async function logoutAuth(apiBaseUrl, token, { allDevices = false, timeoutMs = 3000 } = {}) {
+export async function logoutAuth(apiBaseUrl, token, { allDevices = false, timeoutMs } = {}) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 3000, 10000, timeoutMs);
   const endpoint = allDevices ? '/api/auth/logout-all' : '/api/auth/logout';
   return fetchJsonWithTimeout(
     `${base}${endpoint}`,
@@ -175,7 +198,7 @@ export async function logoutAuth(apiBaseUrl, token, { allDevices = false, timeou
       method: 'POST',
       headers: buildHeaders({ token })
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
@@ -186,12 +209,13 @@ export async function logoutAuth(apiBaseUrl, token, { allDevices = false, timeou
 export async function lookupChapterInDb(
   apiBaseUrl,
   { storyName, storyType, chapter, website },
-  { timeoutMs = 2200, token = '' } = {}
+  { timeoutMs, token = '' } = {}
 ) {
   if (!storyName || !chapter || !website) {
     return { found: false, skipped: true };
   }
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 2200, 8000, timeoutMs);
   const params = new URLSearchParams({
     story_name: storyName,
     chapter,
@@ -204,7 +228,7 @@ export async function lookupChapterInDb(
   const res = await fetchJsonWithTimeout(
     `${base}/api/chapters/lookup?${params.toString()}`,
     { method: 'GET', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 
   if (!res.ok) {
@@ -236,12 +260,13 @@ export async function saveChapterToDb(
     sourceLang = 'auto',
     targetLang = 'vi'
   },
-  { timeoutMs = 6000, token = '' } = {}
+  { timeoutMs, token = '' } = {}
 ) {
   if (!storyName || !storyType || !chapter || !website || !content) {
     return { saved: false, skipped: true };
   }
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 6000, 15000, timeoutMs);
   const res = await fetchJsonWithTimeout(
     `${base}/api/chapters`,
     {
@@ -259,7 +284,7 @@ export async function saveChapterToDb(
         target_lang: targetLang
       })
     },
-    timeoutMs
+    resolvedTimeout
   );
 
   if (!res.ok) {
@@ -286,9 +311,10 @@ export async function saveChapterToDb(
 export async function listChaptersInDb(
   apiBaseUrl,
   { storyType = '', storyName = '', website = '', sort = 'saved_desc', limit = 30, offset = 0 } = {},
-  { timeoutMs = 4000, token = '' } = {}
+  { timeoutMs, token = '' } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
   const params = new URLSearchParams();
   if (storyType) params.set('story_type', storyType);
   if (storyName) params.set('story_name', storyName);
@@ -300,16 +326,17 @@ export async function listChaptersInDb(
   return fetchJsonWithTimeout(
     `${base}/api/chapters?${params.toString()}`,
     { method: 'GET', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
 export async function listStoriesInDb(
   apiBaseUrl,
   { storyType = '', q = '', limit = 50, offset = 0 } = {},
-  { timeoutMs = 4000, token = '' } = {}
+  { timeoutMs, token = '' } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
   const params = new URLSearchParams();
   if (storyType) params.set('story_type', storyType);
   if (q) params.set('q', q);
@@ -319,16 +346,17 @@ export async function listStoriesInDb(
   return fetchJsonWithTimeout(
     `${base}/api/stories?${params.toString()}`,
     { method: 'GET', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
-export async function getChapterByIdInDb(apiBaseUrl, id, { timeoutMs = 6000, token = '' } = {}) {
+export async function getChapterByIdInDb(apiBaseUrl, id, { timeoutMs, token = '' } = {}) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 6000, 15000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/chapters/${encodeURIComponent(id)}`,
     { method: 'GET', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
@@ -336,9 +364,10 @@ export async function updateChapterInDb(
   apiBaseUrl,
   id,
   { content, overlayData, sourceUrl },
-  { timeoutMs = 6000, token = '' } = {}
+  { timeoutMs, token = '' } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 6000, 15000, timeoutMs);
   const body = {};
   if (content !== undefined) body.content = content;
   if (overlayData !== undefined) body.overlay_data = overlayData;
@@ -351,16 +380,17 @@ export async function updateChapterInDb(
       headers: buildHeaders({ json: true, token }),
       body: JSON.stringify(body)
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
-export async function deleteChapterInDb(apiBaseUrl, id, { timeoutMs = 4000, token = '' } = {}) {
+export async function deleteChapterInDb(apiBaseUrl, id, { timeoutMs, token = '' } = {}) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/chapters/${encodeURIComponent(id)}`,
     { method: 'DELETE', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
@@ -380,12 +410,13 @@ export async function upsertReadHistoryInDb(
     lastPageIndex = 0,
     isCompleted = 1
   },
-  { timeoutMs = 3000 } = {}
+  { timeoutMs } = {}
 ) {
   if (!token || !storyName || !chapter || !website) {
     return { ok: false, skipped: true };
   }
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 3000, 10000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/read-history`,
     {
@@ -401,7 +432,7 @@ export async function upsertReadHistoryInDb(
         is_completed: isCompleted ? 1 : 0
       })
     },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
@@ -409,9 +440,10 @@ export async function listReadHistoryInDb(
   apiBaseUrl,
   token,
   { storyType = '', storyName = '', website = '', chapter = '', limit = 50, offset = 0 } = {},
-  { timeoutMs = 4000 } = {}
+  { timeoutMs } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
   const params = new URLSearchParams();
   if (storyType) params.set('story_type', storyType);
   if (storyName) params.set('story_name', storyName);
@@ -423,7 +455,7 @@ export async function listReadHistoryInDb(
   return fetchJsonWithTimeout(
     `${base}/api/read-history?${params.toString()}`,
     { method: 'GET', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
@@ -431,9 +463,10 @@ export async function listResumeHistoryInDb(
   apiBaseUrl,
   token,
   { storyType = '', limit = 20 } = {},
-  { timeoutMs = 4000 } = {}
+  { timeoutMs } = {}
 ) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
   const params = new URLSearchParams();
   if (storyType) params.set('story_type', storyType);
   params.set('limit', String(limit));
@@ -441,15 +474,16 @@ export async function listResumeHistoryInDb(
   return fetchJsonWithTimeout(
     `${base}/api/read-history/resume?${params.toString()}`,
     { method: 'GET', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
 
-export async function deleteReadHistoryInDb(apiBaseUrl, token, id, { timeoutMs = 4000 } = {}) {
+export async function deleteReadHistoryInDb(apiBaseUrl, token, id, { timeoutMs } = {}) {
   const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/read-history/${encodeURIComponent(id)}`,
     { method: 'DELETE', headers: buildHeaders({ token }) },
-    timeoutMs
+    resolvedTimeout
   );
 }
