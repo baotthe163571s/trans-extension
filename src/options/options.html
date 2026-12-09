@@ -24,7 +24,7 @@
           <span class="nav-tag">Mọi người</span>
         </button>
 
-        <div class="section-label mt-6">Nâng cấp Thành viên (Phase 2)</div>
+        <div class="section-label mt-6">Tính năng Thành viên</div>
         <button type="button" class="dash-nav-btn" data-section="library">
           <span>🗄️ Kho Chapter DB</span>
           <span id="navLibraryLockTag" class="nav-tag lock">🔒 Thành viên</span>
@@ -34,9 +34,17 @@
           <span id="navHistoryLockTag" class="nav-tag lock">🔒 Thành viên</span>
         </button>
         <button type="button" class="dash-nav-btn" data-section="account">
-          <span>👤 Tài khoản &amp; Máy chủ</span>
+          <span>👤 Tài khoản</span>
           <span id="navAccountTag" class="nav-tag">Khách</span>
         </button>
+
+        <div id="navAdminGroup" class="hidden">
+          <div class="section-label mt-6">Quản trị Hệ thống</div>
+          <button type="button" class="dash-nav-btn" data-section="server">
+            <span>🌐 Cấu hình Máy chủ</span>
+            <span id="navServerRoleTag" class="nav-tag unlocked">Admin</span>
+          </button>
+        </div>
       </nav>
 
       <!-- Context Profiles Sidebar Tools (shown in #profiles section) -->
@@ -194,10 +202,10 @@
       <div id="section-library" class="dash-section hidden">
         <section id="libraryGuestGate" class="panel gate-panel">
           <div class="gate-icon">🗄️</div>
-          <h2>Kho Quản lý Chapter DB — Dành cho Thành viên (Phase 2)</h2>
+          <h2>Kho Quản lý Chapter DB — Dành cho Thành viên</h2>
           <p class="muted">
             Bạn đang ở <strong>Chế độ Khách</strong>: toàn bộ tính năng dịch Web Novel &amp; Truyện tranh vẫn hoạt động đầy đủ và lưu <strong>cache trên trình duyệt</strong>.
-            Đăng nhập tài khoản để mở khóa lưu trữ không giới hạn trên MySQL DB, đọc lại offline, chỉnh sửa bản dịch và xuất file `.txt`/`.json`.
+            Đăng nhập tài khoản để mở khóa lưu trữ &amp; đồng bộ trên Cloud DB, đọc lại offline, chỉnh sửa bản dịch và xuất file <code>.txt</code>/<code>.json</code>.
           </p>
           <button id="btnLibraryGoLogin" type="button" class="btn btn-primary mt-12">
             🔐 Đăng nhập / Đăng ký để mở khóa
@@ -278,7 +286,7 @@
       <div id="section-history" class="dash-section hidden">
         <section id="historyGuestGate" class="panel gate-panel">
           <div class="gate-icon">🔖</div>
-          <h2>Lịch sử đọc &amp; Đọc tiếp 1 chạm — Dành cho Thành viên (Phase 2)</h2>
+          <h2>Lịch sử đọc &amp; Đọc tiếp 1 chạm — Dành cho Thành viên</h2>
           <p class="muted">
             Ở <strong>Chế độ Khách</strong>, NovelLens không theo dõi lịch sử đọc và chỉ dùng cache trình duyệt.
             Đăng ký hoặc đăng nhập tài khoản để tự động ghi nhớ chapter đang đọc, vị trí ảnh/đoạn đọc dở và mở lại chỉ với 1 chạm.
@@ -338,17 +346,17 @@
       </div>
 
       <!-- ===================================================================
-           SECTION 4: TÀI KHOẢN & MÁY CHỦ HYBRID (#account)
+           SECTION 4: TÀI KHOẢN CÁ NHÂN (#account — Mọi người / Thành viên)
            =================================================================== -->
       <div id="section-account" class="dash-section hidden">
         <!-- Guest Login / Register + Tier Comparison -->
         <section id="accountGuestCard" class="panel">
           <div class="editor-head">
             <div>
-              <h2>👤 Đăng nhập / Đăng ký Thành viên (Phase 2)</h2>
-              <p class="muted">Tách biệt hoàn toàn: không đăng nhập vẫn đọc đầy đủ bằng cache trình duyệt; đăng nhập để kích hoạt hệ sinh thái MySQL DB &amp; Lịch sử đọc.</p>
+              <h2>👤 Đăng nhập / Đăng ký Thành viên</h2>
+              <p class="muted">Tách biệt hoàn toàn: không đăng nhập vẫn đọc đầy đủ bằng cache trình duyệt; đăng nhập để kích hoạt đồng bộ Cloud DB &amp; Lịch sử đọc.</p>
             </div>
-            <span id="accountActiveOriginBadge" class="nav-tag">Local</span>
+            <span id="accountActiveOriginBadge" class="nav-tag">Cloud</span>
           </div>
 
           <div class="tier-compare mt-12">
@@ -361,9 +369,9 @@
               </ul>
             </div>
             <div class="compare-card highlight">
-              <h4>✨ Thành viên Đăng nhập (Phase 2)</h4>
+              <h4>✨ Thành viên Đăng nhập</h4>
               <ul>
-                <li>Lưu &amp; đắp trực tiếp chapter vĩnh viễn từ MySQL DB (<code>story_chapters</code>)</li>
+                <li>Lưu &amp; đắp trực tiếp chapter đồng bộ qua Cloud / MySQL DB (<code>story_chapters</code>)</li>
                 <li>Tự động lưu Lịch sử đọc, vị trí trang &amp; nút <strong>Đọc tiếp</strong> 1 chạm</li>
                 <li>Quản lý, đọc lại offline, sửa bản dịch &amp; xuất file tại <strong>Kho Chapter DB</strong></li>
               </ul>
@@ -387,7 +395,7 @@
               <input type="password" id="optLoginPassword" autocomplete="current-password" placeholder="••••••" />
             </div>
             <div>
-              <button type="submit" class="btn btn-primary">🔐 Đăng nhập &amp; Mở khóa Phase 2</button>
+              <button type="submit" class="btn btn-primary">🔐 Đăng nhập</button>
             </div>
           </form>
 
@@ -447,47 +455,115 @@
               <button type="submit" class="btn btn-primary">💾 Cập nhật hồ sơ</button>
             </div>
           </form>
-        </section>
 
-        <!-- Hybrid Local / Cloud Server Configuration -->
-        <section class="panel mt-16">
-          <div class="editor-head">
-            <div>
-              <h2>🌐 Cấu hình Máy chủ Hybrid (Cloud HTTPS / Local MySQL)</h2>
-              <p class="muted">Mặc định kết nối Cloud Server (<code>https://novellens-bridge-api.onrender.com</code>). Bạn cũng có thể chuyển về Local MySQL (<code>http://localhost:3845</code>) bất cứ lúc nào — phiên đăng nhập được cách ly hoàn toàn theo từng địa chỉ máy chủ.</p>
+          <div class="mt-16" style="border-top: 1px solid var(--border); padding-top: 14px;">
+            <div class="editor-head">
+              <div>
+                <h3>⚙️ Tùy chọn đồng bộ cá nhân</h3>
+                <p class="muted small">Bật/tắt tự động lưu chapter và lịch sử đọc cho tài khoản của bạn.</p>
+              </div>
+              <button id="btnOptSaveSyncPrefs" type="button" class="btn btn-ghost">Lưu tùy chọn</button>
             </div>
-            <div class="row">
-              <button id="btnOptTestServer" type="button" class="btn btn-accent">Kiểm tra DB</button>
-              <button id="btnOptSaveServer" type="button" class="btn btn-primary">Lưu cấu hình</button>
+            <div id="optSyncPrefsMsg" class="msg hidden mt-8"></div>
+            <div class="row mt-12" style="gap: 20px; flex-wrap: wrap;">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optDbSyncEnabled" />
+                <span>Bật tự động lưu &amp; đắp trực tiếp chapter từ Cloud DB</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optAutoTrackHistory" />
+                <span>Tự động ghi lịch sử đọc &amp; vị trí trang</span>
+              </label>
             </div>
-          </div>
-          <div id="optServerMsg" class="msg hidden mt-12"></div>
-
-          <div class="grid-2 mt-12">
-            <div class="field">
-              <label for="optDbPreset">Chế độ kết nối</label>
-              <select id="optDbPreset">
-                <option value="cloud">Cloud / VPS Server (HTTPS)</option>
-                <option value="local">Local MySQL Bridge (http://localhost:3845)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="optDbApiUrl">Địa chỉ Bridge API Server</label>
-              <input type="text" id="optDbApiUrl" placeholder="https://novellens-bridge-api.onrender.com hoặc http://localhost:3845" />
-            </div>
-          </div>
-
-          <div class="row mt-12" style="gap: 20px; flex-wrap: wrap;">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optDbSyncEnabled" />
-              <span>Bật tự động lưu &amp; đắp trực tiếp chapter từ MySQL DB (khi đã đăng nhập)</span>
-            </label>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optAutoTrackHistory" />
-              <span>Tự động ghi lịch sử đọc &amp; vị trí trang (khi đã đăng nhập)</span>
-            </label>
           </div>
         </section>
+      </div>
+
+      <!-- ===================================================================
+           SECTION 5: CẤU HÌNH MÁY CHỦ & QUẢN TRỊ QUYỀN (#server — Admin / Super Admin ONLY)
+           =================================================================== -->
+      <div id="section-server" class="dash-section hidden">
+        <section id="serverAdminGate" class="panel gate-panel">
+          <div class="gate-icon">🛡️</div>
+          <h2>Khu vực Quản trị Máy chủ — Chỉ dành cho Admin / Super Admin</h2>
+          <p class="muted">
+            Cấu hình địa chỉ máy chủ, phân quyền vai trò (RBAC) và bật/tắt chức năng công cụ được bảo vệ ở tầng máy chủ DB.
+            Vui lòng đăng nhập bằng tài khoản có quyền <strong>Admin</strong> hoặc <strong>Super Admin</strong> để truy cập.
+          </p>
+          <button id="btnServerGoAccount" type="button" class="btn btn-primary mt-12">
+            🔐 Đi tới trang Tài khoản
+          </button>
+        </section>
+
+        <div id="serverAdminContent" class="hidden">
+          <section class="panel">
+            <div class="editor-head">
+              <div>
+                <h2>🌐 Cấu hình Máy chủ Hybrid (Cloud HTTPS / Local MySQL)</h2>
+                <p class="muted">Chỉ hiển thị với <strong>Admin / Super Admin</strong>. Mặc định kết nối Cloud Server (<code>https://novellens-bridge-api.onrender.com</code>) — phiên đăng nhập luôn cách ly theo từng máy chủ.</p>
+              </div>
+              <div class="row">
+                <span id="serverRoleBadge" class="nav-tag unlocked">Admin</span>
+                <button id="btnOptTestServer" type="button" class="btn btn-accent">Kiểm tra DB</button>
+                <button id="btnOptSaveServer" type="button" class="btn btn-primary">Lưu cấu hình</button>
+              </div>
+            </div>
+            <div id="optServerMsg" class="msg hidden mt-12"></div>
+
+            <div class="grid-2 mt-12">
+              <div class="field">
+                <label for="optDbPreset">Chế độ kết nối</label>
+                <select id="optDbPreset">
+                  <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+                  <option value="local">Local MySQL Bridge (http://localhost:3845)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="optDbApiUrl">Địa chỉ Bridge API Server</label>
+                <input type="text" id="optDbApiUrl" placeholder="https://novellens-bridge-api.onrender.com hoặc http://localhost:3845" />
+              </div>
+            </div>
+          </section>
+
+          <section class="panel mt-16">
+            <div class="editor-head">
+              <div>
+                <h2>🛡️ Quản lý Phân quyền (RBAC) &amp; Chức năng Công cụ trong DB</h2>
+                <p class="muted">Dữ liệu đọc trực tiếp từ các bảng <code>roles</code>, <code>permissions</code>, <code>feature_flags</code> và ghi nhật ký bất biến vào <code>admin_audit_logs</code>.</p>
+              </div>
+              <button id="btnRefreshAdminOverview" type="button" class="btn btn-ghost">↻ Tải lại từ DB</button>
+            </div>
+            <div id="adminGovernanceMsg" class="msg hidden mt-12"></div>
+
+            <h3 class="mt-16">Bật / Tắt Chức năng Công cụ (Toàn hệ thống)</h3>
+            <div class="table-wrap mt-8">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Chức năng</th>
+                    <th style="width: 120px;">Nhóm</th>
+                    <th style="width: 140px;">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody id="adminFeaturesBody"></tbody>
+              </table>
+            </div>
+
+            <h3 class="mt-16">Ma trận Vai trò &amp; Quyền hạn (RBAC)</h3>
+            <div class="table-wrap mt-8">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Vai trò</th>
+                    <th style="width: 90px;">Cấp bậc</th>
+                    <th>Quyền được cấp trong DB</th>
+                  </tr>
+                </thead>
+                <tbody id="adminRolesBody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   </div>

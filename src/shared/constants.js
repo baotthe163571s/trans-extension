@@ -124,7 +124,8 @@ export const DEFAULT_SETTINGS = {
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,
   mangaGrayscaleForAi: true,
-  // Hybrid Cloud / Local MySQL Database Cache & Phase 2 Member Sync (via Bridge Server)
+  // Hybrid Cloud / Local MySQL Database Cache & Member Sync (via Bridge Server)
+  settingsSchemaVersion: 2,
   dbSyncEnabled: true,
   dbPreset: 'cloud', // 'cloud' | 'local'
   dbApiUrl: DEFAULT_CLOUD_DB_API_URL,
@@ -185,6 +186,8 @@ export const ACTIONS = {
   HISTORY_LIST: 'HISTORY_LIST',
   HISTORY_RESUME_LIST: 'HISTORY_RESUME_LIST',
   HISTORY_DELETE: 'HISTORY_DELETE',
+  ADMIN_GET_OVERVIEW: 'ADMIN_GET_OVERVIEW',
+  ADMIN_TOGGLE_FEATURE: 'ADMIN_TOGGLE_FEATURE',
   GET_DEBUG_LOGS: 'GET_DEBUG_LOGS',
   CLEAR_DEBUG_LOGS: 'CLEAR_DEBUG_LOGS',
 

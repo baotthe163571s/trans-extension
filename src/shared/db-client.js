@@ -487,3 +487,40 @@ export async function deleteReadHistoryInDb(apiBaseUrl, token, id, { timeoutMs }
     resolvedTimeout
   );
 }
+
+// =============================================================================
+// Admin RBAC & Tool Feature Flags (Admin / Super Admin Only)
+// =============================================================================
+
+export async function getAdminOverviewInDb(apiBaseUrl, token, { timeoutMs } = {}) {
+  const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 4000, 12000, timeoutMs);
+  return fetchJsonWithTimeout(
+    `${base}/api/admin/overview`,
+    { method: 'GET', headers: buildHeaders({ token }) },
+    resolvedTimeout
+  );
+}
+
+export async function toggleFeatureFlagInDb(
+  apiBaseUrl,
+  token,
+  flagKey,
+  { defaultEnabled, roleCode = null, enabled },
+  { timeoutMs } = {}
+) {
+  const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 5000, 15000, timeoutMs);
+  const body = roleCode
+    ? { role_code: roleCode, enabled: Boolean(enabled) }
+    : { default_enabled: Boolean(defaultEnabled !== undefined ? defaultEnabled : enabled) };
+  return fetchJsonWithTimeout(
+    `${base}/api/admin/features/${encodeURIComponent(flagKey)}`,
+    {
+      method: 'PATCH',
+      headers: buildHeaders({ json: true, token }),
+      body: JSON.stringify(body)
+    },
+    resolvedTimeout
+  );
+}

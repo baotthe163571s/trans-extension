@@ -45,6 +45,7 @@ import {
   checkDbHealth,
   deleteChapterInDb,
   deleteReadHistoryInDb,
+  getAdminOverviewInDb,
   getAuthMe,
   getChapterByIdInDb,
   listChaptersInDb,
@@ -56,6 +57,7 @@ import {
   lookupChapterInDb,
   registerAuth,
   saveChapterToDb,
+  toggleFeatureFlagInDb,
   updateAuthProfile,
   updateChapterInDb,
   upsertReadHistoryInDb
@@ -69,7 +71,7 @@ import {
 } from '../shared/story-metadata.js';
 import { installHiddenRafKeepAlive } from '../shared/hidden-raf-patch.js';
 
-// Register right-click context menus on install/update
+// Register right-click context menus & run one-time settings migration on install/update
 chrome.runtime.onInstalled.addListener(() => {
   try {
     chrome.contextMenus.removeAll(() => {
@@ -87,6 +89,31 @@ chrome.runtime.onInstalled.addListener(() => {
   } catch (err) {
     console.warn('[NovelLens] Context menu setup skipped:', err);
   }
+
+  // One-time settings upgrade: preserve auto-translate with Gemini ON by default
+  // and migrate untouched legacy localhost installs to the Cloud server default.
+  (async () => {
+    try {
+      const stored = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+      const raw = stored?.[STORAGE_KEYS.SETTINGS];
+      if (!raw || typeof raw !== 'object') return;
+      if (Number(raw.settingsSchemaVersion || 0) >= 2) return;
+
+      const patch = { settingsSchemaVersion: 2 };
+      if (!raw.autoTranslateApi) {
+        patch.autoTranslateGemini = true;
+      }
+      patch.mangaAutoTranslateGemini = true;
+      if (!raw.dbApiUrl || raw.dbApiUrl === 'http://localhost:3845') {
+        patch.dbPreset = 'cloud';
+        patch.dbApiUrl = DEFAULT_CLOUD_DB_API_URL;
+        patch.dbCloudUrl = raw.dbCloudUrl || DEFAULT_CLOUD_DB_API_URL;
+      }
+      await saveSettings(patch);
+    } catch {
+      // Non-critical migration failure
+    }
+  })();
 });
 
 // Background-managed Manga chapter jobs (immune to Chrome background tab throttling)
@@ -144,28 +171,19 @@ async function checkDomainChangeGuard(tabId, rawUrl) {
   if (newDomain === settings.activeReadingDomain) return;
 
   if (isMangaMode) {
-    const wasMangaActive = !settings.mangaPaused || Boolean(settings.mangaAutoTranslateGemini);
-    if (!wasMangaActive) return;
+    if (settings.mangaPaused) return;
 
-    const note = `Tự động tắt dịch truyện tranh khi đổi web (${settings.activeReadingDomain} → ${newDomain})`;
+    const note = `Tự động tạm dừng dịch truyện tranh khi đổi web (${settings.activeReadingDomain} → ${newDomain})`;
     await saveSettings({
       mangaPaused: true,
-      mangaAutoTranslateGemini: false,
       lastAutoDisableNote: note
     });
   } else {
-    const wasActive =
-      !settings.webNovelPaused ||
-      Boolean(settings.autoTranslateGemini) ||
-      Boolean(settings.autoTranslateApi);
+    if (settings.webNovelPaused) return;
 
-    if (!wasActive) return;
-
-    const note = `Tự động tắt dịch khi đổi web truyện (${settings.activeReadingDomain} → ${newDomain})`;
+    const note = `Tự động tạm dừng dịch khi đổi web truyện (${settings.activeReadingDomain} → ${newDomain})`;
     await saveSettings({
       webNovelPaused: true,
-      autoTranslateGemini: false,
-      autoTranslateApi: false,
       lastAutoDisableNote: note
     });
   }
@@ -2310,12 +2328,26 @@ async function ensureMemberAuth() {
     return {
       ok: false,
       requiresAuth: true,
-      error: 'Tính năng Phase 2 yêu cầu đăng nhập tài khoản. Chế độ Khách đang sử dụng cache trình duyệt.',
+      error: 'Tính năng này yêu cầu đăng nhập tài khoản Thành viên. Chế độ Khách đang sử dụng cache trình duyệt.',
       settings,
       ctx
     };
   }
   return { ok: true, settings, ctx };
+}
+
+async function ensureAdminAuth() {
+  const guard = await ensureMemberAuth();
+  if (!guard.ok) return guard;
+  const role = String(guard.ctx.session?.user?.role || '').toLowerCase();
+  if (role !== 'admin' && role !== 'super_admin') {
+    return {
+      ok: false,
+      forbidden: true,
+      error: 'Khu vực này chỉ dành cho tài khoản có quyền Admin hoặc Super Admin.'
+    };
+  }
+  return guard;
 }
 
 async function normalizeProtectedApiResponse(apiUrl, res, fallbackError) {
@@ -2484,6 +2516,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case ACTIONS.SAVE_SETTINGS: {
+        const mutatesServerConfig =
+          payload &&
+          (Object.prototype.hasOwnProperty.call(payload, 'dbPreset') ||
+            Object.prototype.hasOwnProperty.call(payload, 'dbApiUrl') ||
+            Object.prototype.hasOwnProperty.call(payload, 'dbCloudUrl'));
+        if (mutatesServerConfig) {
+          const adminGuard = await ensureAdminAuth();
+          if (!adminGuard.ok) return adminGuard;
+        }
         const updated = await saveSettings(payload);
         const auth = await getSanitizedAuthForUrl(updated.dbApiUrl);
         return { ok: true, data: { ...updated, _auth: auth } };
@@ -2623,8 +2664,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case ACTIONS.DB_TEST_CONNECTION: {
-        const settings = await getSettings();
-        const apiUrl = payload.dbApiUrl || settings.dbApiUrl;
+        // Testing a custom server URL is restricted strictly to Admin / Super Admin.
+        // Reading health/quota stats of the already-configured server is allowed for signed-in members (#library).
+        const guard = payload?.dbApiUrl ? await ensureAdminAuth() : await ensureMemberAuth();
+        if (!guard.ok) return guard;
+        const apiUrl = payload?.dbApiUrl || guard.settings.dbApiUrl;
         const info = await checkDbHealth(apiUrl);
         return { ok: true, data: info };
       }
@@ -2669,7 +2713,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 auth = await saveAuthSessionForUrl(apiUrl, {
                   token: session.token,
                   expiresAt: session.expiresAt,
-                  user: meRes.data.user
+                  user: meRes.data.user,
+                  permissions: meRes.data.permissions || null,
+                  features: meRes.data.features || null
                 });
               }
             }
@@ -2703,6 +2749,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         let token = res.data?.token || '';
         let expiresAt = res.data?.expires_at || null;
         let user = res.data?.user || null;
+        let permissions = res.data?.permissions || null;
+        let features = res.data?.features || null;
         // Fallback login if an older server didn't return token on register
         if (!token && user) {
           const loginRes = await loginAuth(apiUrl, {
@@ -2713,10 +2761,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             token = loginRes.data.token;
             expiresAt = loginRes.data.expires_at || null;
             user = loginRes.data.user || user;
+            permissions = loginRes.data.permissions || permissions;
+            features = loginRes.data.features || features;
           }
         }
         const auth = token
-          ? await saveAuthSessionForUrl(apiUrl, { token, expiresAt, user })
+          ? await saveAuthSessionForUrl(apiUrl, { token, expiresAt, user, permissions, features })
           : await getSanitizedAuthForUrl(apiUrl);
         return { ok: true, data: auth };
       }
@@ -2740,7 +2790,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const auth = await saveAuthSessionForUrl(apiUrl, {
           token: res.data.token,
           expiresAt: res.data.expires_at || null,
-          user: res.data.user
+          user: res.data.user,
+          permissions: res.data.permissions || null,
+          features: res.data.features || null
         });
         return { ok: true, data: auth };
       }
@@ -2766,7 +2818,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           expiresAt: guard.ctx.session?.expiresAt || null,
           user: res.data.user
         });
-        return { ok: true, data: updatedAuth };
+        return {
+          ok: true,
+          data: {
+            ...updatedAuth,
+            revokedOtherSessions: Number(res.data?.revoked_other_sessions || 0)
+          }
+        };
+      }
+
+      case ACTIONS.ADMIN_GET_OVERVIEW: {
+        const guard = await ensureAdminAuth();
+        if (!guard.ok) return guard;
+        const res = await getAdminOverviewInDb(guard.ctx.apiUrl, guard.ctx.token);
+        return normalizeProtectedApiResponse(
+          guard.ctx.apiUrl,
+          res,
+          'Không thể tải thông tin quản trị quyền & chức năng từ DB.'
+        );
+      }
+
+      case ACTIONS.ADMIN_TOGGLE_FEATURE: {
+        const guard = await ensureAdminAuth();
+        if (!guard.ok) return guard;
+        const res = await toggleFeatureFlagInDb(guard.ctx.apiUrl, guard.ctx.token, payload.flagKey, {
+          defaultEnabled: payload.defaultEnabled,
+          roleCode: payload.roleCode || null,
+          enabled: payload.enabled
+        });
+        return normalizeProtectedApiResponse(
+          guard.ctx.apiUrl,
+          res,
+          'Không thể cập nhật trạng thái chức năng.'
+        );
       }
 
       case ACTIONS.AUTH_LOGOUT: {

@@ -61,7 +61,11 @@ export function createChapterLibraryView(ctx) {
       const c = info?.counts || {};
       const q = info?.quota || {};
       const auth = ctx.getState()?.auth;
-      const isAdminUnlimited = Boolean(q.adminBypass && auth?.user?.role === 'admin');
+      const role = String(auth?.user?.role || '').toLowerCase();
+      const isAdminUnlimited = Boolean(
+        (q.adminBypass && (auth?.isAdmin || role === 'admin' || role === 'super_admin')) ||
+          auth?.user?.plan_code === 'unlimited'
+      );
       const usedStories = Number(q.usedStories ?? c.stories ?? 0);
       const usedChapters = Number(q.usedChapters ?? c.chapters ?? 0);
       const maxStories = Number(q.maxStories ?? 5);
@@ -86,9 +90,10 @@ export function createChapterLibraryView(ctx) {
       const banner = $('libraryQuotaBanner');
       if (banner) {
         if (isAdminUnlimited) {
+          const titleRole = auth?.isSuperAdmin || role === 'super_admin' ? 'Super Admin' : 'Admin';
           ctx.setMsg(
             banner,
-            `👑 Tài khoản Admin (Toàn quyền): Không giới hạn số tên truyện & chapter trong DB (lịch tự dọn mặc định: ${
+            `👑 Tài khoản ${titleRole} (Toàn quyền): Không giới hạn số tên truyện & chapter trong DB (lịch tự dọn mặc định: ${
               retentionDays > 0 ? `${retentionDays} ngày` : 'tắt'
             }).`,
             'ok'
@@ -99,13 +104,13 @@ export function createChapterLibraryView(ctx) {
         ) {
           ctx.setMsg(
             banner,
-            `⚠️ Đã chạm hạn mức gói Tiêu chuẩn (${usedStories}/${maxStories} tên truyện, ${usedChapters}/${maxChapters} chapter, tự dọn sau ${retentionDays} ngày). Xóa bớt dữ liệu cũ hoặc nâng cấp gói Không giới hạn (Phase 3).`,
+            `⚠️ Đã chạm hạn mức gói Tiêu chuẩn (${usedStories}/${maxStories} tên truyện, ${usedChapters}/${maxChapters} chapter, tự dọn sau ${retentionDays} ngày). Xóa bớt dữ liệu cũ hoặc nâng cấp gói Không giới hạn.`,
             'error'
           );
         } else {
           ctx.setMsg(
             banner,
-            `📊 Gói Tiêu chuẩn: tối đa ${maxStories} tên truyện & ${maxChapters} chapter • Tự động dọn chapter cũ sau ${retentionDays} ngày (gói nâng cấp Phase 3 sẽ mở khóa Không giới hạn).`
+            `📊 Gói Tiêu chuẩn: tối đa ${maxStories} tên truyện & ${maxChapters} chapter • Tự động dọn chapter cũ sau ${retentionDays} ngày (gói nâng cấp sẽ mở khóa Không giới hạn).`
           );
         }
       }

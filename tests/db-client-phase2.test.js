@@ -57,8 +57,18 @@ test('Origin-scoped auth session helpers isolate Local vs Cloud origins and enfo
   const member = projectSanitizedAuth(activeRec, 'https://api.novellens.example');
   assert.equal(member.loggedIn, true);
   assert.equal(member.tier, 'member');
+  assert.equal(member.isAdmin, false);
+  assert.equal(member.isSuperAdmin, false);
   assert.equal(member.user.username, 'reader07');
   assert.equal('token' in member, false);
+
+  const superAdmin = projectSanitizedAuth(
+    { ...activeRec, user: { ...activeRec.user, role: 'super_admin' }, permissions: ['*'] },
+    'https://api.novellens.example'
+  );
+  assert.equal(superAdmin.isAdmin, true);
+  assert.equal(superAdmin.isSuperAdmin, true);
+  assert.equal('token' in superAdmin, false);
 
   // Adaptive Cloud vs Local timeout detection
   assert.equal(isLocalApiUrl('http://localhost:3845'), true);

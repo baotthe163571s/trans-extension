@@ -5,7 +5,6 @@
 import {
   ACTIONS,
   DEFAULT_CLOUD_DB_API_URL,
-  DEFAULT_LOCAL_DB_API_URL,
   DEFAULT_MODELS,
   SOURCE_LANGUAGES,
   STORAGE_KEYS,
@@ -367,11 +366,27 @@ function renderState() {
   if ($('chkMangaAutoTranslateGemini')) $('chkMangaAutoTranslateGemini').checked = Boolean(settings.mangaAutoTranslateGemini);
   if ($('chkMangaAutoDisableDomain')) $('chkMangaAutoDisableDomain').checked = settings.mangaAutoDisableOnDomainChange !== false;
   if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
+  const serverUrl = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
+  const serverHost = (() => {
+    try {
+      return new URL(serverUrl).host;
+    } catch {
+      return serverUrl;
+    }
+  })();
+  const isLocalServer = settings.dbPreset === 'local';
+  const serverSummaryText = `${isLocalServer ? 'Local' : 'Cloud'} • ${serverHost}`;
+
+  const isAdmin = Boolean(appState?.auth?.loggedIn && appState?.auth?.isAdmin);
+  $('btnOpenMangaServerOptions')?.classList.toggle('hidden', !isAdmin);
+  $('btnOpenNovelServerOptions')?.classList.toggle('hidden', !isAdmin);
+
   if ($('chkMangaDbSync')) $('chkMangaDbSync').checked = settings.dbSyncEnabled !== false;
   if ($('chkMangaAutoTrackHistory')) $('chkMangaAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
-  if ($('mangaDbPresetSelect')) $('mangaDbPresetSelect').value = settings.dbPreset === 'local' ? 'local' : 'cloud';
-  if ($('mangaDbApiUrlInput')) $('mangaDbApiUrlInput').value = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
-  if ($('mangaDbModePill')) $('mangaDbModePill').textContent = settings.dbPreset === 'local' ? 'Local DB' : 'Cloud DB';
+  if ($('mangaDbModePill')) $('mangaDbModePill').textContent = isLocalServer ? 'Local DB' : 'Cloud DB';
+  if ($('mangaDbServerSummary')) {
+    $('mangaDbServerSummary').textContent = isAdmin ? serverSummaryText : isLocalServer ? 'Chế độ Local DB' : 'Chế độ Cloud DB (Mặc định)';
+  }
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -393,9 +408,10 @@ function renderState() {
   $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
   if ($('chkDbSync')) $('chkDbSync').checked = settings.dbSyncEnabled !== false;
   if ($('chkAutoTrackHistory')) $('chkAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
-  if ($('dbPresetSelect')) $('dbPresetSelect').value = settings.dbPreset === 'local' ? 'local' : 'cloud';
-  if ($('dbApiUrlInput')) $('dbApiUrlInput').value = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
-  if ($('novelDbModePill')) $('novelDbModePill').textContent = settings.dbPreset === 'local' ? 'Local DB' : 'Cloud DB';
+  if ($('novelDbModePill')) $('novelDbModePill').textContent = isLocalServer ? 'Local DB' : 'Cloud DB';
+  if ($('novelDbServerSummary')) {
+    $('novelDbServerSummary').textContent = isAdmin ? serverSummaryText : isLocalServer ? 'Chế độ Local DB' : 'Chế độ Cloud DB (Mặc định)';
+  }
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -591,62 +607,14 @@ function wireEvents() {
     await sendBg(ACTIONS.SAVE_SETTINGS, { mangaTranslateSfx: Boolean(e.target.checked) });
   });
 
-  const testDbConnection = async (urlInputId, statusElId) => {
-    const dbApiUrl = $(urlInputId)?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
-    showInlineStatus($(statusElId), 'Đang kiểm tra kết nối MySQL Bridge Server...');
-    try {
-      const res = await sendBg(ACTIONS.DB_TEST_CONNECTION, { dbApiUrl });
-      const c = res?.counts || {};
-      const modeTag = res?.serverMode === 'cloud' ? 'Cloud' : 'Local';
-      const authHint = res?.authRequiredForWrite ? ' • Yêu cầu đăng nhập khi ghi' : '';
-      showInlineStatus(
-        $(statusElId),
-        `✓ [${modeTag}] Đã kết nối "${res?.database || 'novellens_db'}" (${c.chapters || 0} chap: ${c.manga || 0} tranh, ${c.novel || 0} chữ; ${c.users || 0} tài khoản${authHint}).`,
-        'ok'
-      );
-    } catch (err) {
-      showInlineStatus(
-        $(statusElId),
-        `${err.message} (Hãy chạy server/npm start hoặc kiểm tra địa chỉ máy chủ)`,
-        'error'
-      );
-    }
-  };
-
-  // Hybrid preset switcher helper (Cloud <-> Local)
-  const wirePresetPair = (selectId, urlInputId, pillId) => {
-    $(selectId)?.addEventListener('change', (e) => {
-      const mode = e.target.value;
-      const input = $(urlInputId);
-      if (pillId && $(pillId)) {
-        $(pillId).textContent = mode === 'local' ? 'Local DB' : 'Cloud DB';
-      }
-      if (!input) return;
-      if (mode === 'local') {
-        input.value = DEFAULT_LOCAL_DB_API_URL;
-      } else {
-        input.value = appState?.settings?.dbCloudUrl || DEFAULT_CLOUD_DB_API_URL;
-        input.focus();
-      }
-    });
-  };
-  wirePresetPair('mangaDbPresetSelect', 'mangaDbApiUrlInput', 'mangaDbModePill');
-  wirePresetPair('dbPresetSelect', 'dbApiUrlInput', 'novelDbModePill');
-
-  $('btnTestMangaDb')?.addEventListener('click', () =>
-    testDbConnection('mangaDbApiUrlInput', 'mangaDbStatus')
-  );
-  $('btnTestDb')?.addEventListener('click', () =>
-    testDbConnection('dbApiUrlInput', 'dbSettingsStatus')
-  );
+  $('btnOpenMangaServerOptions')?.addEventListener('click', () => openOptionsSection('server'));
+  $('btnOpenNovelServerOptions')?.addEventListener('click', () => openOptionsSection('server'));
 
   $('btnSaveMangaSettings')?.addEventListener('click', async () => {
     try {
       const gemUrl = $('mangaGemUrlInput').value.trim() || 'https://gemini.google.com/app';
       const openMode = $('mangaOpenModeSelect').value || 'popup';
       const resetEvery = Math.max(1, Math.min(20, Number($('mangaResetEveryInput').value) || 4));
-      const dbPreset = $('mangaDbPresetSelect')?.value === 'local' ? 'local' : 'cloud';
-      const dbApiUrl = $('mangaDbApiUrlInput')?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         mangaGemUrl: gemUrl,
         mangaOpenMode: openMode,
@@ -659,10 +627,7 @@ function wireEvents() {
         mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
         mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked,
         dbSyncEnabled: $('chkMangaDbSync') ? $('chkMangaDbSync').checked : true,
-        autoTrackReadHistory: $('chkMangaAutoTrackHistory') ? $('chkMangaAutoTrackHistory').checked : true,
-        dbPreset,
-        dbApiUrl,
-        ...(dbPreset === 'cloud' && /^https?:\/\//i.test(dbApiUrl) ? { dbCloudUrl: dbApiUrl } : {})
+        autoTrackReadHistory: $('chkMangaAutoTrackHistory') ? $('chkMangaAutoTrackHistory').checked : true
       });
       await loadState();
       showInlineStatus($('mangaSettingsStatus'), '✓ Đã lưu cài đặt Truyện Tranh!', 'ok');
@@ -1183,8 +1148,6 @@ function wireEvents() {
       const resetEvery = Math.max(1, Math.min(20, Number($('geminiResetEveryInput').value) || 3));
       const autoGemini = $('chkAutoTranslateGemini').checked;
       const autoApi = !autoGemini && $('chkAutoTranslateApi').checked;
-      const dbPreset = $('dbPresetSelect')?.value === 'local' ? 'local' : 'cloud';
-      const dbApiUrl = $('dbApiUrlInput')?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         geminiGemUrl: gemUrl,
         geminiOpenMode: openMode,
@@ -1199,9 +1162,6 @@ function wireEvents() {
         autoDisableOnDomainChange: $('chkAutoDisableDomain').checked,
         dbSyncEnabled: $('chkDbSync') ? $('chkDbSync').checked : true,
         autoTrackReadHistory: $('chkAutoTrackHistory') ? $('chkAutoTrackHistory').checked : true,
-        dbPreset,
-        dbApiUrl,
-        ...(dbPreset === 'cloud' && /^https?:\/\//i.test(dbApiUrl) ? { dbCloudUrl: dbApiUrl } : {}),
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,
@@ -1263,7 +1223,7 @@ function renderAccountBar(auth, settings, extensionEnabled) {
   } else {
     badge.textContent = '👤 Khách • Cache trình duyệt';
     badge.className = 'tier-badge guest';
-    badge.title = 'Đọc không cần tài khoản — lưu cache trình duyệt đủ tính năng như v2.1';
+    badge.title = 'Đọc không cần tài khoản — lưu cache trình duyệt đầy đủ tính năng';
     btnResume?.classList.add('hidden');
     btnLibrary?.classList.add('hidden');
     $('resumeDrawer')?.classList.add('hidden');
@@ -1274,14 +1234,22 @@ function renderAccountBar(auth, settings, extensionEnabled) {
   $('authGuestPane')?.classList.toggle('hidden', loggedIn);
   $('authMemberPane')?.classList.toggle('hidden', !loggedIn);
   if ($('authDrawerTitle')) {
-    $('authDrawerTitle').textContent = loggedIn ? '✨ Tài khoản Thành viên (Phase 2)' : '✨ Nâng cấp Thành viên (Phase 2)';
+    $('authDrawerTitle').textContent = loggedIn ? '✨ Tài khoản Thành viên' : '✨ Đăng nhập Thành viên';
   }
+  const isAdmin = Boolean(loggedIn && auth?.isAdmin);
+  $('btnOpenAccountOptionsGuest')?.classList.toggle('hidden', !isAdmin);
+  $('btnOpenServerOptionsMember')?.classList.toggle('hidden', !isAdmin);
   if ($('authOriginHint')) {
-    $('authOriginHint').textContent = `Máy chủ: ${auth?.serverOrigin || settings?.dbApiUrl || DEFAULT_CLOUD_DB_API_URL}`;
+    $('authOriginHint').textContent = isAdmin
+      ? `Máy chủ: ${auth?.serverOrigin || settings?.dbApiUrl || DEFAULT_CLOUD_DB_API_URL}`
+      : isCloud
+        ? 'Đồng bộ an toàn qua Cloud DB'
+        : 'Đồng bộ qua Local MySQL';
   }
   if (loggedIn && $('authMemberName')) {
     $('authMemberName').textContent = `${auth.user?.display_name || auth.user?.username} (@${auth.user?.username || ''})`;
-    $('authMemberMeta').textContent = `${auth.user?.email || ''} • ${isCloud ? 'Cloud DB' : 'Local DB'} (${auth.serverOrigin || ''})`;
+    const roleTag = auth.isSuperAdmin ? 'Super Admin' : auth.isAdmin ? 'Admin' : 'Thành viên';
+    $('authMemberMeta').textContent = `${auth.user?.email || ''} • ${roleTag} • ${isCloud ? 'Cloud DB' : 'Local DB'}`;
   }
 }
 
@@ -1395,7 +1363,8 @@ function wirePhase2PopupEvents() {
   $('btnOpenFullLibrary')?.addEventListener('click', () => openOptionsSection('library'));
   $('btnOpenFullHistory')?.addEventListener('click', () => openOptionsSection('history'));
   $('btnOpenAccountOptions')?.addEventListener('click', () => openOptionsSection('account'));
-  $('btnOpenAccountOptionsGuest')?.addEventListener('click', () => openOptionsSection('account'));
+  $('btnOpenServerOptionsMember')?.addEventListener('click', () => openOptionsSection('server'));
+  $('btnOpenAccountOptionsGuest')?.addEventListener('click', () => openOptionsSection('server'));
 
   // Auth Login / Register tab switch
   const setAuthTab = (mode) => {

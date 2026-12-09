@@ -39,6 +39,9 @@ export function parseSeedAdminArgs(argv = [], env = process.env) {
     .trim()
     .slice(0, 120);
 
+  const rawRole = String(args.role || env.ADMIN_ROLE || 'super_admin').trim().toLowerCase();
+  const role = rawRole === 'admin' ? 'admin' : 'super_admin';
+
   if (!/^[a-z0-9_.-]{3,64}$/.test(username)) {
     throw new Error('Username admin không hợp lệ (3–64 ký tự: chữ thường, số, _, ., -).');
   }
@@ -51,11 +54,11 @@ export function parseSeedAdminArgs(argv = [], env = process.env) {
     );
   }
 
-  return { username, email, password, displayName };
+  return { username, email, password, displayName, role };
 }
 
 async function main() {
-  const { username, email, password, displayName } = parseSeedAdminArgs(process.argv.slice(2), process.env);
+  const { username, email, password, displayName, role } = parseSeedAdminArgs(process.argv.slice(2), process.env);
   const passwordHash = hashPassword(password);
   const dbConfig = buildMysqlConfig(process.env, { includeDatabase: true });
   const pool = mysql.createPool(dbConfig);
@@ -71,24 +74,24 @@ async function main() {
       await pool.execute(
         `
         UPDATE users
-        SET username = ?, email = ?, password_hash = ?, display_name = ?, role = 'admin', is_active = 1, updated_at = NOW()
+        SET username = ?, email = ?, password_hash = ?, display_name = ?, role = ?, plan_code = 'unlimited', is_active = 1, failed_login_attempts = 0, locked_until = NULL, updated_at = NOW()
         WHERE id = ?
         `,
-        [username, email, passwordHash, displayName, existing.id]
+        [username, email, passwordHash, displayName, role, existing.id]
       );
       console.log(
-        `✓ Đã cập nhật & nâng cấp tài khoản #${existing.id} (${username} / ${email}) lên quyền ADMIN (toàn quyền).`
+        `✓ Đã cập nhật & nâng cấp tài khoản #${existing.id} (${username} / ${email}) lên quyền ${role.toUpperCase()} (toàn quyền).`
       );
     } else {
       const [result] = await pool.execute(
         `
-        INSERT INTO users (username, email, password_hash, display_name, role, is_active)
-        VALUES (?, ?, ?, ?, 'admin', 1)
+        INSERT INTO users (username, email, password_hash, display_name, role, plan_code, is_active)
+        VALUES (?, ?, ?, ?, ?, 'unlimited', 1)
         `,
-        [username, email, passwordHash, displayName]
+        [username, email, passwordHash, displayName, role]
       );
       console.log(
-        `✓ Đã tạo mới tài khoản ADMIN #${result.insertId}: username="${username}", email="${email}", display_name="${displayName}", role="admin".`
+        `✓ Đã tạo mới tài khoản ${role.toUpperCase()} #${result.insertId}: username="${username}", email="${email}", display_name="${displayName}", role="${role}".`
       );
     }
   } finally {

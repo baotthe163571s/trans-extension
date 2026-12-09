@@ -27,7 +27,75 @@ export function prepareSchemaSql(rawSql, databaseName = DEFAULT_DB_NAME) {
 }
 
 /**
- * Executes database/schema.sql idempotently against the configured MySQL/TiDB server.
+ * Safely migrates pre-existing `users` tables (e.g., on live TiDB Cloud / local MySQL)
+ * from legacy ENUM('user','admin') to RBAC VARCHAR(32) + lockout & storage plan columns.
+ */
+export async function migrateExistingUsersTable(conn, databaseName = DEFAULT_DB_NAME) {
+  const safeDbName = /^[A-Za-z0-9_]{1,64}$/.test(String(databaseName || '').trim())
+    ? String(databaseName).trim()
+    : DEFAULT_DB_NAME;
+
+  const [cols] = await conn.execute(
+    `
+    SELECT COLUMN_NAME, DATA_TYPE
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users'
+    `,
+    [safeDbName]
+  );
+  if (!Array.isArray(cols) || cols.length === 0) return { migrated: false };
+
+  const colMap = new Map(cols.map((c) => [String(c.COLUMN_NAME).toLowerCase(), String(c.DATA_TYPE).toLowerCase()]));
+  const applied = [];
+
+  if (colMap.get('role') === 'enum') {
+    await conn.query(`ALTER TABLE \`${safeDbName}\`.\`users\` MODIFY COLUMN \`role\` VARCHAR(32) NOT NULL DEFAULT 'user'`);
+    applied.push('role_varchar');
+  }
+  if (!colMap.has('plan_code')) {
+    await conn.query(
+      `ALTER TABLE \`${safeDbName}\`.\`users\` ADD COLUMN \`plan_code\` VARCHAR(32) NOT NULL DEFAULT 'standard' AFTER \`role\``
+    );
+    applied.push('plan_code');
+  }
+  if (!colMap.has('failed_login_attempts')) {
+    await conn.query(
+      `ALTER TABLE \`${safeDbName}\`.\`users\` ADD COLUMN \`failed_login_attempts\` INT UNSIGNED NOT NULL DEFAULT 0 AFTER \`is_active\``
+    );
+    applied.push('failed_login_attempts');
+  }
+  if (!colMap.has('locked_until')) {
+    await conn.query(
+      `ALTER TABLE \`${safeDbName}\`.\`users\` ADD COLUMN \`locked_until\` DATETIME NULL AFTER \`failed_login_attempts\``
+    );
+    applied.push('locked_until');
+  }
+
+  // Upgrade the single initial root 'admin' account to 'super_admin' if no super_admin exists yet
+  const [superRows] = await conn.query(
+    `SELECT COUNT(*) AS total FROM \`${safeDbName}\`.\`users\` WHERE role = 'super_admin' AND is_active = 1`
+  );
+  if (Number(superRows?.[0]?.total || 0) === 0) {
+    const [res] = await conn.query(
+      `
+      UPDATE \`${safeDbName}\`.\`users\`
+      SET role = 'super_admin', plan_code = 'unlimited', updated_at = NOW()
+      WHERE role = 'admin' AND is_active = 1
+      ORDER BY id ASC
+      LIMIT 1
+      `
+    );
+    if (Number(res?.affectedRows || 0) > 0) {
+      applied.push('promote_root_super_admin');
+    }
+  }
+
+  return { migrated: applied.length > 0, applied };
+}
+
+/**
+ * Executes database/schema.sql idempotently against the configured MySQL/TiDB server
+ * and upgrades pre-existing `users` tables safely.
  */
 export async function initDatabaseSchema({
   env = process.env,
@@ -48,7 +116,10 @@ export async function initDatabaseSchema({
   const conn = await mysqlModule.createConnection(connConfig);
 
   try {
+    // Migrate pre-existing `users` table columns first if database/table already exists (zero-error live upgrade)
+    await migrateExistingUsersTable(conn, targetDb).catch(() => {});
     await conn.query(sql);
+    await migrateExistingUsersTable(conn, targetDb);
     return { database: targetDb };
   } finally {
     await conn.end();
@@ -56,9 +127,9 @@ export async function initDatabaseSchema({
 }
 
 /**
- * Idempotently creates (or promotes) the initial Admin account during Cloud startup
+ * Idempotently creates (or promotes) the initial Super Admin / Admin account during Cloud startup
  * when AUTO_SEED_ADMIN=true and ADMIN_PASSWORD is provided.
- * If the account already exists with role='admin', its existing password is preserved
+ * If the account already exists with target role, its existing password is preserved
  * so user password changes are never overwritten on container restarts.
  */
 export async function ensureSeedAdmin(pool, env = process.env) {
@@ -73,6 +144,8 @@ export async function ensureSeedAdmin(pool, env = process.env) {
   const username = String(env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
   const email = String(env.ADMIN_EMAIL || 'admin@novellens.local').trim().toLowerCase();
   const displayName = String(env.ADMIN_DISPLAY_NAME || 'Super Admin').trim().slice(0, 120) || 'Super Admin';
+  const rawRole = String(env.ADMIN_ROLE || 'super_admin').trim().toLowerCase();
+  const targetRole = rawRole === 'admin' ? 'admin' : 'super_admin';
 
   if (!/^[a-z0-9_.-]{3,64}$/.test(username)) {
     throw new Error('ADMIN_USERNAME không hợp lệ (3–64 ký tự: chữ thường, số, _, ., -).');
@@ -88,24 +161,26 @@ export async function ensureSeedAdmin(pool, env = process.env) {
 
   if (existingRows.length > 0) {
     const existing = existingRows[0];
-    if (existing.role === 'admin' && Number(existing.is_active) === 1) {
-      return { action: 'exists', id: existing.id, username: existing.username, email: existing.email };
+    const alreadyPrivileged =
+      (existing.role === 'super_admin' || existing.role === targetRole) && Number(existing.is_active) === 1;
+    if (alreadyPrivileged) {
+      return { action: 'exists', id: existing.id, username: existing.username, email: existing.email, role: existing.role };
     }
     await pool.execute(
-      `UPDATE users SET role = 'admin', is_active = 1, updated_at = NOW() WHERE id = ?`,
-      [existing.id]
+      `UPDATE users SET role = ?, plan_code = 'unlimited', is_active = 1, updated_at = NOW() WHERE id = ?`,
+      [targetRole, existing.id]
     );
-    return { action: 'promoted', id: existing.id, username: existing.username, email: existing.email };
+    return { action: 'promoted', id: existing.id, username: existing.username, email: existing.email, role: targetRole };
   }
 
   const passwordHash = hashPassword(password);
   const [result] = await pool.execute(
     `
-    INSERT INTO users (username, email, password_hash, display_name, role, is_active)
-    VALUES (?, ?, ?, ?, 'admin', 1)
+    INSERT INTO users (username, email, password_hash, display_name, role, plan_code, is_active)
+    VALUES (?, ?, ?, ?, ?, 'unlimited', 1)
     `,
-    [username, email, passwordHash, displayName]
+    [username, email, passwordHash, displayName, targetRole]
   );
 
-  return { action: 'created', id: result.insertId, username, email };
+  return { action: 'created', id: result.insertId, username, email, role: targetRole };
 }

@@ -4,6 +4,7 @@
 
 import { ACTIONS, STORAGE_KEYS } from '../shared/constants.js';
 import { createAccountView } from './account-view.js';
+import { createServerView } from './server-view.js';
 import { createHistoryView } from './history-view.js';
 import { createChapterLibraryView } from './chapter-library-view.js';
 
@@ -117,6 +118,12 @@ function renderSidebarAuthBadges() {
   if ($('navAccountTag')) {
     $('navAccountTag').textContent = loggedIn ? `@${state.auth.user?.username || 'member'}` : 'Khách';
     $('navAccountTag').className = `nav-tag ${loggedIn ? 'unlocked' : ''}`;
+  }
+
+  const isAdmin = Boolean(loggedIn && state?.auth?.isAdmin);
+  $('navAdminGroup')?.classList.toggle('hidden', !isAdmin);
+  if ($('navServerRoleTag')) {
+    $('navServerRoleTag').textContent = state?.auth?.isSuperAdmin ? 'Super Admin' : 'Admin';
   }
 }
 
@@ -242,11 +249,12 @@ function collectEditorNovel() {
 }
 
 let accountView;
+let serverView;
 let historyView;
 let libraryView;
 
 function navigateTo(sectionName, { updateHash = true } = {}) {
-  const valid = ['profiles', 'library', 'history', 'account'];
+  const valid = ['profiles', 'library', 'history', 'account', 'server'];
   activeSection = valid.includes(sectionName) ? sectionName : 'profiles';
 
   document.querySelectorAll('.dash-nav-btn').forEach((btn) => {
@@ -262,6 +270,7 @@ function navigateTo(sectionName, { updateHash = true } = {}) {
   }
 
   if (activeSection === 'account') accountView?.activate();
+  if (activeSection === 'server') serverView?.activate();
   if (activeSection === 'history') historyView?.activate();
   if (activeSection === 'library') libraryView?.activate();
 }
@@ -286,11 +295,13 @@ async function loadAll(preferredId = null) {
   selectNovel(targetId);
 
   accountView?.render();
+  serverView?.render();
   historyView?.render();
   libraryView?.render();
 
   if (activeSection === 'library') libraryView?.activate();
   if (activeSection === 'history') historyView?.activate();
+  if (activeSection === 'server') serverView?.activate();
 }
 
 const sharedCtx = {
@@ -306,6 +317,7 @@ const sharedCtx = {
 };
 
 accountView = createAccountView(sharedCtx);
+serverView = createServerView(sharedCtx);
 historyView = createHistoryView(sharedCtx);
 libraryView = createChapterLibraryView(sharedCtx);
 
@@ -429,6 +441,7 @@ function wireEvents() {
   });
 
   accountView.wire();
+  serverView.wire();
   historyView.wire();
   libraryView.wire();
 

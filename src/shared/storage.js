@@ -189,6 +189,15 @@ export function isAuthSessionRecordValid(record, now = Date.now()) {
   return true;
 }
 
+export function isAdminRoleClient(role) {
+  const r = String(role || '').trim().toLowerCase();
+  return r === 'admin' || r === 'super_admin';
+}
+
+export function isSuperAdminRoleClient(role) {
+  return String(role || '').trim().toLowerCase() === 'super_admin';
+}
+
 /**
  * Pure projection helper that strips Bearer token before sharing auth state with UI/Content scripts.
  */
@@ -197,23 +206,33 @@ export function projectSanitizedAuth(record, serverOrigin, now = Date.now()) {
     return {
       loggedIn: false,
       tier: 'guest',
+      isAdmin: false,
+      isSuperAdmin: false,
       user: null,
+      permissions: [],
+      features: {},
       serverOrigin
     };
   }
   const u = record.user || null;
+  const role = u?.role || 'user';
   return {
     loggedIn: true,
     tier: 'member',
+    isAdmin: isAdminRoleClient(role),
+    isSuperAdmin: isSuperAdminRoleClient(role),
     user: u
       ? {
           id: u.id,
           username: u.username,
           email: u.email,
           display_name: u.display_name || u.username,
-          role: u.role || 'user'
+          role,
+          plan_code: u.plan_code || 'standard'
         }
       : null,
+    permissions: Array.isArray(record.permissions) ? [...record.permissions] : [],
+    features: record.features && typeof record.features === 'object' ? { ...record.features } : {},
     expiresAt: record.expiresAt || null,
     serverOrigin
   };
@@ -243,10 +262,14 @@ export async function getSanitizedAuthForUrl(apiBaseUrl) {
   return projectSanitizedAuth(all[origin] || null, origin);
 }
 
-export async function saveAuthSessionForUrl(apiBaseUrl, { token, expiresAt = null, user = null }) {
+export async function saveAuthSessionForUrl(
+  apiBaseUrl,
+  { token, expiresAt = null, user = null, permissions = null, features = null }
+) {
   const origin = normalizeOriginKey(apiBaseUrl);
   const area = getStorageArea();
   const all = await getAllAuthSessions();
+  const prev = all[origin] || {};
   all[origin] = {
     token: String(token || '').trim(),
     expiresAt: expiresAt || null,
@@ -256,9 +279,17 @@ export async function saveAuthSessionForUrl(apiBaseUrl, { token, expiresAt = nul
           username: user.username,
           email: user.email,
           display_name: user.display_name || user.username,
-          role: user.role || 'user'
+          role: user.role || 'user',
+          plan_code: user.plan_code || 'standard'
         }
       : null,
+    permissions: Array.isArray(permissions) ? permissions : Array.isArray(prev.permissions) ? prev.permissions : [],
+    features:
+      features && typeof features === 'object'
+        ? features
+        : prev.features && typeof prev.features === 'object'
+          ? prev.features
+          : {},
     updatedAt: Date.now()
   };
   await area.set({ [STORAGE_KEYS.AUTH_SESSIONS]: all });

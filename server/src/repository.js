@@ -3,6 +3,13 @@
  * All queries strictly use parameterized placeholders (?) to prevent SQL injection.
  */
 
+import {
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_ROLE_PERMISSIONS,
+  resolveEffectiveFeatures,
+  sanitizeUserForApi
+} from './rbac.js';
+
 const CHAPTER_SORT_SQL = {
   saved_desc: 'saved_at DESC, id DESC',
   updated_desc: 'updated_at DESC, id DESC',
@@ -330,8 +337,8 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
     async createUser({ username, email, passwordHash, displayName = null }) {
       const [result] = await pool.execute(
         `
-        INSERT INTO users (username, email, password_hash, display_name)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO users (username, email, password_hash, display_name, role, plan_code)
+        VALUES (?, ?, ?, ?, 'user', 'standard')
         `,
         [username, email, passwordHash, displayName || username]
       );
@@ -340,14 +347,18 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         username,
         email,
         display_name: displayName || username,
-        role: 'user'
+        role: 'user',
+        plan_code: 'standard',
+        is_active: 1
       };
     },
 
     async findUserByIdentifier(identifier) {
       const [rows] = await pool.execute(
         `
-        SELECT id, username, email, password_hash, display_name, avatar_url, role, is_active, last_login_at, created_at
+        SELECT id, username, email, password_hash, display_name, avatar_url,
+               role, plan_code, is_active, failed_login_attempts, locked_until,
+               last_login_at, created_at
         FROM users
         WHERE username = ? OR email = ?
         LIMIT 1
@@ -360,7 +371,9 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
     async findUserById(userId) {
       const [rows] = await pool.execute(
         `
-        SELECT id, username, email, password_hash, display_name, avatar_url, role, is_active, last_login_at, created_at
+        SELECT id, username, email, password_hash, display_name, avatar_url,
+               role, plan_code, is_active, failed_login_attempts, locked_until,
+               last_login_at, created_at
         FROM users
         WHERE id = ?
         LIMIT 1
@@ -376,26 +389,45 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         [displayName, userId]
       );
       const u = await this.findUserById(userId);
-      if (!u) return null;
-      return {
-        id: u.id,
-        username: u.username,
-        email: u.email,
-        display_name: u.display_name,
-        avatar_url: u.avatar_url,
-        role: u.role
-      };
+      return sanitizeUserForApi(u);
     },
 
     async updateUserPassword(userId, passwordHash) {
       await pool.execute(
-        'UPDATE users SET password_hash = ?, updated_at = NOW() WHERE id = ?',
+        'UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL, updated_at = NOW() WHERE id = ?',
         [passwordHash, userId]
       );
     },
 
+    async recordFailedLoginAttempt(userId, { maxAttempts = 5, lockMinutes = 15 } = {}) {
+      const u = await this.findUserById(userId);
+      if (!u) return { attempts: 0, lockedUntil: null };
+      const nextAttempts = Number(u.failed_login_attempts || 0) + 1;
+      const shouldLock = nextAttempts >= maxAttempts;
+      if (shouldLock) {
+        await pool.execute(
+          'UPDATE users SET failed_login_attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL ? MINUTE), updated_at = NOW() WHERE id = ?',
+          [nextAttempts, lockMinutes, userId]
+        );
+        const refreshed = await this.findUserById(userId);
+        return { attempts: nextAttempts, lockedUntil: refreshed?.locked_until || null };
+      }
+      await pool.execute(
+        'UPDATE users SET failed_login_attempts = ?, updated_at = NOW() WHERE id = ?',
+        [nextAttempts, userId]
+      );
+      return { attempts: nextAttempts, lockedUntil: null };
+    },
+
+    async resetFailedLoginAttempts(userId) {
+      await pool.execute(
+        'UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
+        [userId]
+      );
+    },
+
     async touchUserLastLogin(userId) {
-      await pool.execute('UPDATE users SET last_login_at = NOW() WHERE id = ?', [userId]);
+      await pool.execute('UPDATE users SET last_login_at = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [userId]);
     },
 
     async createSession({ userId, tokenHash, deviceInfo = null, expiresAt }) {
@@ -411,7 +443,8 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
     async findUserBySessionTokenHash(tokenHash) {
       const [rows] = await pool.execute(
         `
-        SELECT u.id, u.username, u.email, u.display_name, u.avatar_url, u.role, u.is_active
+        SELECT u.id, u.username, u.email, u.display_name, u.avatar_url,
+               u.role, u.plan_code, u.is_active, u.last_login_at, u.created_at
         FROM user_sessions s
         INNER JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.expires_at > NOW() AND u.is_active = 1
@@ -419,7 +452,7 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         `,
         [tokenHash]
       );
-      return rows[0] || null;
+      return rows[0] ? sanitizeUserForApi(rows[0]) : null;
     },
 
     async deleteSessionByTokenHash(tokenHash) {
@@ -428,6 +461,14 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         [tokenHash]
       );
       return Number(result.affectedRows || 0) > 0;
+    },
+
+    async deleteOtherSessionsForUser(userId, keepTokenHash) {
+      const [result] = await pool.execute(
+        'DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?',
+        [userId, keepTokenHash]
+      );
+      return Number(result.affectedRows || 0);
     },
 
     async deleteAllSessionsForUser(userId) {
@@ -596,6 +637,299 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         [id, userId]
       );
       return Number(result.affectedRows || 0) > 0;
+    },
+
+    // =========================================================================
+    // RBAC, 3-Layer Tool Feature Flags, Admin User Governance & Audit Logs
+    // =========================================================================
+
+    async getPermissionsForRole(roleCode) {
+      const code = String(roleCode || 'user').trim().toLowerCase();
+      try {
+        const [rows] = await pool.execute(
+          'SELECT permission_code FROM role_permissions WHERE role_code = ?',
+          [code]
+        );
+        if (rows.length > 0) {
+          return rows.map((r) => r.permission_code);
+        }
+      } catch {
+        // Fallback if RBAC table is not yet initialized in an older DB
+      }
+      return [...(DEFAULT_ROLE_PERMISSIONS[code] || DEFAULT_ROLE_PERMISSIONS.user)];
+    },
+
+    async listFeatureFlags() {
+      try {
+        const [rows] = await pool.query(
+          'SELECT flag_key, label, category, description, default_enabled, updated_at FROM feature_flags ORDER BY category ASC, flag_key ASC'
+        );
+        if (rows.length > 0) {
+          return rows.map((r) => ({ ...r, default_enabled: Number(r.default_enabled) ? 1 : 0 }));
+        }
+      } catch {
+        // Fallback to catalog defaults
+      }
+      return DEFAULT_FEATURE_FLAGS.map((f) => ({ ...f }));
+    },
+
+    async listRoleFeatureFlags(roleCode = null) {
+      try {
+        if (roleCode) {
+          const [rows] = await pool.execute(
+            'SELECT role_code, flag_key, enabled, updated_at FROM role_feature_flags WHERE role_code = ?',
+            [roleCode]
+          );
+          return rows;
+        }
+        const [rows] = await pool.query(
+          'SELECT role_code, flag_key, enabled, updated_at FROM role_feature_flags'
+        );
+        return rows;
+      } catch {
+        return [];
+      }
+    },
+
+    async listUserFeatureOverrides(userId) {
+      try {
+        const [rows] = await pool.execute(
+          'SELECT user_id, flag_key, enabled, reason, expires_at, updated_by, updated_at FROM user_feature_overrides WHERE user_id = ?',
+          [userId]
+        );
+        return rows;
+      } catch {
+        return [];
+      }
+    },
+
+    async resolveUserEntitlements(user) {
+      const role = String(user?.role || 'user').trim().toLowerCase();
+      const [permissions, globalFlags, roleFlags, userOverrides] = await Promise.all([
+        this.getPermissionsForRole(role),
+        this.listFeatureFlags(),
+        this.listRoleFeatureFlags(role),
+        user?.id ? this.listUserFeatureOverrides(user.id) : Promise.resolve([])
+      ]);
+      const features = resolveEffectiveFeatures({
+        role,
+        permissions,
+        globalFlags,
+        roleFlags,
+        userOverrides
+      });
+      return { role, permissions, features };
+    },
+
+    async listRolesWithPermissions() {
+      const [rolesRows] = await pool.query(
+        'SELECT code, name, description, priority, is_system, created_at FROM roles ORDER BY priority DESC, code ASC'
+      );
+      const [rpRows] = await pool.query('SELECT role_code, permission_code FROM role_permissions');
+      const [rfRows] = await pool.query('SELECT role_code, flag_key, enabled FROM role_feature_flags');
+
+      const permMap = new Map();
+      for (const r of rpRows) {
+        if (!permMap.has(r.role_code)) permMap.set(r.role_code, []);
+        permMap.get(r.role_code).push(r.permission_code);
+      }
+      const flagMap = new Map();
+      for (const r of rfRows) {
+        if (!flagMap.has(r.role_code)) flagMap.set(r.role_code, {});
+        flagMap.get(r.role_code)[r.flag_key] = Boolean(Number(r.enabled));
+      }
+
+      return rolesRows.map((role) => ({
+        ...role,
+        priority: Number(role.priority || 0),
+        is_system: Number(role.is_system) ? 1 : 0,
+        permissions: permMap.get(role.code) || [],
+        feature_overrides: flagMap.get(role.code) || {}
+      }));
+    },
+
+    async updateFeatureFlagDefault(flagKey, enabled) {
+      const [res] = await pool.execute(
+        'UPDATE feature_flags SET default_enabled = ?, updated_at = NOW() WHERE flag_key = ?',
+        [enabled ? 1 : 0, flagKey]
+      );
+      return Number(res.affectedRows || 0) > 0;
+    },
+
+    async setRoleFeatureFlag(roleCode, flagKey, enabled) {
+      await pool.execute(
+        `
+        INSERT INTO role_feature_flags (role_code, flag_key, enabled, updated_at)
+        VALUES (?, ?, ?, NOW())
+        ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), updated_at = NOW()
+        `,
+        [roleCode, flagKey, enabled ? 1 : 0]
+      );
+      return true;
+    },
+
+    async setUserFeatureOverride({ userId, flagKey, enabled, reason = null, expiresAt = null, updatedBy = null }) {
+      await pool.execute(
+        `
+        INSERT INTO user_feature_overrides (user_id, flag_key, enabled, reason, expires_at, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, NOW())
+        ON DUPLICATE KEY UPDATE
+          enabled = VALUES(enabled),
+          reason = VALUES(reason),
+          expires_at = VALUES(expires_at),
+          updated_by = VALUES(updated_by),
+          updated_at = NOW()
+        `,
+        [userId, flagKey, enabled ? 1 : 0, reason, expiresAt, updatedBy]
+      );
+      return true;
+    },
+
+    async clearUserFeatureOverride(userId, flagKey) {
+      const [res] = await pool.execute(
+        'DELETE FROM user_feature_overrides WHERE user_id = ? AND flag_key = ?',
+        [userId, flagKey]
+      );
+      return Number(res.affectedRows || 0) > 0;
+    },
+
+    async countActiveSuperAdmins() {
+      const [rows] = await pool.query(
+        "SELECT COUNT(*) AS total FROM users WHERE role = 'super_admin' AND is_active = 1"
+      );
+      return Number(rows[0]?.total || 0);
+    },
+
+    async listUsersForAdmin({ q = '', role = '', isActive = null, limit = 50, offset = 0 } = {}) {
+      const where = [];
+      const params = [];
+      if (q) {
+        where.push('(username LIKE ? OR email LIKE ? OR display_name LIKE ?)');
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      }
+      if (role) {
+        where.push('role = ?');
+        params.push(role);
+      }
+      if (isActive !== null && isActive !== undefined && isActive !== '') {
+        where.push('is_active = ?');
+        params.push(Number(isActive) ? 1 : 0);
+      }
+      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+
+      const [countRows] = await pool.query(`SELECT COUNT(*) AS total FROM users ${whereSql}`, params);
+      const [rows] = await pool.query(
+        `
+        SELECT id, username, email, display_name, avatar_url, role, plan_code,
+               is_active, failed_login_attempts, locked_until, last_login_at, created_at
+        FROM users
+        ${whereSql}
+        ORDER BY id DESC
+        LIMIT ? OFFSET ?
+        `,
+        [...params, safeLimit, safeOffset]
+      );
+
+      return {
+        total: Number(countRows[0]?.total || 0),
+        users: rows.map((u) => ({
+          ...sanitizeUserForApi(u),
+          is_locked: Boolean(u.locked_until && Date.parse(u.locked_until) > Date.now()),
+          locked_until: u.locked_until || null
+        }))
+      };
+    },
+
+    async adminUpdateUser(userId, { role, isActive, planCode, unlock = false } = {}) {
+      const sets = [];
+      const params = [];
+      if (role !== undefined) {
+        sets.push('role = ?');
+        params.push(role);
+      }
+      if (isActive !== undefined) {
+        sets.push('is_active = ?');
+        params.push(isActive ? 1 : 0);
+      }
+      if (planCode !== undefined) {
+        sets.push('plan_code = ?');
+        params.push(planCode);
+      }
+      if (unlock) {
+        sets.push('failed_login_attempts = 0, locked_until = NULL');
+      }
+      if (sets.length > 0) {
+        sets.push('updated_at = NOW()');
+        params.push(userId);
+        await pool.execute(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+      }
+      const updated = await this.findUserById(userId);
+      return sanitizeUserForApi(updated);
+    },
+
+    async createAuditLog({
+      actorUserId = null,
+      action,
+      targetType,
+      targetId = null,
+      beforeObj = null,
+      afterObj = null,
+      ipAddress = null
+    }) {
+      try {
+        await pool.execute(
+          `
+          INSERT INTO admin_audit_logs
+            (actor_user_id, action, target_type, target_id, before_json, after_json, ip_address)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          `,
+          [
+            actorUserId,
+            String(action || '').slice(0, 80),
+            String(targetType || '').slice(0, 40),
+            targetId !== null && targetId !== undefined ? String(targetId).slice(0, 80) : null,
+            beforeObj !== null && beforeObj !== undefined ? JSON.stringify(beforeObj) : null,
+            afterObj !== null && afterObj !== undefined ? JSON.stringify(afterObj) : null,
+            ipAddress ? String(ipAddress).slice(0, 64) : null
+          ]
+        );
+      } catch {
+        // Never crash primary request if audit table is unavailable on legacy DB
+      }
+    },
+
+    async listAuditLogs({ action = '', targetType = '', limit = 50, offset = 0 } = {}) {
+      const where = [];
+      const params = [];
+      if (action) {
+        where.push('a.action = ?');
+        params.push(action);
+      }
+      if (targetType) {
+        where.push('a.target_type = ?');
+        params.push(targetType);
+      }
+      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+
+      const [countRows] = await pool.query(`SELECT COUNT(*) AS total FROM admin_audit_logs a ${whereSql}`, params);
+      const [rows] = await pool.query(
+        `
+        SELECT a.id, a.actor_user_id, u.username AS actor_username, a.action,
+               a.target_type, a.target_id, a.before_json, a.after_json,
+               a.ip_address, a.created_at
+        FROM admin_audit_logs a
+        LEFT JOIN users u ON u.id = a.actor_user_id
+        ${whereSql}
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT ? OFFSET ?
+        `,
+        [...params, safeLimit, safeOffset]
+      );
+      return { total: Number(countRows[0]?.total || 0), logs: rows };
     }
   };
 }

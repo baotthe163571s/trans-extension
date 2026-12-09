@@ -1,11 +1,22 @@
 /**
- * NovelLens AI Phase 2 — Options Dashboard: Account & Hybrid Server View (#account).
- * Cleanly separates Guest Tier (browser cache only) from Member Tier (MySQL DB + Reading History).
+ * NovelLens AI — Options Dashboard: Account & Personal Sync Preferences View (#account).
+ * Strictly separated from Admin-only Server Configuration (#server).
  */
 
-import { ACTIONS, DEFAULT_CLOUD_DB_API_URL, DEFAULT_LOCAL_DB_API_URL } from '../shared/constants.js';
+import { ACTIONS } from '../shared/constants.js';
 
 const $ = (id) => document.getElementById(id);
+
+function formatRoleName(role) {
+  const map = {
+    super_admin: 'Super Admin (Toàn quyền tối cao)',
+    admin: 'Admin (Quản trị viên)',
+    moderator: 'Moderator (Điều hành viên)',
+    vip: 'Thành viên VIP',
+    user: 'Thành viên'
+  };
+  return map[String(role || 'user').toLowerCase()] || role;
+}
 
 export function createAccountView(ctx) {
   let activeAuthMode = 'login';
@@ -16,14 +27,10 @@ export function createAccountView(ctx) {
 
   function render() {
     const state = ctx.getState();
-    const auth = state?.auth || { loggedIn: false, tier: 'guest', user: null, serverOrigin: DEFAULT_CLOUD_DB_API_URL };
+    const auth = state?.auth || { loggedIn: false, tier: 'guest', user: null, isAdmin: false };
     const settings = state?.settings || {};
     const loggedIn = Boolean(auth.loggedIn);
 
-    // Hybrid Server settings form
-    const preset = settings.dbPreset === 'local' ? 'local' : 'cloud';
-    if ($('optDbPreset')) $('optDbPreset').value = preset;
-    if ($('optDbApiUrl')) $('optDbApiUrl').value = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
     if ($('optDbSyncEnabled')) $('optDbSyncEnabled').checked = settings.dbSyncEnabled !== false;
     if ($('optAutoTrackHistory')) $('optAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
 
@@ -31,13 +38,14 @@ export function createAccountView(ctx) {
     $('accountGuestCard')?.classList.toggle('hidden', loggedIn);
     $('accountMemberCard')?.classList.toggle('hidden', !loggedIn);
 
+    const preset = settings.dbPreset === 'local' ? 'local' : 'cloud';
     if ($('accountActiveOriginBadge')) {
-      $('accountActiveOriginBadge').textContent = `${preset === 'cloud' ? 'Cloud' : 'Local'} • ${auth.serverOrigin || settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL}`;
+      $('accountActiveOriginBadge').textContent = preset === 'cloud' ? 'Cloud DB' : 'Local DB';
     }
 
     if (loggedIn && auth.user) {
       $('memberDisplayNameHeader').textContent = auth.user.display_name || auth.user.username;
-      $('memberUsernameMeta').textContent = `@${auth.user.username} • ${auth.user.email} • Quyền: ${auth.user.role || 'user'}`;
+      $('memberUsernameMeta').textContent = `@${auth.user.username} • ${auth.user.email} • Quyền: ${formatRoleName(auth.user.role)}`;
       $('editProfileDisplayName').value = auth.user.display_name || '';
       if ($('memberSessionExpires')) {
         $('memberSessionExpires').textContent = auth.expiresAt
@@ -56,70 +64,20 @@ export function createAccountView(ctx) {
     setStatus('accountAuthMsg', '');
   }
 
-  async function testServerHealth() {
-    const dbApiUrl = $('optDbApiUrl')?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
-    setStatus('optServerMsg', 'Đang kiểm tra kết nối MySQL Bridge Server...');
-    try {
-      const info = await ctx.sendBg(ACTIONS.DB_TEST_CONNECTION, { dbApiUrl });
-      const c = info?.counts || {};
-      const modeLabel = info?.serverMode === 'cloud' ? 'Cloud / VPS' : 'Local MySQL';
-      const writeAuth = info?.authRequiredForWrite ? 'Bắt buộc đăng nhập khi ghi' : 'Ghi mở (Local)';
-      setStatus(
-        'optServerMsg',
-        `✓ [${modeLabel} • API v${info?.apiVersion || '2.0'}] Kết nối "${info?.database || 'novellens_db'}" thành công! ` +
-          `${c.chapters || 0} chap (${c.manga || 0} tranh, ${c.novel || 0} chữ) • ${c.users || 0} tài khoản • ${c.readHistory || 0} lịch sử đọc • ${writeAuth}.`,
-        'ok'
-      );
-    } catch (err) {
-      setStatus('optServerMsg', err.message, 'error');
-    }
-  }
-
   function wire() {
     $('optAuthTabLogin')?.addEventListener('click', () => setAuthMode('login'));
     $('optAuthTabRegister')?.addEventListener('click', () => setAuthMode('register'));
 
-    $('optDbPreset')?.addEventListener('change', (e) => {
-      const state = ctx.getState();
-      if (e.target.value === 'local') {
-        $('optDbApiUrl').value = DEFAULT_LOCAL_DB_API_URL;
-      } else {
-        $('optDbApiUrl').value = state?.settings?.dbCloudUrl || DEFAULT_CLOUD_DB_API_URL;
-        $('optDbApiUrl').focus();
-      }
-    });
-
-    $('btnOptTestServer')?.addEventListener('click', testServerHealth);
-
-    $('btnOptSaveServer')?.addEventListener('click', async () => {
-      const preset = $('optDbPreset').value === 'local' ? 'local' : 'cloud';
-      const rawUrl = $('optDbApiUrl').value.trim() || DEFAULT_CLOUD_DB_API_URL;
-      try {
-        const parsed = new URL(rawUrl);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          throw new Error('URL phải bắt đầu bằng http:// hoặc https://');
-        }
-      } catch {
-        setStatus('optServerMsg', 'Địa chỉ máy chủ không hợp lệ (VD: http://localhost:3845 hoặc https://api.domain.com).', 'error');
-        return;
-      }
-
+    $('btnOptSaveSyncPrefs')?.addEventListener('click', async () => {
       try {
         await ctx.sendBg(ACTIONS.SAVE_SETTINGS, {
-          dbPreset: preset,
-          dbApiUrl: rawUrl,
-          ...(preset === 'cloud' ? { dbCloudUrl: rawUrl } : {}),
           dbSyncEnabled: $('optDbSyncEnabled').checked,
           autoTrackReadHistory: $('optAutoTrackHistory').checked
         });
         await ctx.refreshAll();
-        setStatus(
-          'optServerMsg',
-          '✓ Đã lưu cấu hình máy chủ Hybrid! Phiên đăng nhập luôn được tách riêng theo từng địa chỉ máy chủ.',
-          'ok'
-        );
+        setStatus('optSyncPrefsMsg', '✓ Đã lưu tùy chọn đồng bộ cá nhân.', 'ok');
       } catch (err) {
-        setStatus('optServerMsg', err.message, 'error');
+        setStatus('optSyncPrefsMsg', err.message, 'error');
       }
     });
 
@@ -136,7 +94,7 @@ export function createAccountView(ctx) {
         await ctx.sendBg(ACTIONS.AUTH_LOGIN, { identifier, password });
         $('optLoginPassword').value = '';
         await ctx.refreshAll();
-        setStatus('accountAuthMsg', '✓ Đăng nhập thành công! Toàn bộ tính năng Phase 2 đã được mở khóa.', 'ok');
+        setStatus('accountAuthMsg', '✓ Đăng nhập thành công! Toàn bộ tính năng Thành viên đã được mở khóa.', 'ok');
       } catch (err) {
         setStatus('accountAuthMsg', err.message, 'error');
       }
@@ -176,14 +134,18 @@ export function createAccountView(ctx) {
 
       setStatus('memberProfileMsg', 'Đang cập nhật hồ sơ...');
       try {
-        await ctx.sendBg(ACTIONS.AUTH_UPDATE_PROFILE, {
+        const res = await ctx.sendBg(ACTIONS.AUTH_UPDATE_PROFILE, {
           displayName,
           ...(newPassword ? { currentPassword, newPassword } : {})
         });
         $('editProfileCurrentPassword').value = '';
         $('editProfileNewPassword').value = '';
         await ctx.refreshAll();
-        setStatus('memberProfileMsg', '✓ Đã cập nhật thông tin tài khoản thành công!', 'ok');
+        const revokedTxt =
+          newPassword && res?.revokedOtherSessions > 0
+            ? ` (Đã tự động đăng xuất ${res.revokedOtherSessions} thiết bị khác để bảo mật.)`
+            : '';
+        setStatus('memberProfileMsg', `✓ Đã cập nhật thông tin tài khoản thành công!${revokedTxt}`, 'ok');
       } catch (err) {
         setStatus('memberProfileMsg', err.message, 'error');
       }
@@ -212,15 +174,16 @@ export function createAccountView(ctx) {
     render,
     async activate() {
       render();
-      // Optionally refresh remote session & health softly
       try {
         const remote = await ctx.sendBg(ACTIONS.AUTH_GET_STATUS, { verifyRemote: true });
         if (remote?.expired) {
           await ctx.refreshAll();
           setStatus('accountAuthMsg', 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'error');
+        } else if (remote?.loggedIn) {
+          await ctx.refreshAll();
         }
       } catch {
-        // Offline is handled gracefully
+        // Offline handled gracefully
       }
     }
   };

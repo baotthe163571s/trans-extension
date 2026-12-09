@@ -2,10 +2,19 @@
  * Shared faithful in-memory repository double for NovelLens AI HTTP server & db-client tests.
  */
 
+import {
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_ROLES,
+  resolveEffectiveFeatures,
+  sanitizeUserForApi
+} from '../../server/src/rbac.js';
+
 export function createInMemoryRepo() {
   let nextChapterId = 1;
   let nextUserId = 1;
   let nextReadId = 1;
+  let nextAuditId = 1;
   let tick = 1796700000000;
   const nextIso = () => new Date((tick += 1000)).toISOString();
 
@@ -13,6 +22,10 @@ export function createInMemoryRepo() {
   const users = new Map();
   const sessions = new Map();
   const readHistory = new Map();
+  const featureFlags = new Map(DEFAULT_FEATURE_FLAGS.map((f) => [f.flag_key, { ...f }]));
+  const roleFeatureFlags = new Map(); // `${role}|${flagKey}` -> { role_code, flag_key, enabled }
+  const userFeatureOverrides = new Map(); // `${userId}|${flagKey}` -> { user_id, flag_key, enabled, reason, expires_at, updated_by }
+  const auditLogs = [];
 
   const chapterKey = (storyName, chapter, website, storyType) =>
     `${storyName.toLowerCase()}|${chapter.toLowerCase()}|${website.toLowerCase()}|${storyType}`;
@@ -94,9 +107,14 @@ export function createInMemoryRepo() {
       return false;
     },
 
-    _promoteUserToAdminForTest(userId) {
+    _promoteUserToAdminForTest(userId, role = 'super_admin') {
       const u = users.get(userId);
-      if (u) u.role = 'admin';
+      if (u) {
+        u.role = role;
+        if (role === 'super_admin' || role === 'admin') {
+          u.plan_code = 'unlimited';
+        }
+      }
     },
 
     async lookupChapter({ storyName, chapter, website, storyType = null }) {
@@ -264,17 +282,15 @@ export function createInMemoryRepo() {
         display_name: displayName || username,
         avatar_url: null,
         role: 'user',
+        plan_code: 'standard',
         is_active: 1,
-        last_login_at: null
+        failed_login_attempts: 0,
+        locked_until: null,
+        last_login_at: null,
+        created_at: nextIso()
       };
       users.set(user.id, user);
-      return {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        display_name: user.display_name,
-        role: user.role
-      };
+      return sanitizeUserForApi(user);
     },
 
     async findUserByIdentifier(identifier) {
@@ -292,24 +308,44 @@ export function createInMemoryRepo() {
       const u = users.get(userId);
       if (!u) return null;
       u.display_name = displayName;
-      return {
-        id: u.id,
-        username: u.username,
-        email: u.email,
-        display_name: u.display_name,
-        avatar_url: u.avatar_url,
-        role: u.role
-      };
+      return sanitizeUserForApi(u);
     },
 
     async updateUserPassword(userId, passwordHash) {
       const u = users.get(userId);
-      if (u) u.password_hash = passwordHash;
+      if (u) {
+        u.password_hash = passwordHash;
+        u.failed_login_attempts = 0;
+        u.locked_until = null;
+      }
+    },
+
+    async recordFailedLoginAttempt(userId, { maxAttempts = 5, lockMinutes = 15 } = {}) {
+      const u = users.get(userId);
+      if (!u) return { attempts: 0, lockedUntil: null };
+      u.failed_login_attempts = Number(u.failed_login_attempts || 0) + 1;
+      if (u.failed_login_attempts >= maxAttempts) {
+        u.locked_until = new Date(Date.now() + lockMinutes * 60 * 1000).toISOString();
+        return { attempts: u.failed_login_attempts, lockedUntil: u.locked_until };
+      }
+      return { attempts: u.failed_login_attempts, lockedUntil: null };
+    },
+
+    async resetFailedLoginAttempts(userId) {
+      const u = users.get(userId);
+      if (u) {
+        u.failed_login_attempts = 0;
+        u.locked_until = null;
+      }
     },
 
     async touchUserLastLogin(userId) {
       const u = users.get(userId);
-      if (u) u.last_login_at = nextIso();
+      if (u) {
+        u.last_login_at = nextIso();
+        u.failed_login_attempts = 0;
+        u.locked_until = null;
+      }
     },
 
     async createSession({ userId, tokenHash, expiresAt }) {
@@ -321,19 +357,22 @@ export function createInMemoryRepo() {
       if (!s || s.expiresAt.getTime() <= Date.now()) return null;
       const u = users.get(s.userId);
       if (!u || !u.is_active) return null;
-      return {
-        id: u.id,
-        username: u.username,
-        email: u.email,
-        display_name: u.display_name,
-        avatar_url: u.avatar_url,
-        role: u.role,
-        is_active: u.is_active
-      };
+      return sanitizeUserForApi(u);
     },
 
     async deleteSessionByTokenHash(tokenHash) {
       return sessions.delete(tokenHash);
+    },
+
+    async deleteOtherSessionsForUser(userId, keepTokenHash) {
+      let count = 0;
+      for (const [k, s] of sessions.entries()) {
+        if (s.userId === userId && k !== keepTokenHash) {
+          sessions.delete(k);
+          count++;
+        }
+      }
+      return count;
     },
 
     async deleteAllSessionsForUser(userId) {
@@ -431,6 +470,148 @@ export function createInMemoryRepo() {
         }
       }
       return false;
+    },
+
+    async getPermissionsForRole(roleCode) {
+      const code = String(roleCode || 'user').toLowerCase();
+      return [...(DEFAULT_ROLE_PERMISSIONS[code] || DEFAULT_ROLE_PERMISSIONS.user)];
+    },
+
+    async listFeatureFlags() {
+      return Array.from(featureFlags.values()).map((f) => ({ ...f }));
+    },
+
+    async listRoleFeatureFlags(roleCode = null) {
+      const all = Array.from(roleFeatureFlags.values());
+      return roleCode ? all.filter((r) => r.role_code === roleCode) : all;
+    },
+
+    async listUserFeatureOverrides(userId) {
+      return Array.from(userFeatureOverrides.values()).filter((o) => o.user_id === userId);
+    },
+
+    async resolveUserEntitlements(user) {
+      const role = String(user?.role || 'user').toLowerCase();
+      const permissions = await this.getPermissionsForRole(role);
+      const globalFlags = await this.listFeatureFlags();
+      const roleFlags = await this.listRoleFeatureFlags(role);
+      const userOverrides = user?.id ? await this.listUserFeatureOverrides(user.id) : [];
+      return {
+        role,
+        permissions,
+        features: resolveEffectiveFeatures({ role, permissions, globalFlags, roleFlags, userOverrides })
+      };
+    },
+
+    async listRolesWithPermissions() {
+      return DEFAULT_ROLES.map((r) => ({
+        ...r,
+        permissions: [...(DEFAULT_ROLE_PERMISSIONS[r.code] || [])],
+        feature_overrides: Object.fromEntries(
+          Array.from(roleFeatureFlags.values())
+            .filter((rf) => rf.role_code === r.code)
+            .map((rf) => [rf.flag_key, Boolean(rf.enabled)])
+        )
+      }));
+    },
+
+    async updateFeatureFlagDefault(flagKey, enabled) {
+      const existing = featureFlags.get(flagKey);
+      if (!existing) return false;
+      existing.default_enabled = enabled ? 1 : 0;
+      return true;
+    },
+
+    async setRoleFeatureFlag(roleCode, flagKey, enabled) {
+      roleFeatureFlags.set(`${roleCode}|${flagKey}`, {
+        role_code: roleCode,
+        flag_key: flagKey,
+        enabled: enabled ? 1 : 0
+      });
+      return true;
+    },
+
+    async setUserFeatureOverride({ userId, flagKey, enabled, reason = null, expiresAt = null, updatedBy = null }) {
+      userFeatureOverrides.set(`${userId}|${flagKey}`, {
+        user_id: userId,
+        flag_key: flagKey,
+        enabled: enabled ? 1 : 0,
+        reason,
+        expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+        updated_by: updatedBy
+      });
+      return true;
+    },
+
+    async clearUserFeatureOverride(userId, flagKey) {
+      return userFeatureOverrides.delete(`${userId}|${flagKey}`);
+    },
+
+    async countActiveSuperAdmins() {
+      let total = 0;
+      for (const u of users.values()) {
+        if (u.role === 'super_admin' && u.is_active) total++;
+      }
+      return total;
+    },
+
+    async listUsersForAdmin({ q = '', role = '', isActive = null, limit = 50, offset = 0 } = {}) {
+      const all = Array.from(users.values())
+        .filter((u) => {
+          if (q && !`${u.username} ${u.email} ${u.display_name}`.toLowerCase().includes(q.toLowerCase())) return false;
+          if (role && u.role !== role) return false;
+          if (isActive !== null && isActive !== undefined && isActive !== '' && Number(u.is_active) !== (Number(isActive) ? 1 : 0)) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.id - a.id);
+      return {
+        total: all.length,
+        users: all.slice(offset, offset + limit).map((u) => ({
+          ...sanitizeUserForApi(u),
+          is_locked: Boolean(u.locked_until && Date.parse(u.locked_until) > Date.now()),
+          locked_until: u.locked_until || null
+        }))
+      };
+    },
+
+    async adminUpdateUser(userId, { role, isActive, planCode, unlock = false } = {}) {
+      const u = users.get(userId);
+      if (!u) return null;
+      if (role !== undefined) u.role = role;
+      if (isActive !== undefined) u.is_active = isActive ? 1 : 0;
+      if (planCode !== undefined) u.plan_code = planCode;
+      if (unlock) {
+        u.failed_login_attempts = 0;
+        u.locked_until = null;
+      }
+      return sanitizeUserForApi(u);
+    },
+
+    async createAuditLog({ actorUserId = null, action, targetType, targetId = null, beforeObj = null, afterObj = null, ipAddress = null }) {
+      const actor = actorUserId ? users.get(actorUserId) : null;
+      auditLogs.unshift({
+        id: nextAuditId++,
+        actor_user_id: actorUserId,
+        actor_username: actor?.username || null,
+        action,
+        target_type: targetType,
+        target_id: targetId,
+        before_json: beforeObj ? JSON.stringify(beforeObj) : null,
+        after_json: afterObj ? JSON.stringify(afterObj) : null,
+        ip_address: ipAddress,
+        created_at: nextIso()
+      });
+    },
+
+    async listAuditLogs({ action = '', targetType = '', limit = 50, offset = 0 } = {}) {
+      const filtered = auditLogs.filter((l) => {
+        if (action && l.action !== action) return false;
+        if (targetType && l.target_type !== targetType) return false;
+        return true;
+      });
+      return { total: filtered.length, logs: filtered.slice(offset, offset + limit) };
     }
   };
 }

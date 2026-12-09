@@ -35,10 +35,19 @@ test('database/schema.sql defines required tables, columns, unique keys, foreign
   assert.match(sql, /CREATE TABLE IF NOT EXISTS `users`/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS `user_sessions`/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS `user_read_chapters`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `roles`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `permissions`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `role_permissions`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `feature_flags`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `role_feature_flags`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `user_feature_overrides`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `storage_plans`/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS `admin_audit_logs`/);
   assert.match(sql, /FOREIGN KEY \(`user_id`\) REFERENCES `users` \(`id`\)/);
   assert.match(sql, /FOREIGN KEY \(`chapter_id`\) REFERENCES `story_chapters` \(`id`\)/);
   assert.match(sql, /CREATE OR REPLACE VIEW `v_story_chapters_vi`/);
   assert.match(sql, /CREATE OR REPLACE VIEW `v_user_read_history_vi`/);
+  assert.match(sql, /CREATE OR REPLACE VIEW `v_users_rbac_vi`/);
 });
 
 test('db-config builds secure local and cloud configs without hardcoded passwords', () => {
@@ -272,8 +281,30 @@ test('Phase 2 Auth: profile update, password change, logout, and logout-all revo
     }).then((r) => r.json());
     assert.equal(patchOk.ok, true);
     assert.equal(patchOk.user.display_name, 'Đại Hiệp A');
+    assert.equal(patchOk.revoked_other_sessions, 1);
 
-    // Logout token1 only -> token1 rejected (401), token2 still valid (200)
+    // Changing password automatically revoked token2 (other device security hygiene)
+    const me2RevokedByPw = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token2}` }
+    });
+    assert.equal(me2RevokedByPw.status, 401);
+
+    // Log in on 2 fresh devices with the new password, then verify single logout vs logout-all
+    const loginNew1 = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'member_a', password: 'newPassword2' })
+    }).then((r) => r.json());
+    assert.equal(loginNew1.ok, true);
+
+    const loginNew2 = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'member_a', password: 'newPassword2' })
+    }).then((r) => r.json());
+    assert.equal(loginNew2.ok, true);
+
+    // Logout token1 only -> token1 rejected (401), loginNew1 & loginNew2 still valid (200)
     const logout1 = await fetch(`${baseUrl}/api/auth/logout`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token1}` }
@@ -286,27 +317,20 @@ test('Phase 2 Auth: profile update, password change, logout, and logout-all revo
     assert.equal(me1.status, 401);
 
     const me2 = await fetch(`${baseUrl}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${token2}` }
+      headers: { Authorization: `Bearer ${loginNew1.token}` }
     });
     assert.equal(me2.status, 200);
 
-    // Login with new password & logout-all revokes both token2 and token3
-    const login3 = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: 'member_a', password: 'newPassword2' })
-    }).then((r) => r.json());
-    assert.equal(login3.ok, true);
-
+    // logout-all revokes both loginNew1 and loginNew2
     const logoutAll = await fetch(`${baseUrl}/api/auth/logout-all`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${login3.token}` }
+      headers: { Authorization: `Bearer ${loginNew2.token}` }
     }).then((r) => r.json());
     assert.equal(logoutAll.ok, true);
     assert.equal(logoutAll.revoked_sessions, 2);
 
     const me2After = await fetch(`${baseUrl}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${token2}` }
+      headers: { Authorization: `Bearer ${loginNew1.token}` }
     });
     assert.equal(me2After.status, 401);
   } finally {
@@ -723,16 +747,16 @@ test('Cloud bootstrap helpers (prepareSchemaSql, ensureSeedAdmin), Render Bluepr
           email: params[1],
           password_hash: params[2],
           display_name: params[3],
-          role: 'admin',
+          role: params[4] || 'super_admin',
           is_active: 1
         };
         users.push(rec);
         return [{ insertId: rec.id }];
       }
       if (sql.includes('UPDATE users SET role')) {
-        const rec = users.find((u) => u.id === params[0]);
+        const rec = users.find((u) => u.id === params[1]);
         if (rec) {
-          rec.role = 'admin';
+          rec.role = params[0];
           rec.is_active = 1;
         }
         return [{ affectedRows: 1 }];
@@ -791,6 +815,187 @@ test('Cloud bootstrap helpers (prepareSchemaSql, ensureSeedAdmin), Render Bluepr
 
     const healthHead = await fetch(`${baseUrl}/api/health`, { method: 'HEAD' });
     assert.equal(healthHead.status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Security & RBAC: Super Admin shield, account lockout, password session revocation, feature flags, and audit logs', async () => {
+  const repo = createInMemoryRepo();
+  const server = createAppServer(repo, {
+    serverMode: 'cloud',
+    requireAuthForWrite: true,
+    rateLimitAuthMax: 50
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Register 3 accounts: super_admin, admin, and regular user
+    const regSuper = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'rootboss', email: 'root@novellens.local', password: 'SuperSecret#1' })
+    });
+    assert.equal(regSuper.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(regSuper.headers.get('x-frame-options'), 'DENY');
+    assert.equal(regSuper.headers.get('cache-control'), 'no-store');
+    const superData = await regSuper.json();
+    assert.equal('password_hash' in superData.user, false);
+    repo._promoteUserToAdminForTest(superData.user.id, 'super_admin');
+
+    const regAdmin = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'subadmin', email: 'sub@novellens.local', password: 'AdminSecret#1' })
+    }).then((r) => r.json());
+    repo._promoteUserToAdminForTest(regAdmin.user.id, 'admin');
+
+    const regUser = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'normalreader', email: 'reader@novellens.local', password: 'UserSecret#1' })
+    }).then((r) => r.json());
+
+    // 2. Regular user is strictly forbidden from Admin APIs
+    const userTryAdmin = await fetch(`${baseUrl}/api/admin/overview`, {
+      headers: { Authorization: `Bearer ${regUser.token}` }
+    });
+    assert.equal(userTryAdmin.status, 403);
+
+    // 3. Regular admin CANNOT modify or deactivate Super Admin (SUPER_ADMIN_PROTECTED)
+    const adminAttackSuper = await fetch(`${baseUrl}/api/admin/users/${superData.user.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${regAdmin.token}` },
+      body: JSON.stringify({ role: 'user', is_active: 0 })
+    });
+    assert.equal(adminAttackSuper.status, 403);
+    const attackJson = await adminAttackSuper.json();
+    assert.equal(attackJson.code, 'SUPER_ADMIN_PROTECTED');
+
+    // 4. Even Super Admin cannot deactivate or demote the LAST active Super Admin
+    const selfDemote = await fetch(`${baseUrl}/api/admin/users/${superData.user.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superData.token}` },
+      body: JSON.stringify({ role: 'user' })
+    });
+    assert.equal(selfDemote.status, 409);
+    assert.equal((await selfDemote.json()).code, 'LAST_SUPER_ADMIN_PROTECTED');
+
+    // 5. Admin user listing NEVER leaks password_hash
+    const usersListRes = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Authorization: `Bearer ${superData.token}` }
+    }).then((r) => r.json());
+    assert.equal(usersListRes.ok, true);
+    assert.equal(usersListRes.users.length, 3);
+    for (const u of usersListRes.users) {
+      assert.equal('password_hash' in u, false);
+    }
+
+    // 6. Account lockout after 5 consecutive wrong passwords (423 ACCOUNT_LOCKED)
+    for (let i = 0; i < 4; i++) {
+      const bad = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: 'normalreader', password: 'WrongPassword!' })
+      });
+      assert.equal(bad.status, 401);
+    }
+    const fifthBad = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'normalreader', password: 'WrongPassword!' })
+    });
+    assert.equal(fifthBad.status, 423);
+    assert.equal((await fifthBad.json()).code, 'ACCOUNT_LOCKED');
+
+    // Even correct password is rejected while locked
+    const lockedGood = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'normalreader', password: 'UserSecret#1' })
+    });
+    assert.equal(lockedGood.status, 423);
+
+    // Super Admin unlocks the account -> login succeeds immediately
+    const unlockRes = await fetch(`${baseUrl}/api/admin/users/${regUser.user.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superData.token}` },
+      body: JSON.stringify({ unlock: true })
+    });
+    assert.equal(unlockRes.status, 200);
+
+    const loginAfterUnlock = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'normalreader', password: 'UserSecret#1' })
+    }).then((r) => r.json());
+    assert.equal(loginAfterUnlock.ok, true);
+    const secondUserToken = loginAfterUnlock.token;
+
+    // 7. Changing password revokes all OTHER active sessions while keeping current session valid
+    const chgPw = await fetch(`${baseUrl}/api/auth/me`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secondUserToken}` },
+      body: JSON.stringify({ current_password: 'UserSecret#1', new_password: 'NewUserSecret#2' })
+    }).then((r) => r.json());
+    assert.equal(chgPw.ok, true);
+    assert.equal(chgPw.revoked_other_sessions, 1);
+
+    const oldTokenCheck = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${regUser.token}` }
+    });
+    assert.equal(oldTokenCheck.status, 401);
+
+    const currentTokenCheck = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${secondUserToken}` }
+    });
+    assert.equal(currentTokenCheck.status, 200);
+
+    // 8. Tool Feature Flag enforcement (3-layer: global toggle + per-user override + Admin bypass)
+    const disableHistory = await fetch(`${baseUrl}/api/admin/features/reading_history_sync`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superData.token}` },
+      body: JSON.stringify({ default_enabled: false })
+    });
+    assert.equal(disableHistory.status, 200);
+
+    // Regular user gets 403 FEATURE_DISABLED on read history
+    const blockedHist = await fetch(`${baseUrl}/api/read-history`, {
+      headers: { Authorization: `Bearer ${secondUserToken}` }
+    });
+    assert.equal(blockedHist.status, 403);
+    assert.equal((await blockedHist.json()).code, 'FEATURE_DISABLED');
+
+    // Super Admin still bypasses disabled flag seamlessly
+    const superHist = await fetch(`${baseUrl}/api/read-history`, {
+      headers: { Authorization: `Bearer ${superData.token}` }
+    });
+    assert.equal(superHist.status, 200);
+
+    // Per-user override re-enables reading_history_sync specifically for this user
+    const overrideEnable = await fetch(`${baseUrl}/api/admin/users/${regUser.user.id}/features/reading_history_sync`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superData.token}` },
+      body: JSON.stringify({ enabled: true, reason: 'Beta tester' })
+    });
+    assert.equal(overrideEnable.status, 200);
+
+    const restoredHist = await fetch(`${baseUrl}/api/read-history`, {
+      headers: { Authorization: `Bearer ${secondUserToken}` }
+    });
+    assert.equal(restoredHist.status, 200);
+
+    // 9. Audit logs captured all security & admin actions
+    const auditRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+      headers: { Authorization: `Bearer ${superData.token}` }
+    }).then((r) => r.json());
+    assert.equal(auditRes.ok, true);
+    assert.ok(auditRes.logs.some((l) => l.action === 'auth.account_locked'));
+    assert.ok(auditRes.logs.some((l) => l.action === 'auth.password_changed'));
+    assert.ok(auditRes.logs.some((l) => l.action === 'admin.feature.global_toggle'));
+    assert.ok(auditRes.logs.some((l) => l.action === 'admin.user_feature.set'));
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
