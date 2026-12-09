@@ -437,7 +437,7 @@
         <div class="card">
           <div class="card-head">
             <span class="card-label">🗄️ MySQL Database (Thành viên Phase 2)</span>
-            <span id="mangaDbModePill" class="badge-optional">Local DB</span>
+            <span id="mangaDbModePill" class="badge-optional">Cloud DB</span>
           </div>
           <p class="muted small-text">
             Chế độ Khách dùng <strong>cache trình duyệt</strong>. Khi <strong>đăng nhập tài khoản</strong>, chapter &amp; lịch sử đọc tự đồng bộ MySQL DB.
@@ -462,8 +462,8 @@
           <div class="field mt-8">
             <label for="mangaDbPresetSelect">Chế độ máy chủ (Hybrid)</label>
             <select id="mangaDbPresetSelect" class="select-input">
-              <option value="local">Local MySQL (http://localhost:3845)</option>
               <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+              <option value="local">Local MySQL (http://localhost:3845)</option>
             </select>
           </div>
 
@@ -474,7 +474,7 @@
                 type="text"
                 id="mangaDbApiUrlInput"
                 class="text-input"
-                placeholder="http://localhost:3845"
+                placeholder="https://novellens-bridge-api.onrender.com"
               />
               <button id="btnTestMangaDb" type="button" class="btn btn-accent small-btn">
                 Kiểm tra DB
@@ -800,7 +800,7 @@
         <div class="card">
           <div class="card-head">
             <span class="card-label">🗄️ MySQL Database (Thành viên Phase 2)</span>
-            <span id="novelDbModePill" class="badge-optional">Local DB</span>
+            <span id="novelDbModePill" class="badge-optional">Cloud DB</span>
           </div>
           <p class="muted small-text">
             Chế độ Khách dùng <strong>cache trình duyệt</strong>. Khi <strong>đăng nhập tài khoản</strong>, chapter &amp; lịch sử đọc tự đồng bộ lên MySQL DB.
@@ -825,8 +825,8 @@
           <div class="field mt-8">
             <label for="dbPresetSelect">Chế độ máy chủ (Hybrid)</label>
             <select id="dbPresetSelect" class="select-input">
-              <option value="local">Local MySQL (http://localhost:3845)</option>
               <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+              <option value="local">Local MySQL (http://localhost:3845)</option>
             </select>
           </div>
 
@@ -837,7 +837,7 @@
                 type="text"
                 id="dbApiUrlInput"
                 class="text-input"
-                placeholder="http://localhost:3845"
+                placeholder="https://novellens-bridge-api.onrender.com"
               />
               <button id="btnTestDb" type="button" class="btn btn-accent small-btn">
                 Kiểm tra DB

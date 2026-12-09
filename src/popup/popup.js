@@ -4,6 +4,8 @@
 
 import {
   ACTIONS,
+  DEFAULT_CLOUD_DB_API_URL,
+  DEFAULT_LOCAL_DB_API_URL,
   DEFAULT_MODELS,
   SOURCE_LANGUAGES,
   STORAGE_KEYS,
@@ -367,9 +369,9 @@ function renderState() {
   if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
   if ($('chkMangaDbSync')) $('chkMangaDbSync').checked = settings.dbSyncEnabled !== false;
   if ($('chkMangaAutoTrackHistory')) $('chkMangaAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
-  if ($('mangaDbPresetSelect')) $('mangaDbPresetSelect').value = settings.dbPreset === 'cloud' ? 'cloud' : 'local';
-  if ($('mangaDbApiUrlInput')) $('mangaDbApiUrlInput').value = settings.dbApiUrl || 'http://localhost:3845';
-  if ($('mangaDbModePill')) $('mangaDbModePill').textContent = settings.dbPreset === 'cloud' ? 'Cloud DB' : 'Local DB';
+  if ($('mangaDbPresetSelect')) $('mangaDbPresetSelect').value = settings.dbPreset === 'local' ? 'local' : 'cloud';
+  if ($('mangaDbApiUrlInput')) $('mangaDbApiUrlInput').value = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
+  if ($('mangaDbModePill')) $('mangaDbModePill').textContent = settings.dbPreset === 'local' ? 'Local DB' : 'Cloud DB';
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -391,9 +393,9 @@ function renderState() {
   $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
   if ($('chkDbSync')) $('chkDbSync').checked = settings.dbSyncEnabled !== false;
   if ($('chkAutoTrackHistory')) $('chkAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
-  if ($('dbPresetSelect')) $('dbPresetSelect').value = settings.dbPreset === 'cloud' ? 'cloud' : 'local';
-  if ($('dbApiUrlInput')) $('dbApiUrlInput').value = settings.dbApiUrl || 'http://localhost:3845';
-  if ($('novelDbModePill')) $('novelDbModePill').textContent = settings.dbPreset === 'cloud' ? 'Cloud DB' : 'Local DB';
+  if ($('dbPresetSelect')) $('dbPresetSelect').value = settings.dbPreset === 'local' ? 'local' : 'cloud';
+  if ($('dbApiUrlInput')) $('dbApiUrlInput').value = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
+  if ($('novelDbModePill')) $('novelDbModePill').textContent = settings.dbPreset === 'local' ? 'Local DB' : 'Cloud DB';
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -590,7 +592,7 @@ function wireEvents() {
   });
 
   const testDbConnection = async (urlInputId, statusElId) => {
-    const dbApiUrl = $(urlInputId)?.value.trim() || 'http://localhost:3845';
+    const dbApiUrl = $(urlInputId)?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
     showInlineStatus($(statusElId), 'Đang kiểm tra kết nối MySQL Bridge Server...');
     try {
       const res = await sendBg(ACTIONS.DB_TEST_CONNECTION, { dbApiUrl });
@@ -611,22 +613,25 @@ function wireEvents() {
     }
   };
 
-  // Hybrid preset switcher helper (Local <-> Cloud)
-  const wirePresetPair = (selectId, urlInputId) => {
+  // Hybrid preset switcher helper (Cloud <-> Local)
+  const wirePresetPair = (selectId, urlInputId, pillId) => {
     $(selectId)?.addEventListener('change', (e) => {
       const mode = e.target.value;
       const input = $(urlInputId);
+      if (pillId && $(pillId)) {
+        $(pillId).textContent = mode === 'local' ? 'Local DB' : 'Cloud DB';
+      }
       if (!input) return;
       if (mode === 'local') {
-        input.value = 'http://localhost:3845';
+        input.value = DEFAULT_LOCAL_DB_API_URL;
       } else {
-        input.value = appState?.settings?.dbCloudUrl || 'https://';
+        input.value = appState?.settings?.dbCloudUrl || DEFAULT_CLOUD_DB_API_URL;
         input.focus();
       }
     });
   };
-  wirePresetPair('mangaDbPresetSelect', 'mangaDbApiUrlInput');
-  wirePresetPair('dbPresetSelect', 'dbApiUrlInput');
+  wirePresetPair('mangaDbPresetSelect', 'mangaDbApiUrlInput', 'mangaDbModePill');
+  wirePresetPair('dbPresetSelect', 'dbApiUrlInput', 'novelDbModePill');
 
   $('btnTestMangaDb')?.addEventListener('click', () =>
     testDbConnection('mangaDbApiUrlInput', 'mangaDbStatus')
@@ -640,8 +645,8 @@ function wireEvents() {
       const gemUrl = $('mangaGemUrlInput').value.trim() || 'https://gemini.google.com/app';
       const openMode = $('mangaOpenModeSelect').value || 'popup';
       const resetEvery = Math.max(1, Math.min(20, Number($('mangaResetEveryInput').value) || 4));
-      const dbPreset = $('mangaDbPresetSelect')?.value === 'cloud' ? 'cloud' : 'local';
-      const dbApiUrl = $('mangaDbApiUrlInput')?.value.trim() || 'http://localhost:3845';
+      const dbPreset = $('mangaDbPresetSelect')?.value === 'local' ? 'local' : 'cloud';
+      const dbApiUrl = $('mangaDbApiUrlInput')?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         mangaGemUrl: gemUrl,
         mangaOpenMode: openMode,
@@ -1178,8 +1183,8 @@ function wireEvents() {
       const resetEvery = Math.max(1, Math.min(20, Number($('geminiResetEveryInput').value) || 3));
       const autoGemini = $('chkAutoTranslateGemini').checked;
       const autoApi = !autoGemini && $('chkAutoTranslateApi').checked;
-      const dbPreset = $('dbPresetSelect')?.value === 'cloud' ? 'cloud' : 'local';
-      const dbApiUrl = $('dbApiUrlInput')?.value.trim() || 'http://localhost:3845';
+      const dbPreset = $('dbPresetSelect')?.value === 'local' ? 'local' : 'cloud';
+      const dbApiUrl = $('dbApiUrlInput')?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
       await sendBg(ACTIONS.SAVE_SETTINGS, {
         geminiGemUrl: gemUrl,
         geminiOpenMode: openMode,
@@ -1239,7 +1244,7 @@ function renderAccountBar(auth, settings, extensionEnabled) {
   const btnLibrary = $('btnOpenDbLibraryShortcut');
   const btnAuth = $('btnToggleAuthDrawer');
 
-  const isCloud = settings?.dbPreset === 'cloud';
+  const isCloud = settings?.dbPreset !== 'local';
   if (serverPill) {
     serverPill.textContent = isCloud ? 'Cloud DB' : 'Local DB';
     serverPill.className = `server-pill${isCloud ? ' cloud' : ''}`;
@@ -1272,7 +1277,7 @@ function renderAccountBar(auth, settings, extensionEnabled) {
     $('authDrawerTitle').textContent = loggedIn ? '✨ Tài khoản Thành viên (Phase 2)' : '✨ Nâng cấp Thành viên (Phase 2)';
   }
   if ($('authOriginHint')) {
-    $('authOriginHint').textContent = `Máy chủ: ${auth?.serverOrigin || settings?.dbApiUrl || 'http://localhost:3845'}`;
+    $('authOriginHint').textContent = `Máy chủ: ${auth?.serverOrigin || settings?.dbApiUrl || DEFAULT_CLOUD_DB_API_URL}`;
   }
   if (loggedIn && $('authMemberName')) {
     $('authMemberName').textContent = `${auth.user?.display_name || auth.user?.username} (@${auth.user?.username || ''})`;

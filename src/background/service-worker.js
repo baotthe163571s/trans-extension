@@ -4,7 +4,7 @@
  * manages storage, translation caching, context menus, and keyboard shortcuts.
  */
 
-import { ACTIONS, STORAGE_KEYS } from '../shared/constants.js';
+import { ACTIONS, DEFAULT_CLOUD_DB_API_URL, STORAGE_KEYS } from '../shared/constants.js';
 import {
   bindSiteToNovel,
   buildCacheKey,
@@ -2272,7 +2272,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 }
 
 async function getActiveMemberContext(settings) {
-  const apiUrl = settings?.dbApiUrl || 'http://localhost:3845';
+  const apiUrl = settings?.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
   const session = await getAuthSessionForUrl(apiUrl);
   return {
     isMember: Boolean(session?.token),

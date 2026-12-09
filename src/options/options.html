@@ -453,8 +453,8 @@
         <section class="panel mt-16">
           <div class="editor-head">
             <div>
-              <h2>🌐 Cấu hình Máy chủ Hybrid (Local MySQL / Cloud VPS)</h2>
-              <p class="muted">Mặc định kết nối Local MySQL (<code>http://localhost:3845</code>). Khi triển khai VPS/Cloud HTTPS, chỉ cần đổi chế độ &amp; URL — phiên đăng nhập được cách ly hoàn toàn theo từng địa chỉ máy chủ.</p>
+              <h2>🌐 Cấu hình Máy chủ Hybrid (Cloud HTTPS / Local MySQL)</h2>
+              <p class="muted">Mặc định kết nối Cloud Server (<code>https://novellens-bridge-api.onrender.com</code>). Bạn cũng có thể chuyển về Local MySQL (<code>http://localhost:3845</code>) bất cứ lúc nào — phiên đăng nhập được cách ly hoàn toàn theo từng địa chỉ máy chủ.</p>
             </div>
             <div class="row">
               <button id="btnOptTestServer" type="button" class="btn btn-accent">Kiểm tra DB</button>
@@ -467,13 +467,13 @@
             <div class="field">
               <label for="optDbPreset">Chế độ kết nối</label>
               <select id="optDbPreset">
-                <option value="local">Local MySQL Bridge (http://localhost:3845)</option>
                 <option value="cloud">Cloud / VPS Server (HTTPS)</option>
+                <option value="local">Local MySQL Bridge (http://localhost:3845)</option>
               </select>
             </div>
             <div class="field">
               <label for="optDbApiUrl">Địa chỉ Bridge API Server</label>
-              <input type="text" id="optDbApiUrl" placeholder="http://localhost:3845 hoặc https://api.domain.com" />
+              <input type="text" id="optDbApiUrl" placeholder="https://novellens-bridge-api.onrender.com hoặc http://localhost:3845" />
             </div>
           </div>
 

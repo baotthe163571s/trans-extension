@@ -72,6 +72,9 @@ export const TRANSLATION_STYLES = [
   }
 ];
 
+export const DEFAULT_CLOUD_DB_API_URL = 'https://novellens-bridge-api.onrender.com';
+export const DEFAULT_LOCAL_DB_API_URL = 'http://localhost:3845';
+
 export const DEFAULT_SETTINGS = {
   apiKey: '',
   model: 'gemini-3.5-flash-lite',
@@ -121,11 +124,11 @@ export const DEFAULT_SETTINGS = {
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,
   mangaGrayscaleForAi: true,
-  // Local / Hybrid MySQL Database Cache & Phase 2 Member Sync (via Bridge Server)
+  // Hybrid Cloud / Local MySQL Database Cache & Phase 2 Member Sync (via Bridge Server)
   dbSyncEnabled: true,
-  dbPreset: 'local', // 'local' | 'cloud'
-  dbApiUrl: 'http://localhost:3845',
-  dbCloudUrl: '',
+  dbPreset: 'cloud', // 'cloud' | 'local'
+  dbApiUrl: DEFAULT_CLOUD_DB_API_URL,
+  dbCloudUrl: DEFAULT_CLOUD_DB_API_URL,
   autoTrackReadHistory: true
 };
 

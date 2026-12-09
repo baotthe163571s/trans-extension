@@ -3,7 +3,7 @@
  * Cleanly separates Guest Tier (browser cache only) from Member Tier (MySQL DB + Reading History).
  */
 
-import { ACTIONS } from '../shared/constants.js';
+import { ACTIONS, DEFAULT_CLOUD_DB_API_URL, DEFAULT_LOCAL_DB_API_URL } from '../shared/constants.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,14 +16,14 @@ export function createAccountView(ctx) {
 
   function render() {
     const state = ctx.getState();
-    const auth = state?.auth || { loggedIn: false, tier: 'guest', user: null, serverOrigin: 'http://localhost:3845' };
+    const auth = state?.auth || { loggedIn: false, tier: 'guest', user: null, serverOrigin: DEFAULT_CLOUD_DB_API_URL };
     const settings = state?.settings || {};
     const loggedIn = Boolean(auth.loggedIn);
 
     // Hybrid Server settings form
-    const preset = settings.dbPreset === 'cloud' ? 'cloud' : 'local';
+    const preset = settings.dbPreset === 'local' ? 'local' : 'cloud';
     if ($('optDbPreset')) $('optDbPreset').value = preset;
-    if ($('optDbApiUrl')) $('optDbApiUrl').value = settings.dbApiUrl || 'http://localhost:3845';
+    if ($('optDbApiUrl')) $('optDbApiUrl').value = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
     if ($('optDbSyncEnabled')) $('optDbSyncEnabled').checked = settings.dbSyncEnabled !== false;
     if ($('optAutoTrackHistory')) $('optAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
 
@@ -32,7 +32,7 @@ export function createAccountView(ctx) {
     $('accountMemberCard')?.classList.toggle('hidden', !loggedIn);
 
     if ($('accountActiveOriginBadge')) {
-      $('accountActiveOriginBadge').textContent = `${preset === 'cloud' ? 'Cloud' : 'Local'} • ${auth.serverOrigin || settings.dbApiUrl || 'http://localhost:3845'}`;
+      $('accountActiveOriginBadge').textContent = `${preset === 'cloud' ? 'Cloud' : 'Local'} • ${auth.serverOrigin || settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL}`;
     }
 
     if (loggedIn && auth.user) {
@@ -57,7 +57,7 @@ export function createAccountView(ctx) {
   }
 
   async function testServerHealth() {
-    const dbApiUrl = $('optDbApiUrl')?.value.trim() || 'http://localhost:3845';
+    const dbApiUrl = $('optDbApiUrl')?.value.trim() || DEFAULT_CLOUD_DB_API_URL;
     setStatus('optServerMsg', 'Đang kiểm tra kết nối MySQL Bridge Server...');
     try {
       const info = await ctx.sendBg(ACTIONS.DB_TEST_CONNECTION, { dbApiUrl });
@@ -82,9 +82,9 @@ export function createAccountView(ctx) {
     $('optDbPreset')?.addEventListener('change', (e) => {
       const state = ctx.getState();
       if (e.target.value === 'local') {
-        $('optDbApiUrl').value = 'http://localhost:3845';
+        $('optDbApiUrl').value = DEFAULT_LOCAL_DB_API_URL;
       } else {
-        $('optDbApiUrl').value = state?.settings?.dbCloudUrl || 'https://';
+        $('optDbApiUrl').value = state?.settings?.dbCloudUrl || DEFAULT_CLOUD_DB_API_URL;
         $('optDbApiUrl').focus();
       }
     });
@@ -92,8 +92,8 @@ export function createAccountView(ctx) {
     $('btnOptTestServer')?.addEventListener('click', testServerHealth);
 
     $('btnOptSaveServer')?.addEventListener('click', async () => {
-      const preset = $('optDbPreset').value === 'cloud' ? 'cloud' : 'local';
-      const rawUrl = $('optDbApiUrl').value.trim() || 'http://localhost:3845';
+      const preset = $('optDbPreset').value === 'local' ? 'local' : 'cloud';
+      const rawUrl = $('optDbApiUrl').value.trim() || DEFAULT_CLOUD_DB_API_URL;
       try {
         const parsed = new URL(rawUrl);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {

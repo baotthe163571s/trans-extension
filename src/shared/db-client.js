@@ -4,7 +4,7 @@
  * and host pages can never access authentication tokens.
  */
 
-export const DEFAULT_DB_API_URL = 'http://localhost:3845';
+export const DEFAULT_DB_API_URL = 'https://novellens-bridge-api.onrender.com';
 
 export function normalizeDbApiBase(rawUrl) {
   const input = String(rawUrl || '').trim();

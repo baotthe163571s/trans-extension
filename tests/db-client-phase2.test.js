@@ -31,7 +31,7 @@ import {
 test('Origin-scoped auth session helpers isolate Local vs Cloud origins and enforce Guest vs Member tier projection', () => {
   assert.equal(normalizeOriginKey('http://localhost:3845/api/health'), 'http://localhost:3845');
   assert.equal(normalizeOriginKey('https://API.NovelLens.Example:8443/v2/'), 'https://api.novellens.example:8443');
-  assert.equal(normalizeOriginKey('not-a-url'), 'http://localhost:3845');
+  assert.equal(normalizeOriginKey('not-a-url'), 'https://novellens-bridge-api.onrender.com');
 
   // Guest projection (no record or expired record)
   const guestEmpty = projectSanitizedAuth(null, 'http://localhost:3845');
