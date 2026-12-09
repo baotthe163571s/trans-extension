@@ -67,6 +67,7 @@ import {
   buildMangaOverlayPayload,
   matchMangaOverlayToImages
 } from '../shared/story-metadata.js';
+import { installHiddenRafKeepAlive } from '../shared/hidden-raf-patch.js';
 
 // Register right-click context menus on install/update
 chrome.runtime.onInstalled.addListener(() => {
@@ -361,13 +362,59 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
   });
 }
 
+async function ensureGeminiHiddenKeepAlive(tabId) {
+  if (!tabId) return null;
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: installHiddenRafKeepAlive
+    });
+    return res?.[0]?.result || null;
+  } catch {
+    return null;
+  }
+}
+
+async function flushGeminiHiddenRaf(tabId) {
+  if (!tabId) return null;
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        if (typeof window.__nlFlushHiddenRaf === 'function') {
+          return window.__nlFlushHiddenRaf(3);
+        }
+        return { flushed: 0, remaining: 0, nativelyHidden: Boolean(document.hidden), uninstalled: true };
+      }
+    });
+    const out = res?.[0]?.result || null;
+    if (out?.uninstalled) {
+      await ensureGeminiHiddenKeepAlive(tabId);
+      const retry = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: () => (typeof window.__nlFlushHiddenRaf === 'function' ? window.__nlFlushHiddenRaf(3) : null)
+      });
+      return retry?.[0]?.result || out;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 async function autoPasteAndSendToGeminiTab(tabId, promptText) {
   if (!tabId || !promptText) return { autoSent: false };
   const swSleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
+    await ensureGeminiHiddenKeepAlive(tabId);
+
     // Step 1: Poll from Service Worker until Gemini editor mounts (avoids background-tab setTimeout throttling!)
     let editorReady = false;
     for (let i = 0; i < 36; i++) {
+      await flushGeminiHiddenRaf(tabId);
       const check = await chrome.scripting.executeScript({
         target: { tabId },
         func: () =>
@@ -413,16 +460,19 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
       }
     });
 
-    // Step 3: Poll from Service Worker (250ms) until Send button (including Gemini Hydrogen blue up-arrow) is ready & verify submission
+    // Step 3: Pump rAF & poll from Service Worker (250ms) until Send button (including Gemini Hydrogen blue up-arrow) is ready & verify submission
     for (let i = 0; i < 16; i++) {
       await swSleep(250);
+      await flushGeminiHiddenRaf(tabId);
       const sent = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
           const isStopOrNonSend = (el) => {
             if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return true;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return true;
             const rect = el.getBoundingClientRect();
-            if (rect.width < 16 || rect.height < 16) return true;
+            if (!document.hidden && (rect.width < 16 || rect.height < 16)) return true;
             const label = (el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
             if (
               /stop|dừng|ngừng|cancel|hủy|mic|voice|micro|ghi âm|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa/.test(
@@ -476,6 +526,7 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
 
       if (sent?.[0]?.result?.ok) {
         await swSleep(350);
+        await flushGeminiHiddenRaf(tabId);
         const verify = await chrome.scripting.executeScript({
           target: { tabId },
           func: () => {
@@ -506,6 +557,7 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
         );
       }
     });
+    await flushGeminiHiddenRaf(tabId);
     return { autoSent: true, method: 'enter' };
   } catch (err) {
     console.warn('[NovelLens] Auto-paste into Gemini failed:', err);
@@ -515,6 +567,8 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
 
 async function readGeminiSnapshot(tabId, { nudgeHidden = false } = {}) {
   try {
+    // Pump any queued requestAnimationFrame callbacks inside occluded/hidden Gemini tabs BEFORE reading DOM!
+    const flushInfo = await flushGeminiHiddenRaf(tabId);
     const res = await chrome.scripting.executeScript({
       target: { tabId },
       args: [Boolean(nudgeHidden)],
@@ -587,7 +641,6 @@ async function readGeminiSnapshot(tabId, { nudgeHidden = false } = {}) {
           const lbl = (btn.getAttribute('aria-label') || btn.getAttribute('mattooltip') || '').toLowerCase();
           if (/stop|dừng|ngừng|cancel|hủy/.test(lbl)) return true;
           if (btn.classList.contains('stop')) return true;
-          // Gemini Hydrogen renders a small square <rect> inside the right-hand submit button while streaming
           const rectSvg = btn.querySelector('svg rect');
           if (rectSvg) {
             const w = Number(rectSvg.getAttribute('width') || 0);
@@ -624,8 +677,9 @@ async function readGeminiSnapshot(tabId, { nudgeHidden = false } = {}) {
         };
       }
     });
-    return (
-      res?.[0]?.result || {
+    const snap = res?.[0]?.result;
+    if (!snap) {
+      return {
         ok: false,
         count: 0,
         text: '',
@@ -633,8 +687,13 @@ async function readGeminiSnapshot(tabId, { nudgeHidden = false } = {}) {
         generating: false,
         responseComplete: false,
         hidden: false
-      }
-    );
+      };
+    }
+    // Report true OS occlusion state (since MAIN-world patch presents document.hidden=false to Gemini)
+    if (flushInfo && typeof flushInfo.nativelyHidden === 'boolean') {
+      snap.hidden = flushInfo.nativelyHidden;
+    }
+    return snap;
   } catch (err) {
     return {
       ok: false,
@@ -654,29 +713,44 @@ async function wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId) {
   try {
     const gemTab = await chrome.tabs.get(geminiTabId);
     if (!gemTab) return;
+    const srcTab = sourceTabId ? await chrome.tabs.get(sourceTabId).catch(() => null) : null;
 
-    // Case 1: Dedicated Gemini popup window was minimized -> restore to normal WITHOUT stealing focus!
+    // First try pure MAIN-world rAF flush (zero flicker)
+    await flushGeminiHiddenRaf(geminiTabId);
+
+    // Case 1: Dedicated Gemini popup window was minimized -> restore to normal WITHOUT stealing focus
     if (gemTab.windowId) {
       const gemWin = await chrome.windows.get(gemTab.windowId).catch(() => null);
       if (gemWin && gemWin.state === 'minimized') {
         await chrome.windows.update(gemTab.windowId, { state: 'normal', focused: false }).catch(() => {});
         return;
       }
+
+      // Case 3: Dedicated Gemini popup window is 100% occluded behind the main browser window (state === 'normal')
+      // Briefly un-occlude for 160ms so Chrome compositor flushes buffered Angular/SSE paint, then restore story window!
+      if (gemWin && srcTab?.windowId && gemTab.windowId !== srcTab.windowId) {
+        await chrome.windows.update(gemTab.windowId, { focused: true }).catch(() => {});
+        await sleep(160);
+        await flushGeminiHiddenRaf(geminiTabId);
+        await chrome.windows.update(srcTab.windowId, { focused: true }).catch(() => {});
+        return;
+      }
     }
 
-    // Case 2: Gemini is an inactive background tab in the same window -> brief 220ms paint flush then restore story tab
-    if (!gemTab.active && sourceTabId) {
-      const srcTab = await chrome.tabs.get(sourceTabId).catch(() => null);
-      if (srcTab && srcTab.windowId === gemTab.windowId && srcTab.active) {
-        await chrome.tabs.update(geminiTabId, { active: true }).catch(() => {});
-        await sleep(220);
-        await chrome.tabs.update(sourceTabId, { active: true }).catch(() => {});
-      }
+    // Case 2: Gemini is an inactive background tab in the same window -> brief 200ms paint flush then restore story tab
+    if (!gemTab.active && srcTab && srcTab.windowId === gemTab.windowId && srcTab.active) {
+      await chrome.tabs.update(geminiTabId, { active: true }).catch(() => {});
+      await sleep(200);
+      await flushGeminiHiddenRaf(geminiTabId);
+      await chrome.tabs.update(sourceTabId, { active: true }).catch(() => {});
     }
   } catch {
     // Ignore tab/window race conditions
   }
 }
+
+// Track latest Web Novel streaming session per tab so Next-Chapter navigation cancels older loops cleanly
+const activeNovelStreamTokens = new Map();
 
 async function streamGeminiResponseToSourceTab(
   geminiTabId,
@@ -685,11 +759,15 @@ async function streamGeminiResponseToSourceTab(
   { expectedMinChars = 0 } = {}
 ) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const streamToken = `${Date.now()}_${Math.random()}`;
+  activeNovelStreamTokens.set(sourceTabId, streamToken);
+
   const startedAt = Date.now();
   let lastText = '';
   let stableTicks = 0;
   let silentWhileGeneratingTicks = 0;
   let wakeAttempts = 0;
+  let lastWakeAt = 0;
 
   // Keep MV3 Service Worker alive during long chapter streaming
   const keepalive = setInterval(() => {
@@ -697,17 +775,23 @@ async function streamGeminiResponseToSourceTab(
   }, 20000);
 
   try {
+    await ensureGeminiHiddenKeepAlive(geminiTabId);
+
     while (Date.now() - startedAt < 210000) {
+      if (activeNovelStreamTokens.get(sourceTabId) !== streamToken) {
+        return; // Superseded by a newer chapter request on this tab
+      }
       await sleep(300);
-      const shouldNudge = stableTicks >= 6 || silentWhileGeneratingTicks >= 10;
+      const shouldNudge = stableTicks >= 4 || silentWhileGeneratingTicks >= 8;
       const snap = await readGeminiSnapshot(geminiTabId, { nudgeHidden: shouldNudge });
       if (!snap.ok) continue;
 
       const hasNew = snap.count > prevCount && snap.text.length >= 4;
       if (!hasNew) {
-        // If hidden tab hasn't even rendered first tokens after ~6s, wake its paint loop once
-        if (snap.hidden && Date.now() - startedAt > 6000 && wakeAttempts < 2) {
+        // If hidden/occluded tab hasn't rendered first tokens after 4.5s, trigger backup paint-wake
+        if (snap.hidden && Date.now() - startedAt > 4500 && Date.now() - lastWakeAt > 5000 && wakeAttempts < 3) {
           wakeAttempts++;
+          lastWakeAt = Date.now();
           await wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId);
         }
         continue;
@@ -724,7 +808,6 @@ async function streamGeminiResponseToSourceTab(
         lastText = snap.text;
         stableTicks = 0;
         silentWhileGeneratingTicks = 0;
-        // Live-stream partial translation onto the novel page immediately as Gemini types each paragraph!
         chrome.tabs
           .sendMessage(sourceTabId, {
             action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
@@ -733,7 +816,6 @@ async function streamGeminiResponseToSourceTab(
           })
           .catch(() => {});
       } else if (snap.responseComplete && !snap.generating) {
-        // Definitive completion footer (Copy / Good response) is present -> finalize quickly (~1.2s)
         stableTicks++;
         if (stableTicks >= 4) {
           chrome.tabs
@@ -746,29 +828,26 @@ async function streamGeminiResponseToSourceTab(
           return;
         }
       } else if (snap.generating) {
-        // Still actively generating, but if hidden tab froze DOM painting for >5s -> nudge/wake paint loop!
         stableTicks = 0;
         silentWhileGeneratingTicks++;
-        if (snap.hidden && silentWhileGeneratingTicks >= 16 && wakeAttempts < 3) {
+        if (snap.hidden && silentWhileGeneratingTicks >= 14 && Date.now() - lastWakeAt > 5000 && wakeAttempts < 4) {
           wakeAttempts++;
+          lastWakeAt = Date.now();
           silentWhileGeneratingTicks = 0;
           await wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId);
         }
       } else {
-        // !snap.generating AND !snap.responseComplete:
-        // Common when Chrome throttles a hidden/background Gemini tab right after the first line (e.g. "Chương 297:")!
         stableTicks++;
         const looksTruncated = expectedMinChars > 0 && snap.text.length < expectedMinChars;
 
-        // Wake hidden tab if stalled > 3.6s without completion footer
-        if (snap.hidden && stableTicks === 12 && wakeAttempts < 3) {
+        if (snap.hidden && stableTicks === 10 && Date.now() - lastWakeAt > 5000 && wakeAttempts < 4) {
           wakeAttempts++;
+          lastWakeAt = Date.now();
           await wakeHiddenGeminiTabBriefly(geminiTabId, sourceTabId);
           continue;
         }
 
-        // Wait longer if response appears truncated or completion footer hasn't rendered yet
-        const requiredTicks = looksTruncated ? 45 : 20; // 13.5s if suspiciously short, 6s otherwise
+        const requiredTicks = looksTruncated ? 45 : 20;
         if (stableTicks >= requiredTicks) {
           chrome.tabs
             .sendMessage(sourceTabId, {
@@ -782,8 +861,7 @@ async function streamGeminiResponseToSourceTab(
       }
     }
 
-    // Timeout safety flush: apply whatever we received if loop hit 210s cap
-    if (lastText) {
+    if (lastText && activeNovelStreamTokens.get(sourceTabId) === streamToken) {
       chrome.tabs
         .sendMessage(sourceTabId, {
           action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
@@ -794,6 +872,9 @@ async function streamGeminiResponseToSourceTab(
     }
   } finally {
     clearInterval(keepalive);
+    if (activeNovelStreamTokens.get(sourceTabId) === streamToken) {
+      activeNovelStreamTokens.delete(sourceTabId);
+    }
   }
 }
 
@@ -964,6 +1045,7 @@ async function handleOpenGeminiUltra(payload = {}, sender = null) {
     if (startedFreshChat) {
       await waitForTabComplete(targetTabId, 15000);
     }
+    await ensureGeminiHiddenKeepAlive(targetTabId);
     const prevSnap = startedFreshChat ? { count: 0 } : await readGeminiSnapshot(targetTabId);
     const sendRes = await autoPasteAndSendToGeminiTab(targetTabId, payload.promptText);
     autoSent = Boolean(sendRes?.autoSent);
@@ -1190,9 +1272,12 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
   const swSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   try {
+    await ensureGeminiHiddenKeepAlive(tabId);
+
     // Step 1: Wait (from Service Worker!) until Gemini editor exists in DOM (up to 18s for background tab reloads)
     let editorReady = false;
     for (let i = 0; i < 60; i++) {
+      await flushGeminiHiddenRaf(tabId);
       const check = await chrome.scripting.executeScript({
         target: { tabId },
         func: () =>
