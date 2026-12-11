@@ -4,8 +4,10 @@ import { normalizeBBoxToPixels } from '../src/manga/types.js';
 import {
   MangaTranslatorPipeline,
   parseMangaBatchResponse,
-  extractCompletedImagesFromStream
+  extractCompletedImagesFromStream,
+  filterRegionsByOutsideBubbleSetting
 } from '../src/manga/pipeline.js';
+import { isSafeGeminiSendButtonDescriptor } from '../src/shared/gemini-dom-utils.js';
 import {
   planVerticalSlices,
   remapSliceRegionsToFullImage,
@@ -173,4 +175,61 @@ test('extractCompletedImagesFromStream extracts finished image objects from part
   assert.equal(ready.length, 1);
   assert.equal(ready[0].imageIndex, 0);
   assert.equal(ready[0].regions[0].translatedText, 'Chào!');
+});
+
+test('Outside-bubble toggle (translateSfx=false) strictly omits SFX/floating in prompt and hard-filters regions', () => {
+  const pipeline = new MangaTranslatorPipeline();
+  const promptOff = pipeline.buildBatchVisionPrompt({
+    imageCount: 2,
+    sourceLang: 'ko',
+    targetLang: 'vi',
+    translateSfx: false
+  });
+  assert.match(promptOff, /TUYỆT ĐỐI BỎ QUA/);
+  assert.match(promptOff, /KHÔNG trả về "sfx" hay "floating"/);
+
+  const compactOff = pipeline.buildBatchVisionPrompt({
+    imageCount: 2,
+    sourceLang: 'ko',
+    targetLang: 'vi',
+    translateSfx: false,
+    compactPrompt: true
+  });
+  assert.match(compactOff, /BỎ QUA SFX/);
+
+  const mixedRegions = [
+    { box_2d: [100, 100, 200, 400], translatedText: 'Tiến lên!', kind: 'speech' },
+    { box_2d: [220, 100, 320, 400], translatedText: '(Nguy hiểm quá)', kind: 'thought' },
+    { box_2d: [340, 100, 420, 400], translatedText: 'Chương sau...', kind: 'narration' },
+    { box_2d: [450, 100, 600, 300], translatedText: 'XOẸT', kind: 'sfx' },
+    { box_2d: [620, 100, 720, 350], translatedText: 'Bùm!', kind: 'floating' }
+  ];
+
+  const filteredOff = filterRegionsByOutsideBubbleSetting(mixedRegions, { translateOutsideBubbles: false });
+  assert.deepEqual(
+    filteredOff.map((r) => r.kind),
+    ['speech', 'thought', 'narration']
+  );
+
+  const filteredOn = filterRegionsByOutsideBubbleSetting(mixedRegions, { translateOutsideBubbles: true });
+  assert.equal(filteredOn.length, 5);
+});
+
+test('isSafeGeminiSendButtonDescriptor strictly rejects Mic/Voice/Live/Thoại buttons and accepts genuine Send buttons', () => {
+  // Reject Voice / Live / Mic / Stop / Attach in both Vietnamese & English
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Trò chuyện với Gemini' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Dùng micrô' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Use microphone' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Talk to Gemini Live' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Thoại trực tiếp', fontIcon: 'graphic_eq' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ className: 'speech-dictation-mic-button' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Stop response', fontIcon: 'stop' }), false);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Send message', disabled: true }), false);
+
+  // Accept genuine Send buttons
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Send message' }), true);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ ariaLabel: 'Gửi câu lệnh' }), true);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ className: 'send-button' }), true);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ fontIcon: 'arrow_upward' }), true);
+  assert.equal(isSafeGeminiSendButtonDescriptor({ fontIcon: 'send' }), true);
 });

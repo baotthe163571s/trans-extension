@@ -384,6 +384,10 @@
     overlays.clear();
   }
 
+  function hasOverlay(imgEl) {
+    return overlays.has(imgEl);
+  }
+
   function getStats() {
     return {
       renderedImages: overlays.size,
@@ -495,6 +499,7 @@
     clearAll,
     syncAllPositions,
     exportTranslatedChapter,
+    hasOverlay,
     getStats
   };
 })();

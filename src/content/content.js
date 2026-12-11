@@ -846,29 +846,57 @@
   }
 
   let mangaSrcToElements = new Map();
+  let mangaProcessedSrcs = new Set();
 
-  async function startMangaChapterTranslation({ forceFresh = false, dbOnly = false } = {}) {
+  async function startMangaChapterTranslation({
+    forceFresh = false,
+    dbOnly = false,
+    onlyUntranslated = false
+  } = {}) {
     if (!MangaExtractor || !MangaRenderer) {
       return { ok: false, error: 'Module dịch ảnh chưa sẵn sàng.' };
     }
 
-    const images = MangaExtractor.extractChapterImages();
-    if (images.length === 0) {
-      if (dbOnly) return { ok: false, skipped: true };
+    const allImages = MangaExtractor.extractChapterImages();
+    if (allImages.length === 0) {
+      if (dbOnly || onlyUntranslated) return { ok: false, skipped: true };
       const msg = 'Không tìm thấy ảnh truyện tranh nào trên trang này.';
       Toolbar.update({ status: 'error', errorText: msg });
       return { ok: false, error: msg };
     }
 
-    // Build src -> [HTMLImageElement] lookup so background batches can render immediately
-    mangaSrcToElements = new Map();
+    if (forceFresh) {
+      mangaProcessedSrcs.clear();
+      mangaSrcToElements = new Map();
+    }
+
+    const targetImages = onlyUntranslated
+      ? allImages.filter((item) => !mangaProcessedSrcs.has(item.src) && !MangaRenderer.hasOverlay(item.element))
+      : allImages;
+
+    if (targetImages.length === 0) {
+      return { ok: true, skipped: true, total: 0 };
+    }
+
+    // Preserve existing src -> [HTMLImageElement] mappings when translating newly scrolled images incrementally
+    if (!onlyUntranslated) {
+      mangaSrcToElements = new Map();
+    }
     const uniqueUrls = [];
-    for (const item of images) {
+    const seenBatch = new Set();
+    for (const item of targetImages) {
       if (!mangaSrcToElements.has(item.src)) {
         mangaSrcToElements.set(item.src, []);
+      }
+      const elList = mangaSrcToElements.get(item.src);
+      if (!elList.includes(item.element)) {
+        elList.push(item.element);
+      }
+      if (!seenBatch.has(item.src)) {
+        seenBatch.add(item.src);
         uniqueUrls.push(item.src);
       }
-      mangaSrcToElements.get(item.src).push(item.element);
+      mangaProcessedSrcs.add(item.src);
     }
 
     if (!dbOnly) {
@@ -878,7 +906,9 @@
       lastError = '';
       Toolbar.update({
         status: 'translating',
-        progressText: `Đang kiểm tra DB & dịch ngầm ${uniqueUrls.length} ảnh...`,
+        progressText: onlyUntranslated
+          ? `Cuộn trang: đang dịch thêm +${uniqueUrls.length} ảnh mới...`
+          : `Đang kiểm tra DB & dịch ngầm ${uniqueUrls.length} ảnh...`,
         errorText: ''
       });
     }
@@ -890,10 +920,14 @@
         domHints: getPageHintsSafe(),
         imageUrls: uniqueUrls,
         forceFresh: Boolean(forceFresh),
-        dbOnly: Boolean(dbOnly)
+        dbOnly: Boolean(dbOnly),
+        incremental: Boolean(onlyUntranslated)
       });
       return { ok: true, started: !dbOnly, total: res?.total || uniqueUrls.length };
     } catch (err) {
+      for (const u of uniqueUrls) {
+        mangaProcessedSrcs.delete(u);
+      }
       if (!dbOnly) {
         mangaTranslating = false;
         lastError = err?.message || 'Lỗi khởi chạy dịch truyện tranh.';
@@ -950,14 +984,20 @@
     if (msg.finished) {
       mangaTranslating = false;
       lastTranslationSource = msg.fromDb ? 'db' : msg.fromCache ? 'cache' : 'ai';
+      const totalRenderedOnPage = Math.max(
+        mangaProgress.done,
+        MangaRenderer?.getStats?.().renderedImages || 0
+      );
       Toolbar.update({
         status: 'translated',
         progressText: msg.fromDb
-          ? `⚡ Đắp trực tiếp ${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ) từ MySQL DB (0 gọi AI)!`
+          ? `⚡ Đắp trực tiếp ${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ) từ Cloud DB (0 gọi AI)!`
           : msg.fromCache
             ? `✓ Khôi phục tức thì ${mangaProgress.total} ảnh từ bộ nhớ đệm!`
-            : `✓ Hoàn tất ${mangaProgress.done}/${mangaProgress.total} ảnh (${msg.translatedRegions || 0} khung chữ)!`
+            : `✓ Hoàn tất ${mangaProgress.done}/${mangaProgress.total} ảnh (tổng ${totalRenderedOnPage} ảnh đã đắp)!`
       });
+      // Re-check once after finishing in case more lazy-loaded/infinite-scroll images appeared during translation
+      scheduleMangaInfiniteScrollCheck(900);
       return;
     }
 
@@ -1127,6 +1167,8 @@
       if (mangaTranslating) {
         mangaAbortFlag = true;
       }
+      mangaProcessedSrcs.clear();
+      mangaSrcToElements = new Map();
       MangaRenderer?.clearAll();
       refreshStateAndToolbar();
       scheduleAutoTranslateIfEnabled(0);
@@ -1135,9 +1177,46 @@
   window.addEventListener('popstate', checkUrlChange);
   setInterval(checkUrlChange, 700);
 
-  // Infinite Scroll watcher: detects newly appended chapters as user scrolls down and translates ONLY new paragraphs
+  // Infinite Scroll watcher: detects newly appended novel paragraphs OR lazy-loaded / infinite-scroll manga images
   let infiniteScrollTimer = null;
   let lastInfiniteTriggerAt = 0;
+  let mangaInfiniteScrollTimer = null;
+  let lastMangaInfiniteTriggerAt = 0;
+
+  function scheduleMangaInfiniteScrollCheck(delayMs = 1200) {
+    clearTimeout(mangaInfiniteScrollTimer);
+    mangaInfiniteScrollTimer = setTimeout(async () => {
+      try {
+        if (mangaTranslating) return;
+        if (Date.now() - lastMangaInfiniteTriggerAt < 2200) return;
+        if (!MangaExtractor || !MangaRenderer) return;
+
+        // Only trigger on active reading sessions (already translated at least 1 image or chapter URL)
+        const hasActiveSession =
+          mangaProcessedSrcs.size > 0 || MangaRenderer.getStats().renderedImages > 0;
+        if (!hasActiveSession && !isChapterLikeUrl(window.location.href)) return;
+
+        const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
+          url: window.location.href
+        });
+        const s = state?.settings;
+        if (!s || s.extensionEnabled === false || s.readerType !== 'manga' || s.mangaPaused) return;
+        if (s.mangaAutoInfiniteScroll === false) return;
+        if (!s.mangaAutoTranslateGemini) return;
+
+        const imgs = MangaExtractor.extractChapterImages();
+        const newImgs = imgs.filter(
+          (item) => !mangaProcessedSrcs.has(item.src) && !MangaRenderer.hasOverlay(item.element)
+        );
+        if (newImgs.length === 0) return;
+
+        lastMangaInfiniteTriggerAt = Date.now();
+        await startMangaChapterTranslation({ onlyUntranslated: true });
+      } catch (err) {
+        console.warn('[NovelLens] Manga infinite scroll check skipped:', err);
+      }
+    }, delayMs);
+  }
 
   function scheduleInfiniteScrollCheck() {
     clearTimeout(infiniteScrollTimer);
@@ -1177,27 +1256,61 @@
 
   if (document.body && typeof MutationObserver !== 'undefined') {
     const scrollObserver = new MutationObserver((mutations) => {
+      let sawNovelMutation = false;
+      let sawMangaMutation = false;
       for (const m of mutations) {
-        if (m.addedNodes && m.addedNodes.length > 0) {
-          const target = m.target;
-          if (
-            target &&
-            target.nodeType === Node.ELEMENT_NODE &&
-            (target.id === 'novellens-toolbar-host' ||
-              target.id === 'novellens-manga-overlay-layer' ||
-              target.closest?.('#novellens-toolbar-host') ||
-              target.classList?.contains('nl-bilingual-block') ||
-              target.classList?.contains('nl-manga-canvas'))
-          ) {
-            continue;
+        const target = m.target;
+        if (
+          target &&
+          target.nodeType === Node.ELEMENT_NODE &&
+          (target.id === 'novellens-toolbar-host' ||
+            target.id === 'novellens-manga-overlay-layer' ||
+            target.closest?.('#novellens-toolbar-host') ||
+            target.classList?.contains('nl-bilingual-block') ||
+            target.classList?.contains('nl-manga-canvas'))
+        ) {
+          continue;
+        }
+        if (m.type === 'attributes') {
+          if (target?.tagName === 'IMG') {
+            sawMangaMutation = true;
           }
-          scheduleInfiniteScrollCheck();
-          break;
+          continue;
+        }
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          sawNovelMutation = true;
+          for (const node of m.addedNodes) {
+            if (node.nodeType === Node.ELEMENT_NODE && (node.tagName === 'IMG' || node.querySelector?.('img'))) {
+              sawMangaMutation = true;
+              break;
+            }
+          }
         }
       }
+      if (sawNovelMutation) scheduleInfiniteScrollCheck();
+      if (sawMangaMutation) scheduleMangaInfiniteScrollCheck(1200);
     });
-    scrollObserver.observe(document.body, { childList: true, subtree: true });
+    scrollObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src', 'data-src', 'data-original', 'data-lazy-src']
+    });
   }
+
+  // Passive scroll watcher for native loading="lazy" manga images that decode on scroll without DOM mutation
+  let lastScrollProbeAt = 0;
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (cachedState?.settings?.readerType !== 'manga') return;
+      const now = Date.now();
+      if (now - lastScrollProbeAt < 900) return;
+      lastScrollProbeAt = now;
+      scheduleMangaInfiniteScrollCheck(900);
+    },
+    { passive: true }
+  );
 
   // Listen to messages from Popup / Service Worker
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

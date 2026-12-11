@@ -24,18 +24,29 @@ export class MangaTranslatorPipeline {
    * / text region in normalized [ymin, xmin, ymax, xmax] coordinates (0..1000),
    * transcribe the original text, and translate it using the active Novel Context Profile.
    */
-  buildVisionPrompt({ sourceLang = 'auto', targetLang = 'vi', novelProfile = null } = {}) {
+  buildVisionPrompt({
+    sourceLang = 'auto',
+    targetLang = 'vi',
+    novelProfile = null,
+    translateSfx = true
+  } = {}) {
     const targetName = getLanguageName(targetLang);
     const contextBlock = formatNovelContextBlock(novelProfile);
+    const scopeLine = translateSfx
+      ? `Hãy phát hiện TẤT CẢ các khung thoại và vùng chữ trong ảnh (ngôn ngữ gốc: ${sourceLang}), bao gồm cả chữ KHÔNG CÓ BONG BÓNG (suy nghĩ nhân vật, dẫn chuyện ngoài khung, chữ lơ lửng/tiếng động SFX).`
+      : `CHỈ phát hiện và dịch chữ nằm BÊN TRONG bong bóng thoại, bong bóng suy nghĩ và hộp dẫn chuyện có viền rõ ràng (ngôn ngữ gốc: ${sourceLang}). TUYỆT ĐỐI BỎ QUA mọi tiếng động/âm thanh (SFX) và chữ nổi, chữ viết tay, chữ nền nằm NGOÀI bong bóng thoại.`;
+    const kindLine = translateSfx
+      ? '- kind: "speech" | "thought" | "narration" | "floating" | "sfx"'
+      : '- kind: "speech" | "thought" | "narration" (KHÔNG xuất "sfx" hoặc "floating")';
 
     return [
       `Bạn là chuyên gia dịch truyện tranh (Manga / Manhwa / Manhua / Webtoon) sang ${targetName}.`,
-      `Hãy phát hiện TẤT CẢ các khung thoại và vùng chữ trong ảnh (ngôn ngữ gốc: ${sourceLang}), bao gồm cả chữ KHÔNG CÓ BONG BÓNG (suy nghĩ nhân vật, dẫn chuyện ngoài khung, chữ lơ lửng/tiếng động SFX).`,
+      scopeLine,
       'Với mỗi vùng chữ, trả về JSON gồm:',
       '- box_2d: [ymin, xmin, ymax, xmax] theo thang chuẩn 0..1000',
       '- originalText: chữ gốc đọc được',
       `- translatedText: bản dịch ${targetName} ngắn gọn, tự nhiên, phù hợp độ dài khung thoại`,
-      '- kind: "speech" | "thought" | "narration" | "floating" | "sfx"',
+      kindLine,
       contextBlock
     ]
       .filter(Boolean)
@@ -65,7 +76,9 @@ export class MangaTranslatorPipeline {
         : '';
 
     if (compactPrompt) {
-      const sfxTag = translateSfx ? 'kèm chữ không bong bóng & SFX' : 'bỏ qua SFX nhỏ';
+      const sfxTag = translateSfx
+        ? 'kèm chữ không bong bóng & SFX'
+        : 'CHỈ dịch chữ TRONG bong bóng thoại/khung dẫn chuyện, TUYỆT ĐỐI BỎ QUA SFX & chữ nổi ngoài bong bóng';
       return [
         `${chapterMeta}Dịch ${imageCount} ảnh (imageIndex 0..${Math.max(0, imageCount - 1)}, gốc: ${sourceLang} -> ${targetName}, ${sfxTag}). Chỉ trả JSON đúng mẫu Gem.`,
         contextBlock
@@ -76,12 +89,16 @@ export class MangaTranslatorPipeline {
 
     const sfxRule = translateSfx
       ? 'BAO GỒM cả chữ tự do không có bong bóng (suy nghĩ nhân vật, lời dẫn ngoài khung, chữ viết tay/tiếng động SFX như tiếng cười, cảm thán).'
-      : 'Ưu tiên thoại, suy nghĩ và lời dẫn chuyện (có hoặc không có bong bóng); có thể bỏ qua tiếng động SFX trang trí nhỏ.';
+      : 'QUY TẮC LỌC BẮT BUỘC: CHỈ dịch chữ nằm BÊN TRONG bong bóng thoại, bong bóng suy nghĩ và khung/hộp dẫn chuyện có viền rõ ràng. TUYỆT ĐỐI BỎ QUA toàn bộ hiệu ứng âm thanh (SFX) và các chữ nổi, chữ viết tay, chữ nền nằm NGOÀI bong bóng thoại — KHÔNG đưa chúng vào JSON.';
+
+    const kindRule = translateSfx
+      ? '- `kind` nhận một trong 5 giá trị: "speech" (bong bóng thoại), "thought" (suy nghĩ, kể cả không có bong bóng), "narration" (hộp/dòng dẫn chuyện), "floating" (chữ tự do ngoài viền khung hoặc đè lên nền), "sfx" (tiếng động).'
+      : '- `kind` CHỈ nhận một trong 3 giá trị: "speech" (trong bong bóng thoại), "thought" (trong bong bóng suy nghĩ), "narration" (trong khung/hộp dẫn chuyện). KHÔNG trả về "sfx" hay "floating".';
 
     return [
       `Bạn là chuyên gia dịch Manga / Manhwa / Webtoon sang ${targetName}.`,
       `${chapterMeta}Tôi vừa đính kèm ${imageCount} ảnh liên tiếp của cùng một chương truyện theo thứ tự từ trên xuống dưới (chỉ số imageIndex từ 0 đến ${Math.max(0, imageCount - 1)}).`,
-      `Nhiệm vụ: Phát hiện TẤT CẢ các vùng chữ (ngôn ngữ gốc: ${sourceLang}) trên từng ảnh và dịch sang ${targetName} mượt mà, đúng ngữ cảnh, đúng xưng hô.`,
+      `Nhiệm vụ: Phát hiện các vùng chữ hợp lệ (ngôn ngữ gốc: ${sourceLang}) trên từng ảnh và dịch sang ${targetName} mượt mà, đúng ngữ cảnh, đúng xưng hô.`,
       sfxRule,
       'QUY TẮC ĐỊNH DẠNG BẮT BUỘC:',
       '- CHỈ trả về DUY NHẤT một khối JSON hợp lệ (không giải thích, không viết thêm văn bản ngoài JSON).',
@@ -90,8 +107,8 @@ export class MangaTranslatorPipeline {
       '{"images":[{"imageIndex":0,"regions":[{"box_2d":[ymin,xmin,ymax,xmax],"originalText":"...","translatedText":"...","kind":"speech"}]}]}',
       '```',
       '- `box_2d` là mảng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang chuẩn 0..1000 ôm khít vùng chữ.',
-      '- `kind` nhận một trong 5 giá trị: "speech" (bong bóng thoại), "thought" (suy nghĩ, kể cả không có bong bóng), "narration" (hộp/dòng dẫn chuyện), "floating" (chữ tự do ngoài viền khung hoặc đè lên nền), "sfx" (tiếng động).',
-      '- Nếu ảnh nào không có chữ, trả về `"regions": []` cho ảnh đó.',
+      kindRule,
+      '- Nếu ảnh nào không có chữ hợp lệ, trả về `"regions": []` cho ảnh đó.',
       contextBlock
     ]
       .filter(Boolean)
@@ -337,4 +354,17 @@ export function extractCompletedImagesFromStream(rawText) {
   }
 
   return results;
+}
+
+/**
+ * Filters detected manga regions according to the user's outside-bubble (SFX/floating text) toggle.
+ * When `translateOutsideBubbles` is false, strictly drops `sfx` and `floating` regions so background art stays untouched.
+ */
+export function filterRegionsByOutsideBubbleSetting(regions, { translateOutsideBubbles = true } = {}) {
+  if (!Array.isArray(regions) || regions.length === 0) return [];
+  if (translateOutsideBubbles !== false) return regions;
+  return regions.filter((r) => {
+    const k = String(r?.kind || 'speech').trim().toLowerCase();
+    return k !== 'sfx' && k !== 'floating';
+  });
 }

@@ -363,30 +363,10 @@ function renderState() {
   if ($('chkMangaCompactPrompt')) $('chkMangaCompactPrompt').checked = Boolean(settings.mangaCompactPrompt);
   if ($('chkMangaGrayscaleAi')) $('chkMangaGrayscaleAi').checked = settings.mangaGrayscaleForAi !== false;
   if ($('chkMangaAutoDetectNav')) $('chkMangaAutoDetectNav').checked = settings.mangaAutoDetectNav !== false;
+  if ($('chkMangaAutoInfiniteScroll')) $('chkMangaAutoInfiniteScroll').checked = settings.mangaAutoInfiniteScroll !== false;
   if ($('chkMangaAutoTranslateGemini')) $('chkMangaAutoTranslateGemini').checked = Boolean(settings.mangaAutoTranslateGemini);
   if ($('chkMangaAutoDisableDomain')) $('chkMangaAutoDisableDomain').checked = settings.mangaAutoDisableOnDomainChange !== false;
   if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
-  const serverUrl = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
-  const serverHost = (() => {
-    try {
-      return new URL(serverUrl).host;
-    } catch {
-      return serverUrl;
-    }
-  })();
-  const isLocalServer = settings.dbPreset === 'local';
-  const serverSummaryText = `${isLocalServer ? 'Local' : 'Cloud'} • ${serverHost}`;
-
-  const isAdmin = Boolean(appState?.auth?.loggedIn && appState?.auth?.isAdmin);
-  $('btnOpenMangaServerOptions')?.classList.toggle('hidden', !isAdmin);
-  $('btnOpenNovelServerOptions')?.classList.toggle('hidden', !isAdmin);
-
-  if ($('chkMangaDbSync')) $('chkMangaDbSync').checked = settings.dbSyncEnabled !== false;
-  if ($('chkMangaAutoTrackHistory')) $('chkMangaAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
-  if ($('mangaDbModePill')) $('mangaDbModePill').textContent = isLocalServer ? 'Local DB' : 'Cloud DB';
-  if ($('mangaDbServerSummary')) {
-    $('mangaDbServerSummary').textContent = isAdmin ? serverSummaryText : isLocalServer ? 'Chế độ Local DB' : 'Chế độ Cloud DB (Mặc định)';
-  }
 
   const mode = settings.displayMode || 'replace';
   $('modeReplaceBtn').classList.toggle('active', mode === 'replace');
@@ -406,12 +386,6 @@ function renderState() {
   $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
   $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
   $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
-  if ($('chkDbSync')) $('chkDbSync').checked = settings.dbSyncEnabled !== false;
-  if ($('chkAutoTrackHistory')) $('chkAutoTrackHistory').checked = settings.autoTrackReadHistory !== false;
-  if ($('novelDbModePill')) $('novelDbModePill').textContent = isLocalServer ? 'Local DB' : 'Cloud DB';
-  if ($('novelDbServerSummary')) {
-    $('novelDbServerSummary').textContent = isAdmin ? serverSummaryText : isLocalServer ? 'Chế độ Local DB' : 'Chế độ Cloud DB (Mặc định)';
-  }
   $('apiKeyInput').value = settings.apiKey || '';
   populateModelSelects(
     settings.model || 'gemini-3.5-flash-lite',
@@ -607,9 +581,6 @@ function wireEvents() {
     await sendBg(ACTIONS.SAVE_SETTINGS, { mangaTranslateSfx: Boolean(e.target.checked) });
   });
 
-  $('btnOpenMangaServerOptions')?.addEventListener('click', () => openOptionsSection('server'));
-  $('btnOpenNovelServerOptions')?.addEventListener('click', () => openOptionsSection('server'));
-
   $('btnSaveMangaSettings')?.addEventListener('click', async () => {
     try {
       const gemUrl = $('mangaGemUrlInput').value.trim() || 'https://gemini.google.com/app';
@@ -623,11 +594,10 @@ function wireEvents() {
         mangaCompactPrompt: $('chkMangaCompactPrompt').checked,
         mangaGrayscaleForAi: $('chkMangaGrayscaleAi') ? $('chkMangaGrayscaleAi').checked : true,
         mangaAutoDetectNav: $('chkMangaAutoDetectNav').checked,
+        mangaAutoInfiniteScroll: $('chkMangaAutoInfiniteScroll') ? $('chkMangaAutoInfiniteScroll').checked : true,
         mangaAutoTranslateGemini: $('chkMangaAutoTranslateGemini').checked,
         mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
-        mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked,
-        dbSyncEnabled: $('chkMangaDbSync') ? $('chkMangaDbSync').checked : true,
-        autoTrackReadHistory: $('chkMangaAutoTrackHistory') ? $('chkMangaAutoTrackHistory').checked : true
+        mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked
       });
       await loadState();
       showInlineStatus($('mangaSettingsStatus'), '✓ Đã lưu cài đặt Truyện Tranh!', 'ok');
@@ -1160,8 +1130,6 @@ function wireEvents() {
         autoTranslateGemini: autoGemini,
         autoTranslateApi: autoApi,
         autoDisableOnDomainChange: $('chkAutoDisableDomain').checked,
-        dbSyncEnabled: $('chkDbSync') ? $('chkDbSync').checked : true,
-        autoTrackReadHistory: $('chkAutoTrackHistory') ? $('chkAutoTrackHistory').checked : true,
         apiKey: $('apiKeyInput').value.trim(),
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,

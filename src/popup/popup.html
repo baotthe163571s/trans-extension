@@ -308,8 +308,8 @@
               </div>
             </div>
 
-            <label class="switch-row mt-8" for="chkMangaTranslateSfx">
-              <span class="switch-label">Dịch cả suy nghĩ không bong bóng &amp; chữ tự do/SFX</span>
+            <label class="switch-row mt-8" for="chkMangaTranslateSfx" title="Tắt để chỉ dịch thoại trong bong bóng và hộp dẫn chuyện, không làm mờ tiếng động (SFX) hay chữ nổi ngoài bong bóng">
+              <span class="switch-label">Dịch chữ nổi &amp; tiếng động ngoài bong bóng (SFX)</span>
               <span class="switch">
                 <input type="checkbox" id="chkMangaTranslateSfx" />
                 <span class="switch-slider"></span>
@@ -415,6 +415,14 @@
             </span>
           </label>
 
+          <label class="switch-row" for="chkMangaAutoInfiniteScroll">
+            <span class="switch-label">Tự dịch ảnh mới khi cuộn trang (Infinite Scroll)</span>
+            <span class="switch">
+              <input type="checkbox" id="chkMangaAutoInfiniteScroll" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
           <label class="switch-row" for="chkMangaAutoTranslateGemini">
             <span class="switch-label">Tự động dịch chapter ảnh với Gemini (0 tốn API)</span>
             <span class="switch">
@@ -438,36 +446,7 @@
         </div>
 
         <div class="card">
-          <div class="card-head">
-            <span class="card-label">🗄️ Đồng bộ Cloud DB (Thành viên)</span>
-            <span id="mangaDbModePill" class="badge-optional">Cloud DB</span>
-          </div>
-          <p class="muted small-text">
-            Chế độ Khách dùng <strong>cache trình duyệt</strong>. Khi <strong>đăng nhập tài khoản</strong>, chapter &amp; lịch sử đọc tự đồng bộ Cloud DB.
-          </p>
-
-          <label class="switch-row mt-8" for="chkMangaDbSync">
-            <span class="switch-label">Trùng truyện + chapter + web → đắp DB luôn</span>
-            <span class="switch">
-              <input type="checkbox" id="chkMangaDbSync" />
-              <span class="switch-slider"></span>
-            </span>
-          </label>
-
-          <label class="switch-row" for="chkMangaAutoTrackHistory">
-            <span class="switch-label">Tự động lưu lịch sử đọc &amp; vị trí trang</span>
-            <span class="switch">
-              <input type="checkbox" id="chkMangaAutoTrackHistory" />
-              <span class="switch-slider"></span>
-            </span>
-          </label>
-
-          <div class="drawer-foot mt-8">
-            <span id="mangaDbServerSummary" class="muted tiny-text">Cloud • novellens-bridge-api.onrender.com</span>
-            <button id="btnOpenMangaServerOptions" type="button" class="link-btn small">Cài đặt máy chủ ↗</button>
-          </div>
-
-          <div class="input-row mt-10">
+          <div class="input-row">
             <button id="btnSaveMangaSettings" type="button" class="btn btn-primary flex-1">
               Lưu cài đặt Truyện Tranh
             </button>
@@ -779,37 +758,6 @@
               <span class="switch-slider"></span>
             </span>
           </label>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <span class="card-label">🗄️ Đồng bộ Cloud DB (Thành viên)</span>
-            <span id="novelDbModePill" class="badge-optional">Cloud DB</span>
-          </div>
-          <p class="muted small-text">
-            Chế độ Khách dùng <strong>cache trình duyệt</strong>. Khi <strong>đăng nhập tài khoản</strong>, chapter &amp; lịch sử đọc tự đồng bộ lên Cloud DB.
-          </p>
-
-          <label class="switch-row mt-8" for="chkDbSync">
-            <span class="switch-label">Bật đồng bộ &amp; đắp trực tiếp từ Cloud DB</span>
-            <span class="switch">
-              <input type="checkbox" id="chkDbSync" />
-              <span class="switch-slider"></span>
-            </span>
-          </label>
-
-          <label class="switch-row" for="chkAutoTrackHistory">
-            <span class="switch-label">Tự động lưu lịch sử đọc &amp; vị trí đoạn</span>
-            <span class="switch">
-              <input type="checkbox" id="chkAutoTrackHistory" />
-              <span class="switch-slider"></span>
-            </span>
-          </label>
-
-          <div class="drawer-foot mt-8">
-            <span id="novelDbServerSummary" class="muted tiny-text">Cloud • novellens-bridge-api.onrender.com</span>
-            <button id="btnOpenNovelServerOptions" type="button" class="link-btn small">Cài đặt máy chủ ↗</button>
-          </div>
         </div>
 
         <div class="card">

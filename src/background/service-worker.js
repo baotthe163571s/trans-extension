@@ -34,7 +34,8 @@ import { extractNormalizedDomain } from '../shared/dom-utils.js';
 import {
   MangaTranslatorPipeline,
   parseMangaBatchResponse,
-  extractCompletedImagesFromStream
+  extractCompletedImagesFromStream,
+  filterRegionsByOutsideBubbleSetting
 } from '../manga/pipeline.js';
 import {
   planVerticalSlices,
@@ -450,97 +451,137 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
     }
     if (!editorReady) return { autoSent: false, reason: 'no-editor' };
 
-    // Step 2: Insert prompt text cleanly (zero sleep inside tab)
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      args: [promptText],
-      func: (textToSend) => {
-        const editor =
-          document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
-          document.querySelector('div.ql-editor[contenteditable="true"]') ||
-          document.querySelector('[role="textbox"][contenteditable="true"]');
-        if (!editor) return false;
-        editor.focus();
-        editor.textContent = '';
-        const lines = String(textToSend || '').split('\n');
-        for (const line of lines) {
-          const p = document.createElement('p');
-          if (line.length > 0) {
-            p.textContent = line;
-          } else {
-            p.appendChild(document.createElement('br'));
-          }
-          editor.appendChild(p);
-        }
-        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-        editor.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }
-    });
+    // Step 2: Insert prompt text cleanly via execCommand first so Angular/Quill reliably enables Send (instead of keeping Mic/Voice)
+    const insertPromptIntoEditor = async () => {
+      await flushGeminiHiddenRaf(tabId);
+      const res = await chrome.scripting.executeScript({
+        target: { tabId },
+        args: [promptText],
+        func: (textToSend) => {
+          const editor =
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[role="textbox"][contenteditable="true"]');
+          if (!editor) return { ok: false, len: 0 };
 
-    // Step 3: Pump rAF & poll from Service Worker (250ms) until Send button (including Gemini Hydrogen blue up-arrow) is ready & verify submission
+          editor.focus();
+          try {
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+            document.execCommand('delete', false);
+            document.execCommand('insertText', false, String(textToSend || ''));
+          } catch {
+            // fall through to DOM insertion
+          }
+
+          if ((editor.innerText || editor.textContent || '').trim().length === 0) {
+            editor.textContent = '';
+            const lines = String(textToSend || '').split('\n');
+            for (const line of lines) {
+              const p = document.createElement('p');
+              if (line.length > 0) {
+                p.textContent = line;
+              } else {
+                p.appendChild(document.createElement('br'));
+              }
+              editor.appendChild(p);
+            }
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+            editor.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return { ok: true, len: (editor.innerText || editor.textContent || '').trim().length };
+        }
+      });
+      await flushGeminiHiddenRaf(tabId);
+      return res?.[0]?.result || { ok: false, len: 0 };
+    };
+
+    await insertPromptIntoEditor();
+
+    // Step 3: Pump rAF & poll from Service Worker (250ms) until explicit Send button is ready (NEVER clicking Mic/Voice/Live!)
     for (let i = 0; i < 16; i++) {
       await swSleep(250);
       await flushGeminiHiddenRaf(tabId);
       const sent = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
-          const isStopOrNonSend = (el) => {
-            if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return true;
+          const editor =
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[role="textbox"][contenteditable="true"]');
+          const editorLen = (editor?.innerText || editor?.textContent || '').trim().length;
+          if (editorLen === 0) {
+            return { ok: false, emptyEditor: true };
+          }
+
+          const NON_SEND_RE =
+            /(stop|dừng|ngừng|cancel|hủy|mic|micrô|micro|voice|live|talk|speak|speech|audio|dictat|listen|trò chuyện|nói chuyện|giọng nói|thoại|đàm thoại|âm thanh|ghi âm|cuộc gọi|call|waveform|graphic_eq|record|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa|attach|đính kèm|image|ảnh|file|tệp|canvas|deep research|nghiên cứu)/i;
+          const NON_SEND_META_RE =
+            /(^|[\s_-])(stop|mic|microphone|voice|live|speech|dictation|waveform|graphic_eq|upload|attach|menu|more|tool|close|remove)([\s_-]|$)/i;
+
+          const isValidSendBtn = (el) => {
+            if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
             const style = window.getComputedStyle(el);
-            if (style.display === 'none' || style.visibility === 'hidden') return true;
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
             const rect = el.getBoundingClientRect();
-            if (!document.hidden && (rect.width < 16 || rect.height < 16)) return true;
-            const label = (el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
-            if (
-              /stop|dừng|ngừng|cancel|hủy|mic|voice|micro|ghi âm|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa/.test(
-                label
-              )
-            ) {
-              return true;
+            if (!document.hidden && (rect.width < 16 || rect.height < 16)) return false;
+
+            const aria = el.getAttribute('aria-label') || '';
+            const tip = el.getAttribute('mattooltip') || '';
+            const txt = (el.innerText || el.textContent || '').trim();
+            const cls = typeof el.className === 'string' ? el.className : '';
+            const testId = el.getAttribute('data-test-id') || '';
+            const iconEl = el.querySelector('mat-icon');
+            const fontIcon = iconEl?.getAttribute('fonticon') || iconEl?.getAttribute('data-mat-icon-name') || '';
+
+            if (NON_SEND_RE.test(`${aria} ${tip} ${txt}`)) return false;
+            if (NON_SEND_META_RE.test(`${cls} ${testId} ${fontIcon}`)) return false;
+            if (el.classList.contains('stop') || el.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) {
+              return false;
             }
-            if (
-              el.classList.contains('stop') ||
-              el.querySelector('.stop-icon, mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
-            ) {
-              return true;
-            }
-            return false;
+            return true;
           };
 
           const explicit = Array.from(
             document.querySelectorAll(
               'button.send-button, button[aria-label*="Send"], button[aria-label*="Gửi"], button[aria-label*="Submit"], button[data-test-id="send-button"]'
             )
-          ).find((el) => !isStopOrNonSend(el));
+          ).find(isValidSendBtn);
 
           if (explicit) {
             explicit.click();
             return { ok: true, method: 'explicit' };
           }
 
-          // Gemini Hydrogen blue up-arrow fallback inside input area
-          const editor =
-            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
-            document.querySelector('div.ql-editor[contenteditable="true"]') ||
-            document.querySelector('[role="textbox"][contenteditable="true"]');
+          // Strict icon fallback inside input area (ONLY explicit send / arrow_upward icons, NEVER blind svg or rightmost Mic/Live!)
           const inputRoot =
             editor?.closest('input-area-v2, .input-area-container, .input-area, form') ||
             editor?.parentElement?.parentElement?.parentElement?.parentElement;
           const areaBtns = inputRoot ? Array.from(inputRoot.querySelectorAll('button')) : [];
-          const validBtns = areaBtns.filter((el) => !isStopOrNonSend(el));
-          const arrowBtn =
-            validBtns.find((el) =>
-              Boolean(el.querySelector('mat-icon[fonticon*="arrow"], mat-icon[fonticon*="send"], svg'))
-            ) || validBtns[validBtns.length - 1];
+          const strictIconBtn = areaBtns.find((el) => {
+            if (!isValidSendBtn(el)) return false;
+            return Boolean(
+              el.querySelector(
+                'mat-icon[fonticon="send"], mat-icon[data-mat-icon-name="send"], mat-icon[fonticon="arrow_upward"], mat-icon[data-mat-icon-name="arrow_upward"], mat-icon[fonticon*="send"]'
+              )
+            );
+          });
 
-          if (arrowBtn) {
-            arrowBtn.click();
-            return { ok: true, method: 'hydrogen-area-btn' };
+          if (strictIconBtn) {
+            strictIconBtn.click();
+            return { ok: true, method: 'strict-icon' };
           }
           return { ok: false };
         }
       });
+
+      if (sent?.[0]?.result?.emptyEditor) {
+        await insertPromptIntoEditor();
+        continue;
+      }
 
       if (sent?.[0]?.result?.ok) {
         await swSleep(350);
@@ -1381,57 +1422,99 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
       await swSleep(300);
     }
 
-    // Step 4: Insert prompt text (no sleep inside tab)
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      args: [promptText],
-      func: (textToSend) => {
-        const editor =
-          document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
-          document.querySelector('div.ql-editor[contenteditable="true"]') ||
-          document.querySelector('[role="textbox"][contenteditable="true"]');
-        if (!editor) return false;
-        editor.focus();
-        editor.textContent = '';
-        const lines = String(textToSend || '').split('\n');
-        for (const line of lines) {
-          const p = document.createElement('p');
-          if (line.length > 0) {
-            p.textContent = line;
-          } else {
-            p.appendChild(document.createElement('br'));
-          }
-          editor.appendChild(p);
-        }
-        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-        editor.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }
-    });
+    // Step 4: Insert prompt text reliably via execCommand first (so Angular/Quill swaps Mic/Voice -> Send immediately)
+    const insertMangaPromptText = async () => {
+      await flushGeminiHiddenRaf(tabId);
+      const res = await chrome.scripting.executeScript({
+        target: { tabId },
+        args: [promptText],
+        func: (textToSend) => {
+          const editor =
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[role="textbox"][contenteditable="true"]');
+          if (!editor) return { ok: false, len: 0 };
 
-    // Step 5: Poll from Service Worker (250ms) until Send button is enabled (including Gemini Hydrogen blue up-arrow ↑), click & verify!
+          editor.focus();
+          try {
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+            document.execCommand('delete', false);
+            document.execCommand('insertText', false, String(textToSend || ''));
+          } catch {
+            // fall through to DOM insertion
+          }
+
+          if ((editor.innerText || editor.textContent || '').trim().length === 0) {
+            editor.textContent = '';
+            const lines = String(textToSend || '').split('\n');
+            for (const line of lines) {
+              const p = document.createElement('p');
+              if (line.length > 0) {
+                p.textContent = line;
+              } else {
+                p.appendChild(document.createElement('br'));
+              }
+              editor.appendChild(p);
+            }
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+            editor.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return { ok: true, len: (editor.innerText || editor.textContent || '').trim().length };
+        }
+      });
+      await flushGeminiHiddenRaf(tabId);
+      return res?.[0]?.result || { ok: false, len: 0 };
+    };
+
+    await insertMangaPromptText();
+
+    // Step 5: Poll from Service Worker (250ms) until genuine Send button is enabled — strictly NEVER clicking Mic/Voice/Live ("Thoại")!
     let lastButtonsDebug = '';
     for (let i = 0; i < 16; i++) {
       await swSleep(250);
+      await flushGeminiHiddenRaf(tabId);
       const sent = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
-          const isStopOrNonSend = (el) => {
-            if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return true;
+          const editor =
+            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[role="textbox"][contenteditable="true"]');
+          const editorLen = (editor?.innerText || editor?.textContent || '').trim().length;
+          if (editorLen === 0) {
+            return { ok: false, emptyEditor: true };
+          }
+
+          const NON_SEND_RE =
+            /(stop|dừng|ngừng|cancel|hủy|mic|micrô|micro|voice|live|talk|speak|speech|audio|dictat|listen|trò chuyện|nói chuyện|giọng nói|thoại|đàm thoại|âm thanh|ghi âm|cuộc gọi|call|waveform|graphic_eq|record|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa|attach|đính kèm|image|ảnh|file|tệp|canvas|deep research|nghiên cứu)/i;
+          const NON_SEND_META_RE =
+            /(^|[\s_-])(stop|mic|microphone|voice|live|speech|dictation|waveform|graphic_eq|upload|attach|menu|more|tool|close|remove)([\s_-]|$)/i;
+
+          const isValidSendBtn = (el) => {
+            if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
             const rect = el.getBoundingClientRect();
-            if (rect.width < 16 || rect.height < 16) return true;
-            const label = (el.getAttribute('aria-label') || el.getAttribute('mattooltip') || '').toLowerCase();
-            if (
-              /stop|dừng|cancel|hủy|mic|voice|micro|ghi âm|upload|add|plus|thêm|tải|menu|more|tool|công cụ|model|close|đóng|remove|xóa/.test(
-                label
-              )
-            ) {
-              return true;
-            }
+            if (!document.hidden && (rect.width < 16 || rect.height < 16)) return false;
+
+            const aria = el.getAttribute('aria-label') || '';
+            const tip = el.getAttribute('mattooltip') || '';
+            const txt = (el.innerText || el.textContent || '').trim();
+            const cls = typeof el.className === 'string' ? el.className : '';
+            const testId = el.getAttribute('data-test-id') || '';
+            const iconEl = el.querySelector('mat-icon');
+            const fontIcon = iconEl?.getAttribute('fonticon') || iconEl?.getAttribute('data-mat-icon-name') || '';
+
+            if (NON_SEND_RE.test(`${aria} ${tip} ${txt}`)) return false;
+            if (NON_SEND_META_RE.test(`${cls} ${testId} ${fontIcon}`)) return false;
             if (el.classList.contains('stop') || el.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) {
-              return true;
+              return false;
             }
-            return false;
+            return true;
           };
 
           // 1) Explicit Send selectors
@@ -1439,7 +1522,7 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
             document.querySelectorAll(
               'button.send-button, button[aria-label*="Send"], button[aria-label*="Gửi"], button[aria-label*="Submit"], button[data-test-id="send-button"]'
             )
-          ).find((el) => !isStopOrNonSend(el));
+          ).find(isValidSendBtn);
 
           if (explicit) {
             explicit.click();
@@ -1450,32 +1533,27 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
             };
           }
 
-          // 2) Gemini Hydrogen UI fallback: find blue up-arrow / rightmost button inside input area container
-          const editor =
-            document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
-            document.querySelector('div.ql-editor[contenteditable="true"]') ||
-            document.querySelector('[role="textbox"][contenteditable="true"]');
+          // 2) Strict Gemini icon fallback inside input area (ONLY send / arrow_upward icon, NEVER blind svg or rightmost Mic/Live!)
           const inputRoot =
             editor?.closest('input-area-v2, .input-area-container, .input-area, form') ||
             editor?.parentElement?.parentElement?.parentElement?.parentElement;
 
           const areaBtns = inputRoot ? Array.from(inputRoot.querySelectorAll('button')) : [];
-          const validBtns = areaBtns.filter((el) => !isStopOrNonSend(el));
-          const arrowBtn =
-            validBtns.find((el) =>
-              Boolean(
-                el.querySelector(
-                  'mat-icon[fonticon*="arrow"], mat-icon[fonticon*="send"], svg path[d*="M12"], svg'
-                )
+          const strictIconBtn = areaBtns.find((el) => {
+            if (!isValidSendBtn(el)) return false;
+            return Boolean(
+              el.querySelector(
+                'mat-icon[fonticon="send"], mat-icon[data-mat-icon-name="send"], mat-icon[fonticon="arrow_upward"], mat-icon[data-mat-icon-name="arrow_upward"], mat-icon[fonticon*="send"]'
               )
-            ) || validBtns[validBtns.length - 1];
+            );
+          });
 
-          if (arrowBtn) {
-            arrowBtn.click();
+          if (strictIconBtn) {
+            strictIconBtn.click();
             return {
               ok: true,
-              method: 'hydrogen-area-btn',
-              label: arrowBtn.getAttribute('aria-label') || arrowBtn.className
+              method: 'strict-icon',
+              label: strictIconBtn.getAttribute('aria-label') || strictIconBtn.className
             };
           }
 
@@ -1488,6 +1566,11 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
 
       const r = sent?.[0]?.result;
       if (r?.debugList) lastButtonsDebug = r.debugList;
+      if (r?.emptyEditor) {
+        appendDebugLog('SEND_REINSERT', `editor cleared before send on tick ${i}, re-inserting prompt`);
+        await insertMangaPromptText();
+        continue;
+      }
 
       if (r?.ok) {
         // Verify after 350ms that the prompt was actually submitted (editor cleared or generating started)
@@ -1755,6 +1838,10 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
   };
 
   const grayscaleForAi = settings.mangaGrayscaleForAi !== false;
+  const translateOutsideBubbles = settings.mangaTranslateSfx !== false;
+  const isIncremental = Boolean(payload.incremental);
+  const filterRegions = (regs) =>
+    filterRegionsByOutsideBubbleSetting(regs, { translateOutsideBubbles });
 
   const fetchBatchImages = async (urls) => {
     let loggedFetchErr = false;
@@ -1857,11 +1944,12 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     // Track per-image accumulated regions for live streaming!
     const liveRegionsBySrc = new Map();
     const mapUnitRegions = (unit, rawRegions) => {
-      if (!Array.isArray(rawRegions) || rawRegions.length === 0) return [];
+      const filtered = filterRegions(rawRegions);
+      if (filtered.length === 0) return [];
       if (unit.slice && unit.fullHeight > 0) {
-        return remapSliceRegionsToFullImage(rawRegions, unit.slice, unit.fullHeight);
+        return remapSliceRegionsToFullImage(filtered, unit.slice, unit.fullHeight);
       }
-      return rawRegions;
+      return filtered;
     };
 
     let batchRes = null;
@@ -2003,17 +2091,24 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
 
     // 0. Member Tier ONLY: Check MySQL DB first by (story_name + chapter + website + story_type='manga').
     // Guests bypass DB completely and use browser cache (step 1).
-    if (!payload.forceFresh && dbEnabled && storyMeta.isValid) {
+    if (!payload.forceFresh && !isIncremental && dbEnabled && storyMeta.isValid) {
       const dbRes = await lookupChapterInDb(settings.dbApiUrl, storyMeta, { token: memberCtx.token });
       if (dbRes.unauthorized) {
         await clearAuthSessionForUrl(settings.dbApiUrl);
       }
       if (dbRes.found && dbRes.chapter && !job.abort) {
-        const { regionsBySrc, totalRegions } = matchMangaOverlayToImages(dbRes.chapter, imageUrls);
-        if (totalRegions > 0) {
+        const { regionsBySrc, totalRegions: rawTotalRegions } = matchMangaOverlayToImages(dbRes.chapter, imageUrls);
+        let filteredTotalRegions = 0;
+        const filteredBySrc = {};
+        for (const src of imageUrls) {
+          const regs = filterRegions(regionsBySrc[src] || []);
+          filteredBySrc[src] = regs;
+          filteredTotalRegions += regs.length;
+        }
+        if (rawTotalRegions > 0) {
           const withBitmaps = await Promise.all(
             imageUrls.map(async (src) => {
-              const regions = Array.isArray(regionsBySrc[src]) ? regionsBySrc[src] : [];
+              const regions = filteredBySrc[src] || [];
               if (regions.length === 0) return { src, dataUrl: null, regions: [] };
               try {
                 const fetched = await fetchImageAsDataUrl(src, {
@@ -2028,10 +2123,10 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
             })
           );
           job.done = job.total;
-          job.translatedRegions = totalRegions;
+          job.translatedRegions = filteredTotalRegions;
           appendDebugLog(
             'DB_HIT_MANGA',
-            `${storyMeta.storyName} | ch.${storyMeta.chapter} | ${storyMeta.website} (${totalRegions} regions)`
+            `${storyMeta.storyName} | ch.${storyMeta.chapter} | ${storyMeta.website} (${filteredTotalRegions} regions)`
           );
           fireAndForgetReadHistory(settings, memberCtx.token, storyMeta, {
             lastPageIndex: 0,
@@ -2070,7 +2165,7 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
     const cachedToRender = [];
     for (const src of imageUrls) {
       if (Array.isArray(cachedMap[src])) {
-        cachedToRender.push({ src, regions: cachedMap[src] });
+        cachedToRender.push({ src, regions: filterRegions(cachedMap[src]) });
       } else {
         pendingUrls.push(src);
       }
@@ -2161,8 +2256,8 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       }
       totalFetchedOk += validBatch.length;
 
-      // 1 Chapter = 1 Dedicated Gemini Chat: start fresh on batch 0 of each new chapter!
-      const startNewChapterChat = bIdx === 0 && !isSingleImageRetry;
+      // 1 Chapter = 1 Dedicated Gemini Chat: start fresh on batch 0 of a new chapter (keep same chat for incremental infinite-scroll batches!)
+      const startNewChapterChat = bIdx === 0 && !isSingleImageRetry && !isIncremental;
       const translatedItems = await translateValidBatchWithFallback(validBatch, {
         forceFresh: startNewChapterChat,
         batchIndex: bIdx,
@@ -2202,8 +2297,8 @@ async function runMangaChapterJob(sourceTabId, payload = {}) {
       let saveUrls = imageUrls;
       let saveRegionsMap = cachedMap;
 
-      // For right-click single image retry, merge with existing DB record instead of overwriting other pages
-      if (isSingleImageRetry) {
+      // For single image retry or infinite-scroll incremental batches, merge with existing DB record instead of overwriting earlier pages
+      if (isSingleImageRetry || isIncremental) {
         const existingDb = await lookupChapterInDb(settings.dbApiUrl, storyMeta, {
           token: memberCtx.token
         }).catch(() => null);

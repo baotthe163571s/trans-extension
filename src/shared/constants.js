@@ -120,6 +120,7 @@ export const DEFAULT_SETTINGS = {
   mangaHideAfterFirst: true,
   mangaCompactPrompt: false,
   mangaAutoDetectNav: true,
+  mangaAutoInfiniteScroll: true,
   mangaAutoTranslateGemini: true,
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,
