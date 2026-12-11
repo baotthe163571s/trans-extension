@@ -131,7 +131,12 @@ export const DEFAULT_SETTINGS = {
   dbPreset: 'cloud', // 'cloud' | 'local'
   dbApiUrl: DEFAULT_CLOUD_DB_API_URL,
   dbCloudUrl: DEFAULT_CLOUD_DB_API_URL,
-  autoTrackReadHistory: true
+  autoTrackReadHistory: true,
+  // Custom AI Voice Reader (VieNeu-TTS / OpenAI-compatible /v1/audio/speech)
+  customTtsUrl: '',
+  customTtsApiKey: '',
+  customTtsVoice: '',
+  customTtsModel: 'vieneu-tts'
 };
 
 export const STORAGE_KEYS = {

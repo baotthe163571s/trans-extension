@@ -1083,7 +1083,10 @@
         Toolbar.update({ status: 'error', errorText: 'Không tìm thấy đoạn văn để đọc. Hãy chọn vùng truyện!' });
         return;
       }
-      player.start(extracted.items, 0);
+      const preferLongChunks = Boolean(
+        cachedState?.settings?.customTtsUrl || cachedState?.settings?.apiKey
+      );
+      player.start(extracted.items, 0, { preferLongChunks });
     },
     onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
     onTtsNext: () => window.NovelLensTtsPlayer?.next(),

@@ -796,6 +796,39 @@
         </div>
 
         <div class="card">
+          <div class="card-head">
+            <span class="card-title">🎙️ GIỌNG ĐỌC AI (VIENEU-TTS / CUSTOM TTS)</span>
+            <span class="badge-optional">Miễn phí Local</span>
+          </div>
+          <p class="hint-text">
+            Kết nối server <strong>VieNeu-TTS</strong> (chuẩn OpenAI <code>/v1/audio/speech</code>) chạy trên máy bạn hoặc cloud để đọc truyện siêu tự nhiên, không trễ. Để trống sẽ dùng Gemini TTS / Google TTS.
+          </p>
+          <div class="field mt-8">
+            <label for="customTtsUrlInput">Custom TTS Endpoint URL</label>
+            <input type="url" id="customTtsUrlInput" class="text-input" placeholder="http://127.0.0.1:8000/v1/audio/speech" />
+          </div>
+          <div class="input-row mt-8">
+            <div class="field flex-1">
+              <label for="customTtsVoiceInput">Tên giọng (Voice)</label>
+              <input type="text" id="customTtsVoiceInput" class="text-input" placeholder="VD: Bình / Ngọc Lan" />
+            </div>
+            <div class="field flex-1">
+              <label for="customTtsModelInput">Model</label>
+              <input type="text" id="customTtsModelInput" class="text-input" placeholder="vieneu-tts" />
+            </div>
+          </div>
+          <div class="field mt-8">
+            <label for="customTtsApiKeyInput">API Key (tùy chọn — chạy Local thì để trống)</label>
+            <input type="password" id="customTtsApiKeyInput" class="text-input" placeholder="vn_sk_... (không bắt buộc)" autocomplete="off" />
+          </div>
+          <div class="input-row mt-8">
+            <button id="btnTestCustomTts" type="button" class="btn btn-accent flex-1">🔊 Nghe thử giọng</button>
+            <button id="btnSaveCustomTts" type="button" class="btn btn-primary flex-1">Lưu giọng đọc</button>
+          </div>
+          <div id="customTtsStatus" class="inline-status hidden"></div>
+        </div>
+
+        <div class="card">
           <div class="field">
             <label for="modelSelect">Model dịch chương truyện</label>
             <select id="modelSelect" class="select-input"></select>

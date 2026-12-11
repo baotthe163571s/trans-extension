@@ -3337,7 +3337,94 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const pitch = Number(payload.pitch || 0);
         if (!text) return { ok: false, error: 'Không có nội dung để đọc.' };
 
-        // 1. Official Gemini 2.5 Flash Expressive TTS (when user has Gemini API Key — genuine storytelling emotion, 0 403!)
+        const toBase64Audio = (arrayBuffer, mimeType = 'audio/mpeg') => {
+          const bytes = new Uint8Array(arrayBuffer);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          return `data:${mimeType};base64,${btoa(binary)}`;
+        };
+
+        // 1. Custom TTS Endpoint (VieNeu-TTS local/cloud or any OpenAI-compatible /v1/audio/speech)
+        const customUrl = String(
+          payload.customTtsUrl !== undefined ? payload.customTtsUrl : settings.customTtsUrl || ''
+        ).trim();
+        if (/^https?:\/\/.+/i.test(customUrl)) {
+          const customKey = String(
+            payload.customTtsApiKey !== undefined ? payload.customTtsApiKey : settings.customTtsApiKey || ''
+          ).trim();
+          const customModel = String(
+            payload.customTtsModel !== undefined ? payload.customTtsModel : settings.customTtsModel || 'vieneu-tts'
+          ).trim() || 'vieneu-tts';
+          const configuredVoice = String(
+            payload.customTtsVoice !== undefined ? payload.customTtsVoice : settings.customTtsVoice || ''
+          ).trim();
+          const mappedVoice =
+            configuredVoice || (voice === 'vi-VN-HoaiMyNeural' ? 'Ngọc Lan' : 'Bình');
+
+          const cHeaders = { 'Content-Type': 'application/json' };
+          if (customKey) {
+            cHeaders.Authorization = `Bearer ${customKey}`;
+            cHeaders['X-API-Key'] = customKey;
+          }
+          const cController = new AbortController();
+          const cTimer = setTimeout(() => cController.abort(), 25000);
+          try {
+            const cResp = await fetch(customUrl, {
+              method: 'POST',
+              headers: cHeaders,
+              body: JSON.stringify({
+                model: customModel,
+                input: text.slice(0, 1200),
+                text: text.slice(0, 1200),
+                voice: mappedVoice,
+                response_format: 'mp3',
+                speed: 1.0
+              }),
+              signal: cController.signal
+            });
+            if (cResp.ok) {
+              const ct = (cResp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+              const buf = await cResp.arrayBuffer();
+              if (buf.byteLength > 128) {
+                const mime = ct.startsWith('audio/') ? ct : 'audio/mpeg';
+                return {
+                  ok: true,
+                  data: {
+                    audioDataUrl: toBase64Audio(buf, mime),
+                    voice: mappedVoice,
+                    rate,
+                    baseRate: 1.0,
+                    engine: 'custom-tts'
+                  }
+                };
+              }
+            }
+            if (payload.testOnly) {
+              const errTxt = await cResp.text().catch(() => '');
+              return {
+                ok: false,
+                error: `Custom TTS HTTP ${cResp.status}${errTxt ? `: ${errTxt.slice(0, 140)}` : ''}`
+              };
+            }
+          } catch (cErr) {
+            if (payload.testOnly) {
+              return {
+                ok: false,
+                error: `Không kết nối được Custom TTS (${customUrl}): ${cErr?.message || 'timeout'}`
+              };
+            }
+            // Fall through to Gemini / Google TTS
+          } finally {
+            clearTimeout(cTimer);
+          }
+        } else if (payload.testOnly) {
+          return { ok: false, error: 'URL Custom TTS phải bắt đầu bằng http:// hoặc https://' };
+        }
+
+        // 2. Official Gemini 2.5 Flash Expressive TTS (when user has Gemini API Key — genuine storytelling emotion, 0 403!)
         if (settings.apiKey && settings.apiKey.trim()) {
           const geminiVoice = voice === 'vi-VN-HoaiMyNeural' ? 'Kore' : 'Charon';
           const controller = new AbortController();

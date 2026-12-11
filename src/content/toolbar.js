@@ -530,13 +530,15 @@
         const info = document.createElement('div');
         info.style.cssText = 'font-size:11px;color:#fcd34d;';
         const eng =
-          state.tts.engineUsed === 'gemini'
-            ? 'Gemini AI (Cảm xúc)'
-            : state.tts.engineUsed === 'google-tts'
-              ? 'Google TTS (Mượt)'
-              : state.tts.engineUsed === 'edge'
-                ? 'Edge Neural'
-                : 'Trình duyệt';
+          state.tts.engineUsed === 'custom-tts'
+            ? 'VieNeu / Custom TTS'
+            : state.tts.engineUsed === 'gemini'
+              ? 'Gemini AI (Cảm xúc)'
+              : state.tts.engineUsed === 'google-tts'
+                ? 'Google TTS (Mượt)'
+                : state.tts.engineUsed === 'edge'
+                  ? 'Edge Neural'
+                  : 'Trình duyệt';
         info.textContent = `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} câu ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
         ttsBox.appendChild(info);
 

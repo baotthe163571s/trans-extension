@@ -394,6 +394,10 @@ function renderState() {
   );
   $('chkSearchGrounding').checked = settings.useSearchGrounding !== false;
   $('chkFloatingToolbar').checked = settings.showFloatingToolbar !== false;
+  if ($('customTtsUrlInput')) $('customTtsUrlInput').value = settings.customTtsUrl || '';
+  if ($('customTtsVoiceInput')) $('customTtsVoiceInput').value = settings.customTtsVoice || '';
+  if ($('customTtsModelInput')) $('customTtsModelInput').value = settings.customTtsModel || 'vieneu-tts';
+  if ($('customTtsApiKeyInput')) $('customTtsApiKeyInput').value = settings.customTtsApiKey || '';
 }
 
 async function bindNovel(novelId) {
@@ -1135,13 +1139,70 @@ function wireEvents() {
         model: $('modelSelect').value,
         researchModel: $('researchModelSelect').value,
         useSearchGrounding: $('chkSearchGrounding').checked,
-        showFloatingToolbar: $('chkFloatingToolbar').checked
+        showFloatingToolbar: $('chkFloatingToolbar').checked,
+        customTtsUrl: $('customTtsUrlInput')?.value.trim() || '',
+        customTtsVoice: $('customTtsVoiceInput')?.value.trim() || '',
+        customTtsModel: $('customTtsModelInput')?.value.trim() || 'vieneu-tts',
+        customTtsApiKey: $('customTtsApiKeyInput')?.value.trim() || ''
       });
       await loadState();
       showInlineStatus($('settingsStatus'), '✓ Đã lưu cài đặt thành công!', 'ok');
       sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
     } catch (err) {
       showInlineStatus($('settingsStatus'), err.message, 'error');
+    }
+  });
+
+  $('btnSaveCustomTts')?.addEventListener('click', async () => {
+    try {
+      const url = $('customTtsUrlInput')?.value.trim() || '';
+      if (url && !/^https?:\/\/.+/i.test(url)) {
+        showInlineStatus($('customTtsStatus'), 'URL phải bắt đầu bằng http:// hoặc https://', 'error');
+        return;
+      }
+      await sendBg(ACTIONS.SAVE_SETTINGS, {
+        customTtsUrl: url,
+        customTtsVoice: $('customTtsVoiceInput')?.value.trim() || '',
+        customTtsModel: $('customTtsModelInput')?.value.trim() || 'vieneu-tts',
+        customTtsApiKey: $('customTtsApiKeyInput')?.value.trim() || ''
+      });
+      await loadState();
+      showInlineStatus(
+        $('customTtsStatus'),
+        url ? '✓ Đã lưu cấu hình VieNeu / Custom TTS!' : '✓ Đã tắt Custom TTS (dùng Gemini / Google TTS).',
+        'ok'
+      );
+      sendToActiveTab({ action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    } catch (err) {
+      showInlineStatus($('customTtsStatus'), err.message, 'error');
+    }
+  });
+
+  $('btnTestCustomTts')?.addEventListener('click', async () => {
+    const url = $('customTtsUrlInput')?.value.trim() || '';
+    if (!/^https?:\/\/.+/i.test(url)) {
+      showInlineStatus($('customTtsStatus'), 'Hãy nhập URL Custom TTS (VD: http://127.0.0.1:8000/v1/audio/speech).', 'error');
+      return;
+    }
+    showInlineStatus($('customTtsStatus'), '⏳ Đang gọi Custom TTS tạo mẫu âm thanh...');
+    try {
+      const data = await sendBg(ACTIONS.TTS_SYNTHESIZE, {
+        text: 'Đôi tai dài và nhọn hoắt khẽ rung lên trong gió đêm, ánh mắt sắc lạnh nhìn thẳng về phía trước.',
+        customTtsUrl: url,
+        customTtsVoice: $('customTtsVoiceInput')?.value.trim() || '',
+        customTtsModel: $('customTtsModelInput')?.value.trim() || 'vieneu-tts',
+        customTtsApiKey: $('customTtsApiKeyInput')?.value.trim() || '',
+        testOnly: true
+      });
+      if (!data?.audioDataUrl) {
+        showInlineStatus($('customTtsStatus'), 'Server không trả về dữ liệu âm thanh.', 'error');
+        return;
+      }
+      const audio = new Audio(data.audioDataUrl);
+      await audio.play();
+      showInlineStatus($('customTtsStatus'), `✓ Kết nối thành công (${data.voice || 'Custom TTS'})! Đang phát thử...`, 'ok');
+    } catch (err) {
+      showInlineStatus($('customTtsStatus'), err.message || 'Không kết nối được Custom TTS.', 'error');
     }
   });
 

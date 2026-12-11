@@ -136,21 +136,46 @@
     return String(el.innerText || el.textContent || fallbackText || '').trim();
   }
 
-  function buildSentenceQueue(paragraphItems = []) {
+  function buildSentenceQueue(paragraphItems = [], { maxChars = 185 } = {}) {
     const result = [];
+    let pendingText = '';
+    let pendingElement = null;
+
+    const flushPending = (pauseMs = 260) => {
+      if (!pendingText.trim()) return;
+      result.push({
+        element: pendingElement,
+        text: pendingText.trim(),
+        pauseAfterMs: pauseMs
+      });
+      pendingText = '';
+      pendingElement = null;
+    };
+
     for (const item of paragraphItems) {
       if (!item || (!item.element && !item.text)) continue;
       const raw = extractParagraphText(item.element, item.text);
-      const sentences = splitTextIntoSentences(raw, 185);
+      const sentences = splitTextIntoSentences(raw, maxChars);
       for (let i = 0; i < sentences.length; i++) {
-        const isLastInNode = i === sentences.length - 1;
-        result.push({
-          element: item.element || null,
-          text: sentences[i].text,
-          pauseAfterMs: isLastInNode ? Math.max(sentences[i].pauseAfterMs, 360) : sentences[i].pauseAfterMs
-        });
+        const s = sentences[i];
+        if (maxChars >= 350) {
+          // Group multiple short sentences into a smooth narrative block (~450 chars) for neural TTS
+          if (pendingText && pendingText.length + 1 + s.text.length > maxChars) {
+            flushPending(140);
+          }
+          if (!pendingElement) pendingElement = item.element || null;
+          pendingText = pendingText ? `${pendingText} ${s.text}` : s.text;
+        } else {
+          const isLastInNode = i === sentences.length - 1;
+          result.push({
+            element: item.element || null,
+            text: s.text,
+            pauseAfterMs: isLastInNode ? Math.max(s.pauseAfterMs, 240) : s.pauseAfterMs
+          });
+        }
       }
     }
+    flushPending(140);
     return result;
   }
 
@@ -320,9 +345,10 @@
       highlightElement(chunk.element);
       emitState();
 
-      // Prefetch next sentence in parallel while current plays
-      if (voice !== 'browser' && currentIndex + 1 < queue.length) {
-        getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
+      // Prefetch next 2 chunks in parallel while current plays so neural TTS has zero dead air!
+      if (voice !== 'browser') {
+        if (currentIndex + 1 < queue.length) getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
+        if (currentIndex + 2 < queue.length) getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
       }
 
       let ok = false;
@@ -341,9 +367,13 @@
 
       if (token !== playToken) return;
 
-      // Natural pause between sentences / paragraphs (never rushes nonstop!)
-      if (chunk.pauseAfterMs > 0) {
-        const cont = await sleepInterruptible(chunk.pauseAfterMs, token);
+      // Neural models already include natural breath pauses; keep inter-chunk gap tight (80ms)
+      const effectivePause =
+        engineUsed === 'custom-tts' || engineUsed === 'gemini'
+          ? Math.min(chunk.pauseAfterMs, 80)
+          : chunk.pauseAfterMs;
+      if (effectivePause > 0) {
+        const cont = await sleepInterruptible(effectivePause, token);
         if (!cont) return;
       }
 
@@ -399,8 +429,8 @@
       emitState();
     },
 
-    start(paragraphItems = [], startIdx = 0) {
-      queue = buildSentenceQueue(paragraphItems);
+    start(paragraphItems = [], startIdx = 0, { preferLongChunks = false } = {}) {
+      queue = buildSentenceQueue(paragraphItems, { maxChars: preferLongChunks ? 480 : 185 });
       prefetchCache.clear();
       if (queue.length === 0) {
         playing = false;
