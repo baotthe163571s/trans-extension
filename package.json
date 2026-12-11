@@ -1,6 +1,6 @@
 {
   "name": "novellens-ai-extension",
-  "version": "2.2.0",
+  "version": "2.3.1",
   "description": "Chrome/Edge MV3 browser extension for contextual Light Novel & Manga/Webtoon translation powered by Google Gemini (0 API Web Mode & API).",
   "type": "module",
   "scripts": {
