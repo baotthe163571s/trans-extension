@@ -3351,7 +3351,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const customUrl = String(
           payload.customTtsUrl !== undefined ? payload.customTtsUrl : settings.customTtsUrl || ''
         ).trim();
-        if (/^https?:\/\/.+/i.test(customUrl)) {
+        const shouldUseCustomTts = Boolean(payload.testOnly || voice === 'custom');
+        if (shouldUseCustomTts && /^https?:\/\/.+/i.test(customUrl)) {
           const customKey = String(
             payload.customTtsApiKey !== undefined ? payload.customTtsApiKey : settings.customTtsApiKey || ''
           ).trim();

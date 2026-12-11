@@ -179,12 +179,24 @@
       Toolbar.setVisible(show);
       if (show) {
         const stats = Renderer.getStats();
+        const hasCustomTts = Boolean(settings.customTtsUrl && settings.customTtsUrl.trim());
+        const player = window.NovelLensTtsPlayer;
+        if (hasCustomTts && player && !player.getState().playing && player.getState().voice === 'vi-VN-NamMinhNeural') {
+          player.setVoice('custom');
+        } else if (!hasCustomTts && player && player.getState().voice === 'custom') {
+          player.setVoice('vi-VN-NamMinhNeural');
+        }
         Toolbar.update({
           novelTitle: activeNovel
             ? activeNovel.vietnameseTitle || activeNovel.canonicalTitle
             : '',
           displayMode: settings.displayMode || 'replace',
           autoPullBack: settings.geminiAutoPullBack !== false,
+          customTts: {
+            enabled: hasCustomTts,
+            voice: settings.customTtsVoice || ''
+          },
+          tts: player ? player.getState() : undefined,
           status: translating
             ? 'translating'
             : stats.isShowingTranslation

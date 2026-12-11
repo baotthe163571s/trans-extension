@@ -18,6 +18,7 @@
     errorText: '',
     resumeInfo: null, // Phase 2 Member-only: { lastPageIndex, storyType } | null
     showTtsPanel: false,
+    customTts: { enabled: false, voice: '' },
     tts: { playing: false, paused: false, index: 0, total: 0, voice: 'vi-VN-NamMinhNeural', rate: 1.15, engineUsed: 'edge' }
   };
 
@@ -498,15 +499,27 @@
       const voiceSel = document.createElement('select');
       voiceSel.style.cssText =
         'flex:1;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 6px;font-size:11px;';
-      for (const optDef of [
+      const voiceOptions = [
+        ...(state.customTts?.enabled
+          ? [
+              {
+                id: 'custom',
+                label: state.customTts.voice
+                  ? `🎙 VieNeu: ${state.customTts.voice}`
+                  : '🎙 VieNeu / Custom TTS'
+              }
+            ]
+          : []),
         { id: 'vi-VN-NamMinhNeural', label: '🎙 Nam Minh (Review)' },
         { id: 'vi-VN-HoaiMyNeural', label: '🎙 Hoài My (Review)' },
         { id: 'browser', label: '🔊 Trình duyệt (0 server)' }
-      ]) {
+      ];
+      const activeVoice = state.tts?.voice || (state.customTts?.enabled ? 'custom' : 'vi-VN-NamMinhNeural');
+      for (const optDef of voiceOptions) {
         const o = document.createElement('option');
         o.value = optDef.id;
         o.textContent = optDef.label;
-        if ((state.tts?.voice || 'vi-VN-NamMinhNeural') === optDef.id) o.selected = true;
+        if (activeVoice === optDef.id) o.selected = true;
         voiceSel.appendChild(o);
       }
       voiceSel.addEventListener('change', () => callbacks.onTtsVoiceChange?.(voiceSel.value));
