@@ -57,3 +57,12 @@
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   pointer-events: none;
 }
+
+/* NovelLens AI — TTS active paragraph highlight */
+.nl-tts-speaking {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border-left: 3px solid #f59e0b !important;
+  padding-left: 8px !important;
+  border-radius: 4px !important;
+  transition: background 0.2s ease;
+}

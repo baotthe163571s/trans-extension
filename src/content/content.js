@@ -1071,6 +1071,25 @@
     },
     onToggleAutoPullBack: (enabled) => toggleAutoPullBack(enabled),
     onPullManual: () => pullFromGeminiUltraManual(),
+    onTtsTogglePlay: () => {
+      const player = window.NovelLensTtsPlayer;
+      if (!player) return;
+      if (player.getState().playing) {
+        player.togglePause();
+        return;
+      }
+      const extracted = Extractor.extractParagraphNodes(customContainer);
+      if (!extracted.items || extracted.items.length === 0) {
+        Toolbar.update({ status: 'error', errorText: 'Không tìm thấy đoạn văn để đọc. Hãy chọn vùng truyện!' });
+        return;
+      }
+      player.start(extracted.items, 0);
+    },
+    onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
+    onTtsNext: () => window.NovelLensTtsPlayer?.next(),
+    onTtsStop: () => window.NovelLensTtsPlayer?.stop(),
+    onTtsVoiceChange: (v) => window.NovelLensTtsPlayer?.setVoice(v),
+    onTtsRateChange: (r) => window.NovelLensTtsPlayer?.setRate(r),
     onResumePosition: (info) => {
       if (ReadingTracker && info) {
         ReadingTracker.scrollToPosition(info.lastPageIndex, info.storyType, customContainer);
@@ -1078,6 +1097,9 @@
     }
   });
   refreshStateAndToolbar();
+  window.NovelLensTtsPlayer?.setStateListener((ttsState) => {
+    Toolbar.update({ tts: ttsState });
+  });
 
   if (chrome?.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -1176,6 +1198,7 @@
       lastTranslationSource = '';
       customContainer = null;
       ReadingTracker?.stop();
+      window.NovelLensTtsPlayer?.stop();
       Toolbar.update({ resumeInfo: null });
       Renderer.restoreOriginal({ clearMemory: true });
       if (mangaTranslating) {

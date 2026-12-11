@@ -16,7 +16,9 @@
     status: 'idle', // idle | translating | translated | error
     progressText: '',
     errorText: '',
-    resumeInfo: null // Phase 2 Member-only: { lastPageIndex, storyType } | null
+    resumeInfo: null, // Phase 2 Member-only: { lastPageIndex, storyType } | null
+    showTtsPanel: false,
+    tts: { playing: false, paused: false, index: 0, total: 0, voice: 'vi-VN-NamMinhNeural', rate: 1.15, engineUsed: 'edge' }
   };
 
   const TOOLBAR_CSS = `
@@ -439,8 +441,101 @@
     pickBtn.title = 'Chọn thủ công khung chứa nội dung chương truyện';
     pickBtn.addEventListener('click', () => callbacks.onPickRegion?.());
 
-    modeRow.append(replaceBtn, bilingualBtn, pickBtn);
+    const ttsToggleBtn = document.createElement('button');
+    const ttsActive = Boolean(state.tts?.playing);
+    ttsToggleBtn.className = `nl-btn${state.showTtsPanel || ttsActive ? ' active' : ''}`;
+    ttsToggleBtn.style.flex = '0 0 auto';
+    ttsToggleBtn.textContent = ttsActive ? (state.tts?.paused ? '🔇' : '🔊') : '🔊';
+    ttsToggleBtn.title = 'Nghe đọc chương bằng giọng AI (Review truyện/phim)';
+    ttsToggleBtn.addEventListener('click', () => {
+      state.showTtsPanel = !state.showTtsPanel;
+      render();
+    });
+
+    modeRow.append(replaceBtn, bilingualBtn, pickBtn, ttsToggleBtn);
     panel.appendChild(modeRow);
+
+    // Compact AI Voice Reader (TTS) Mini-Player
+    if (state.showTtsPanel || ttsActive) {
+      const ttsBox = document.createElement('div');
+      ttsBox.style.cssText =
+        'margin-top:8px;padding:8px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:6px;';
+
+      const ctrlRow = document.createElement('div');
+      ctrlRow.className = 'nl-btn-row';
+
+      const playBtn = document.createElement('button');
+      playBtn.className = 'nl-btn nl-btn-primary';
+      playBtn.textContent = !ttsActive ? '▶ Nghe đọc' : state.tts.paused ? '▶ Tiếp tục' : '⏸ Tạm dừng';
+      playBtn.addEventListener('click', () => callbacks.onTtsTogglePlay?.());
+
+      const prevBtn = document.createElement('button');
+      prevBtn.className = 'nl-btn';
+      prevBtn.style.flex = '0 0 auto';
+      prevBtn.textContent = '⏮';
+      prevBtn.title = 'Đoạn trước';
+      prevBtn.addEventListener('click', () => callbacks.onTtsPrev?.());
+
+      const nextBtn = document.createElement('button');
+      nextBtn.className = 'nl-btn';
+      nextBtn.style.flex = '0 0 auto';
+      nextBtn.textContent = '⏭';
+      nextBtn.title = 'Đoạn sau';
+      nextBtn.addEventListener('click', () => callbacks.onTtsNext?.());
+
+      const stopBtn = document.createElement('button');
+      stopBtn.className = 'nl-btn';
+      stopBtn.style.flex = '0 0 auto';
+      stopBtn.textContent = '⏹';
+      stopBtn.title = 'Dừng đọc';
+      stopBtn.addEventListener('click', () => callbacks.onTtsStop?.());
+
+      ctrlRow.append(playBtn, prevBtn, nextBtn, stopBtn);
+
+      const optRow = document.createElement('div');
+      optRow.className = 'nl-btn-row';
+
+      const voiceSel = document.createElement('select');
+      voiceSel.style.cssText =
+        'flex:1;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 6px;font-size:11px;';
+      for (const optDef of [
+        { id: 'vi-VN-NamMinhNeural', label: '🎙 Nam Minh (Review)' },
+        { id: 'vi-VN-HoaiMyNeural', label: '🎙 Hoài My (Review)' },
+        { id: 'browser', label: '🔊 Trình duyệt (0 server)' }
+      ]) {
+        const o = document.createElement('option');
+        o.value = optDef.id;
+        o.textContent = optDef.label;
+        if ((state.tts?.voice || 'vi-VN-NamMinhNeural') === optDef.id) o.selected = true;
+        voiceSel.appendChild(o);
+      }
+      voiceSel.addEventListener('change', () => callbacks.onTtsVoiceChange?.(voiceSel.value));
+
+      const rateSel = document.createElement('select');
+      rateSel.style.cssText =
+        'width:64px;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 4px;font-size:11px;';
+      for (const r of [0.9, 1.0, 1.15, 1.3, 1.5]) {
+        const o = document.createElement('option');
+        o.value = String(r);
+        o.textContent = `${r}x`;
+        if (Math.abs((state.tts?.rate || 1.15) - r) < 0.03) o.selected = true;
+        rateSel.appendChild(o);
+      }
+      rateSel.addEventListener('change', () => callbacks.onTtsRateChange?.(Number(rateSel.value)));
+
+      optRow.append(voiceSel, rateSel);
+      ttsBox.append(ctrlRow, optRow);
+
+      if (ttsActive && state.tts.total > 0) {
+        const info = document.createElement('div');
+        info.style.cssText = 'font-size:11px;color:#fcd34d;';
+        const eng = state.tts.engineUsed === 'edge' ? 'Edge Neural' : 'Trình duyệt';
+        info.textContent = `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} đoạn ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
+        ttsBox.appendChild(info);
+      }
+
+      panel.appendChild(ttsBox);
+    }
 
     // Progress or error feedback
     if (state.errorText) {

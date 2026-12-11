@@ -27,6 +27,7 @@ import {
 } from './rbac.js';
 import { handleAdminRoutes } from './admin-routes.js';
 import { handleAdminStaticRequest } from './static-admin.js';
+import { SUPPORTED_TTS_VOICES, isValidTtsVoice, synthesizeEdgeTts } from './tts-edge.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -288,6 +289,49 @@ export function createAppServer(repo, rawConfig = {}) {
         })
       ) {
         return;
+      }
+
+      // -----------------------------------------------------------------------
+      // GET /api/tts/voices & POST /api/tts/speak — Edge Neural TTS proxy
+      // -----------------------------------------------------------------------
+      if (req.method === 'GET' && pathname === '/api/tts/voices') {
+        return sendJson(res, 200, { ok: true, voices: SUPPORTED_TTS_VOICES });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/tts/speak') {
+        const body = await readJsonBody(req);
+        const text = typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+        const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : 'vi-VN-NamMinhNeural';
+        const rate = body.rate !== undefined ? Number(body.rate) : 1.12;
+        const pitch = body.pitch !== undefined ? Number(body.pitch) : 0;
+
+        if (!text) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu nội dung text cần đọc.' });
+        }
+        if (text.length > 1600) {
+          return sendJson(res, 400, { ok: false, error: 'Đoạn văn vượt quá 1600 ký tự.' });
+        }
+        if (!isValidTtsVoice(voice)) {
+          return sendJson(res, 400, { ok: false, error: `Giọng đọc không được hỗ trợ: ${voice}` });
+        }
+
+        try {
+          const result = await synthesizeEdgeTts({ text, voice, rate, pitch });
+          res.writeHead(200, {
+            'Content-Type': result.contentType,
+            'Content-Length': String(result.audio.length),
+            'Cache-Control': 'public, max-age=900',
+            'X-TTS-Cached': result.cached ? '1' : '0'
+          });
+          res.end(result.audio);
+          return;
+        } catch (ttsErr) {
+          return sendJson(res, 502, {
+            ok: false,
+            code: 'TTS_UPSTREAM_ERROR',
+            error: ttsErr?.message || 'Không thể tổng hợp giọng đọc Edge Neural lúc này.'
+          });
+        }
       }
 
       // -----------------------------------------------------------------------

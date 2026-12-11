@@ -1,6 +1,6 @@
 {
   "name": "novellens-mysql-server",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "Local MySQL Bridge API Server for NovelLens AI Chrome Extension (stores & directly overlays translated manga/novel chapters + user accounts & reading history).",
   "type": "module",
   "scripts": {

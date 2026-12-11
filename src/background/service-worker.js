@@ -3327,6 +3327,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: true, data: { cleared: true } };
       }
 
+      case ACTIONS.TTS_SYNTHESIZE: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const text = String(payload.text || '').replace(/\s+/g, ' ').trim();
+        const voice = String(payload.voice || 'vi-VN-NamMinhNeural').trim();
+        const rate = Number(payload.rate || 1.12);
+        const pitch = Number(payload.pitch || 0);
+        if (!text) return { ok: false, error: 'Không có nội dung để đọc.' };
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 14000);
+        try {
+          const resp = await fetch(`${apiBase}/api/tts/speak`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: text.slice(0, 1550), voice, rate, pitch }),
+            signal: controller.signal
+          });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => ({}));
+            return {
+              ok: false,
+              fallbackBrowser: true,
+              error: errJson?.error || `TTS HTTP ${resp.status}`
+            };
+          }
+          const buf = await resp.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          const audioDataUrl = `data:audio/mpeg;base64,${btoa(binary)}`;
+          return { ok: true, data: { audioDataUrl, voice, rate } };
+        } catch (err) {
+          return {
+            ok: false,
+            fallbackBrowser: true,
+            error: err?.message || 'Không kết nối được máy chủ TTS.'
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       case ACTIONS.PULL_GEMINI_ULTRA_TRANSLATION: {
         const stored = await chrome.storage.local.get(STORAGE_KEYS.ULTRA_SESSION);
         const tabId = stored[STORAGE_KEYS.ULTRA_SESSION]?.tabId;
