@@ -3393,9 +3393,40 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         }
 
-        // 2. Edge Neural TTS via Bridge Server
+        // 2. Direct Free Google TTS MP3 (0 API key, 0 server needed, smooth full-sentence Vietnamese audio!)
+        const gTtsText = text.slice(0, 195);
+        const gTtsController = new AbortController();
+        const gTtsTimer = setTimeout(() => gTtsController.abort(), 10000);
+        try {
+          const gTtsUrl =
+            `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(gTtsText)}`;
+          const gTtsResp = await fetch(gTtsUrl, {
+            method: 'GET',
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            signal: gTtsController.signal
+          });
+          if (gTtsResp.ok) {
+            const buf = await gTtsResp.arrayBuffer();
+            if (buf.byteLength > 256) {
+              const bytes = new Uint8Array(buf);
+              let binary = '';
+              const chunkSize = 0x8000;
+              for (let i = 0; i < bytes.length; i += chunkSize) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+              }
+              const audioDataUrl = `data:audio/mpeg;base64,${btoa(binary)}`;
+              return { ok: true, data: { audioDataUrl, voice, rate, baseRate: 1.0, engine: 'google-tts' } };
+            }
+          }
+        } catch {
+          // Fall through to Bridge Server / Browser fallback
+        } finally {
+          clearTimeout(gTtsTimer);
+        }
+
+        // 3. Edge Neural TTS via Bridge Server (optional)
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12000);
+        const timer = setTimeout(() => controller.abort(), 8000);
         try {
           const resp = await fetch(`${apiBase}/api/tts/speak`, {
             method: 'POST',

@@ -72,9 +72,11 @@
     return 180;
   }
 
-  function splitTextIntoSentences(rawText, maxChars = 220) {
+  function splitTextIntoSentences(rawText, maxChars = 185) {
     const cleaned = String(rawText || '')
       .replace(/^\[P\d+\]\s*/gim, '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
       .replace(/\r\n/g, '\n')
       .trim();
     if (!cleaned) return [];
@@ -139,7 +141,7 @@
     for (const item of paragraphItems) {
       if (!item || (!item.element && !item.text)) continue;
       const raw = extractParagraphText(item.element, item.text);
-      const sentences = splitTextIntoSentences(raw, 220);
+      const sentences = splitTextIntoSentences(raw, 185);
       for (let i = 0; i < sentences.length; i++) {
         const isLastInNode = i === sentences.length - 1;
         result.push({
@@ -233,12 +235,19 @@
     const wantMale = voice === 'vi-VN-NamMinhNeural';
     const viVoices = voices.filter((v) => /^vi/i.test(v.lang));
     if (viVoices.length > 0) {
-      const preferred = viVoices.find((v) =>
-        wantMale ? /namminh|male|nam/i.test(v.name) : /hoaimy|female|nu/i.test(v.name)
+      // 1. Prefer Microsoft Online Natural voices (Edge)
+      const natural = viVoices.find((v) =>
+        /online|natural/i.test(v.name) && (wantMale ? /namminh|male|nam/i.test(v.name) : /hoaimy|female|nu/i.test(v.name))
       );
-      return { voiceObj: preferred || viVoices[0], distinct: Boolean(preferred) || viVoices.length > 1 };
+      if (natural) return natural;
+      const anyNatural = viVoices.find((v) => /online|natural/i.test(v.name));
+      if (anyNatural) return anyNatural;
+      // 2. Prefer Google Tiếng Việt over robotic offline Windows SAPI5 (Microsoft An)
+      const googleVi = viVoices.find((v) => /google/i.test(v.name));
+      if (googleVi) return googleVi;
+      return viVoices[0];
     }
-    return { voiceObj: voices[0] || null, distinct: false };
+    return voices[0] || null;
   }
 
   function speakViaBrowser(text, token) {
@@ -252,12 +261,9 @@
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = 'vi-VN';
         utter.rate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
-        const { voiceObj, distinct } = pickBestBrowserVoice();
+        utter.pitch = 1.0; // Always keep pitch=1.0 to avoid Windows SAPI5 word-chopping
+        const voiceObj = pickBestBrowserVoice();
         if (voiceObj) utter.voice = voiceObj;
-        // Differentiate male/female pitch subtly when Chrome only has 1 local Vietnamese voice
-        if (!distinct) {
-          utter.pitch = voice === 'vi-VN-NamMinhNeural' ? 0.9 : voice === 'vi-VN-HoaiMyNeural' ? 1.12 : 1.0;
-        }
         utter.onend = () => resolve(token === playToken);
         utter.onerror = () => resolve(false);
         engineUsed = 'browser';
