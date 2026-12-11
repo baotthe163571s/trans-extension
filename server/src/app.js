@@ -26,6 +26,7 @@ import {
   sanitizeUserForApi
 } from './rbac.js';
 import { handleAdminRoutes } from './admin-routes.js';
+import { handleAdminStaticRequest } from './static-admin.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -130,6 +131,11 @@ export function createAppServer(repo, rawConfig = {}) {
         ? Boolean(rawConfig.requireAuthForRead)
         : rawConfig.serverMode === 'cloud',
     requireAuthForWrite: Boolean(rawConfig.requireAuthForWrite),
+    serveAdminUi:
+      rawConfig.serveAdminUi !== undefined
+        ? Boolean(rawConfig.serveAdminUi)
+        : rawConfig.serverMode !== 'cloud',
+    adminWebDir: typeof rawConfig.adminWebDir === 'string' ? rawConfig.adminWebDir : '',
     trustProxy: Boolean(rawConfig.trustProxy),
     corsAllowedOrigins: Array.isArray(rawConfig.corsAllowedOrigins) ? rawConfig.corsAllowedOrigins : [],
     rateLimitAuthMax: Number(rawConfig.rateLimitAuthMax || 15),
@@ -227,8 +233,11 @@ export function createAppServer(repo, rawConfig = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer');
 
     const origin = req.headers.origin || '';
+    const requestHost =
+      (config.trustProxy && req.headers['x-forwarded-host']) || req.headers.host || '';
     const originAllowed = isOriginAllowed(origin, config.corsAllowedOrigins, {
-      serverMode: config.serverMode
+      serverMode: config.serverMode,
+      requestHost
     });
 
     if (origin && originAllowed) {
@@ -239,7 +248,9 @@ export function createAppServer(repo, rawConfig = {}) {
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    if (config.serverMode === 'local') {
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
 
     if (origin && !originAllowed) {
       return sendJson(res, 403, {
@@ -266,6 +277,19 @@ export function createAppServer(repo, rawConfig = {}) {
     }
 
     try {
+      // -----------------------------------------------------------------------
+      // /admin/* — Web Admin Portal static SPA (strict CSP & traversal guard)
+      // -----------------------------------------------------------------------
+      if (
+        config.serveAdminUi &&
+        handleAdminStaticRequest(req, res, pathname, {
+          serverMode: config.serverMode,
+          adminWebDir: config.adminWebDir
+        })
+      ) {
+        return;
+      }
+
       // -----------------------------------------------------------------------
       // GET/HEAD /ping — Zero-SQL liveness check (Render & UptimeRobot RU saver)
       // -----------------------------------------------------------------------

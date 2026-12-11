@@ -383,6 +383,20 @@
             <button id="optAuthTabRegister" type="button" class="btn btn-ghost">Đăng ký tài khoản mới</button>
           </div>
 
+          <div class="mt-12" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);">
+            <div class="muted small" style="margin-bottom:6px;">🌐 Máy chủ đồng bộ (dành cho người tự host hoặc chạy Local)</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="optGuestServerPreset" class="input" style="max-width:170px;">
+                <option value="cloud">Cloud mặc định</option>
+                <option value="local">Local (127.0.0.1:3845)</option>
+                <option value="custom">Tự nhập URL</option>
+              </select>
+              <input id="optGuestServerUrl" type="url" class="input" style="flex:1;min-width:200px;" placeholder="https://..." />
+              <button id="btnOptGuestSaveServer" type="button" class="btn btn-ghost">Lưu máy chủ</button>
+            </div>
+            <p id="optGuestServerMsg" class="status-msg"></p>
+          </div>
+
           <div id="accountAuthMsg" class="msg hidden mt-12"></div>
 
           <form id="optLoginForm" class="grid-2 mt-12">

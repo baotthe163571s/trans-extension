@@ -194,8 +194,41 @@ export function isAdminRoleClient(role) {
   return r === 'admin' || r === 'super_admin';
 }
 
+export const ENTITLEMENTS_TTL_MS = 5 * 60 * 1000;
+
 export function isSuperAdminRoleClient(role) {
   return String(role || '').trim().toLowerCase() === 'super_admin';
+}
+
+/**
+ * Pure helper to check whether a feature flag is enabled for the current session.
+ * - Guest mode (!loggedIn) always keeps all local features enabled with 0 server calls.
+ * - Admin / Super Admin bypasses feature gates.
+ */
+export function isFeatureEnabledClient(auth, flagKey, now = Date.now()) {
+  if (!auth || !auth.loggedIn) return true;
+  if (auth.isAdmin || auth.isSuperAdmin || isAdminRoleClient(auth.user?.role)) return true;
+  if (!flagKey) return true;
+  const entry = auth.features?.[flagKey];
+  if (entry === undefined || entry === null) return true;
+  if (typeof entry === 'boolean') return entry;
+  if (typeof entry === 'object') {
+    const exp = entry.expiresAt || entry.expires_at;
+    if (exp) {
+      const expMs = Date.parse(exp);
+      if (Number.isFinite(expMs) && expMs <= now) {
+        return entry.baseEnabled !== undefined ? Boolean(entry.baseEnabled) : true;
+      }
+    }
+    return Boolean(entry.enabled);
+  }
+  return Boolean(entry);
+}
+
+export function isEntitlementsStale(auth, now = Date.now()) {
+  if (!auth || !auth.loggedIn) return false;
+  if (!auth.updatedAt) return true;
+  return now - Number(auth.updatedAt) > ENTITLEMENTS_TTL_MS;
 }
 
 /**
@@ -211,6 +244,8 @@ export function projectSanitizedAuth(record, serverOrigin, now = Date.now()) {
       user: null,
       permissions: [],
       features: {},
+      storagePlan: null,
+      updatedAt: 0,
       serverOrigin
     };
   }
@@ -228,11 +263,14 @@ export function projectSanitizedAuth(record, serverOrigin, now = Date.now()) {
           email: u.email,
           display_name: u.display_name || u.username,
           role,
-          plan_code: u.plan_code || 'standard'
+          plan_code: u.plan_code || 'standard',
+          plan_expires_at: u.plan_expires_at || null
         }
       : null,
     permissions: Array.isArray(record.permissions) ? [...record.permissions] : [],
     features: record.features && typeof record.features === 'object' ? { ...record.features } : {},
+    storagePlan: record.storagePlan && typeof record.storagePlan === 'object' ? { ...record.storagePlan } : null,
+    updatedAt: Number(record.updatedAt || 0),
     expiresAt: record.expiresAt || null,
     serverOrigin
   };
@@ -264,7 +302,7 @@ export async function getSanitizedAuthForUrl(apiBaseUrl) {
 
 export async function saveAuthSessionForUrl(
   apiBaseUrl,
-  { token, expiresAt = null, user = null, permissions = null, features = null }
+  { token, expiresAt = null, user = null, permissions = null, features = null, storagePlan = null }
 ) {
   const origin = normalizeOriginKey(apiBaseUrl);
   const area = getStorageArea();
@@ -280,7 +318,8 @@ export async function saveAuthSessionForUrl(
           email: user.email,
           display_name: user.display_name || user.username,
           role: user.role || 'user',
-          plan_code: user.plan_code || 'standard'
+          plan_code: user.plan_code || 'standard',
+          plan_expires_at: user.plan_expires_at || null
         }
       : null,
     permissions: Array.isArray(permissions) ? permissions : Array.isArray(prev.permissions) ? prev.permissions : [],
@@ -290,6 +329,12 @@ export async function saveAuthSessionForUrl(
         : prev.features && typeof prev.features === 'object'
           ? prev.features
           : {},
+    storagePlan:
+      storagePlan && typeof storagePlan === 'object'
+        ? storagePlan
+        : prev.storagePlan && typeof prev.storagePlan === 'object'
+          ? prev.storagePlan
+          : null,
     updatedAt: Date.now()
   };
   await area.set({ [STORAGE_KEYS.AUTH_SESSIONS]: all });

@@ -12,6 +12,7 @@ import {
   TRANSLATION_STYLES
 } from '../shared/constants.js';
 import { extractNormalizedDomain } from '../shared/dom-utils.js';
+import { isFeatureEnabledClient } from '../shared/storage.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1219,6 +1220,30 @@ function renderAccountBar(auth, settings, extensionEnabled) {
     const roleTag = auth.isSuperAdmin ? 'Super Admin' : auth.isAdmin ? 'Admin' : 'Thành viên';
     $('authMemberMeta').textContent = `${auth.user?.email || ''} • ${roleTag} • ${isCloud ? 'Cloud DB' : 'Local DB'}`;
   }
+
+  // Dual Enforcement: apply client-side feature flag locks for logged-in non-admin members
+  const gateFeatureBtn = (el, flagKey, label) => {
+    if (!el) return;
+    const allowed = !loggedIn || isFeatureEnabledClient(auth, flagKey);
+    el.disabled = !allowed;
+    el.classList.toggle('feature-locked', !allowed);
+    if (!allowed) {
+      el.title = `${label} đang tạm tắt bởi Quản trị viên.`;
+    }
+  };
+  if (loggedIn && !isFeatureEnabledClient(auth, 'reading_history_sync')) {
+    btnResume?.classList.add('hidden');
+  }
+  if (loggedIn && !isFeatureEnabledClient(auth, 'db_chapter_library_read')) {
+    btnLibrary?.classList.add('hidden');
+  }
+  gateFeatureBtn($('btnChooseModeNovel'), 'web_novel_translate', 'Dịch Web Novel');
+  gateFeatureBtn($('btnSendGeminiUltra'), 'web_novel_translate', 'Dịch Web Novel');
+  gateFeatureBtn($('btnChooseModeManga'), 'manga_translate', 'Dịch Truyện tranh');
+  gateFeatureBtn($('btnTranslateManga'), 'manga_translate', 'Dịch Truyện tranh');
+  gateFeatureBtn($('btnExportMangaPdf'), 'manga_pdf_export', 'Xuất PDF truyện tranh');
+  gateFeatureBtn($('btnResearchNovel'), 'gemini_api_mode', 'Chế độ Gemini API Key');
+  gateFeatureBtn($('btnTranslatePage'), 'gemini_api_mode', 'Chế độ Gemini API Key');
 }
 
 async function loadPopupResumeList() {

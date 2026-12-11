@@ -23,24 +23,67 @@ export function getClientIp(req, { trustProxy = false } = {}) {
 }
 
 /**
- * Checks whether an Origin header matches an entry in CORS_ALLOWED_ORIGINS.
- * Supports exact matches, "*", and wildcard suffix rules like "chrome-extension://*".
+ * Checks whether an Origin header matches an entry in CORS_ALLOWED_ORIGINS
+ * or matches the server's own Host (Same-Origin).
+ * Supports exact matches, "*", extension wildcards ("chrome-extension://*"),
+ * and subdomain wildcards ("https://*.example.com").
  */
-export function isOriginAllowed(origin, allowedOrigins = [], { serverMode = 'local' } = {}) {
+export function isOriginAllowed(
+  origin,
+  allowedOrigins = [],
+  { serverMode = 'local', requestHost = '' } = {}
+) {
   if (!origin) return true; // Non-browser / curl / service-worker requests without Origin header
+
+  let originUrl = null;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    return false;
+  }
+
+  // Same-Origin check (allows Web Admin Portal hosted on the same Render/Local host)
+  const normalizedReqHost = String(requestHost || '').split(',')[0].trim().toLowerCase();
+  if (normalizedReqHost && originUrl.host.toLowerCase() === normalizedReqHost) {
+    return true;
+  }
 
   if (!Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {
     // Local mode defaults to allowing extension & localhost origins cleanly
     return serverMode === 'local';
   }
 
-  for (const rule of allowedOrigins) {
+  for (const rawRule of allowedOrigins) {
+    const rule = String(rawRule || '').trim();
     if (!rule) continue;
     if (rule === '*') return true;
     if (rule === origin) return true;
+
+    // Extension scheme wildcard e.g. "chrome-extension://*"
+    if (rule === 'chrome-extension://*' || rule === 'moz-extension://*') {
+      if (origin.startsWith(rule.slice(0, -1))) return true;
+      continue;
+    }
+
+    // Subdomain wildcard e.g. "https://*.example.com"
+    const wildcardSub = rule.match(/^(https?:)\/\/\*\.([^/:]+)(?::(\d+))?$/i);
+    if (wildcardSub) {
+      const [, scheme, baseDomain, port] = wildcardSub;
+      if (originUrl.protocol.toLowerCase() !== scheme.toLowerCase()) continue;
+      if (port && originUrl.port !== port) continue;
+      const host = originUrl.hostname.toLowerCase();
+      const target = baseDomain.toLowerCase();
+      if (host === target || host.endsWith(`.${target}`)) return true;
+      continue;
+    }
+
+    // Legacy trailing-wildcard rule without domain-suffix spoofing
     if (rule.endsWith('*')) {
       const prefix = rule.slice(0, -1);
-      if (origin.startsWith(prefix)) return true;
+      if (prefix.endsWith('://') && origin.startsWith(prefix)) return true;
+      if (origin === prefix || origin.startsWith(`${prefix}/`) || origin.startsWith(`${prefix}:`)) {
+        return true;
+      }
     }
   }
 

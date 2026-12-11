@@ -775,9 +775,15 @@
           const charsText = activeNovel.characters
             .slice(0, 15)
             .map((c) => {
-              const name = c.vietnameseName || c.name || '';
-              const note = c.pronouns || c.role || '';
-              return note ? `${name} (${note})` : name;
+              const translated = c.nameTranslated || c.vietnameseName || c.name || '';
+              const original = c.nameOriginal || '';
+              const name =
+                translated && original && translated !== original
+                  ? `${translated} (${original})`
+                  : translated || original;
+              if (!name) return '';
+              const details = [c.pronouns, c.personality || c.role].filter(Boolean).join(', ');
+              return details ? `${name} [${details}]` : name;
             })
             .filter(Boolean)
             .join('; ');
@@ -983,6 +989,13 @@
 
     if (msg.finished) {
       mangaTranslating = false;
+      if (msg.fatal || (msg.error && (msg.translatedRegions || 0) === 0 && !msg.fromDb && !msg.fromCache)) {
+        Toolbar.update({
+          status: 'error',
+          progressText: `⚠️ ${msg.error || 'Gemini không trả về bản dịch. Hãy bấm "Hiện Gemini" để kiểm tra.'}`
+        });
+        return;
+      }
       lastTranslationSource = msg.fromDb ? 'db' : msg.fromCache ? 'cache' : 'ai';
       const totalRenderedOnPage = Math.max(
         mangaProgress.done,
@@ -1057,6 +1070,7 @@
       return sendChapterToGeminiUltra(opts);
     },
     onToggleAutoPullBack: (enabled) => toggleAutoPullBack(enabled),
+    onPullManual: () => pullFromGeminiUltraManual(),
     onResumePosition: (info) => {
       if (ReadingTracker && info) {
         ReadingTracker.scrollToPosition(info.lastPageIndex, info.storyType, customContainer);
@@ -1166,6 +1180,7 @@
       Renderer.restoreOriginal({ clearMemory: true });
       if (mangaTranslating) {
         mangaAbortFlag = true;
+        sendBg(ACTIONS.STOP_MANGA_CHAPTER_JOB).catch(() => {});
       }
       mangaProcessedSrcs.clear();
       mangaSrcToElements = new Map();
@@ -1404,6 +1419,15 @@
         return true;
 
       case ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION:
+        if (message.fatal && message.error) {
+          Toolbar.update({
+            statusText: message.error,
+            statusType: 'error',
+            translating: false
+          });
+          sendResponse({ ok: false, error: message.error });
+          return false;
+        }
         applyUltraTranslationToPage(message.text, { streaming: Boolean(message.streaming) })
           .then((data) => sendResponse({ ok: true, data }))
           .catch((err) => sendResponse({ ok: false, error: err.message }));

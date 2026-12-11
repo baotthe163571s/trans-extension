@@ -3,7 +3,7 @@
  * Strictly separated from Admin-only Server Configuration (#server).
  */
 
-import { ACTIONS } from '../shared/constants.js';
+import { ACTIONS, DEFAULT_CLOUD_DB_API_URL, DEFAULT_LOCAL_DB_API_URL } from '../shared/constants.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -42,6 +42,17 @@ export function createAccountView(ctx) {
     if ($('accountActiveOriginBadge')) {
       $('accountActiveOriginBadge').textContent = preset === 'cloud' ? 'Cloud DB' : 'Local DB';
     }
+    if ($('optGuestServerPreset') && $('optGuestServerUrl')) {
+      const currentUrl = settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL;
+      if (currentUrl === DEFAULT_CLOUD_DB_API_URL) {
+        $('optGuestServerPreset').value = 'cloud';
+      } else if (currentUrl === DEFAULT_LOCAL_DB_API_URL) {
+        $('optGuestServerPreset').value = 'local';
+      } else {
+        $('optGuestServerPreset').value = 'custom';
+      }
+      $('optGuestServerUrl').value = currentUrl;
+    }
 
     if (loggedIn && auth.user) {
       $('memberDisplayNameHeader').textContent = auth.user.display_name || auth.user.username;
@@ -67,6 +78,31 @@ export function createAccountView(ctx) {
   function wire() {
     $('optAuthTabLogin')?.addEventListener('click', () => setAuthMode('login'));
     $('optAuthTabRegister')?.addEventListener('click', () => setAuthMode('register'));
+
+    $('optGuestServerPreset')?.addEventListener('change', () => {
+      const val = $('optGuestServerPreset').value;
+      if (val === 'cloud') $('optGuestServerUrl').value = DEFAULT_CLOUD_DB_API_URL;
+      else if (val === 'local') $('optGuestServerUrl').value = DEFAULT_LOCAL_DB_API_URL;
+    });
+
+    $('btnOptGuestSaveServer')?.addEventListener('click', async () => {
+      const rawUrl = ($('optGuestServerUrl')?.value || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\/.+/i.test(rawUrl)) {
+        setStatus('optGuestServerMsg', 'URL máy chủ phải bắt đầu bằng http:// hoặc https://', 'error');
+        return;
+      }
+      const nextPreset = rawUrl.includes('127.0.0.1') || rawUrl.includes('localhost') ? 'local' : 'cloud';
+      try {
+        await ctx.sendBg(ACTIONS.SAVE_SETTINGS, {
+          dbPreset: nextPreset,
+          dbApiUrl: rawUrl
+        });
+        await ctx.refreshAll();
+        setStatus('optGuestServerMsg', `✓ Đã chuyển máy chủ sang: ${rawUrl}`, 'ok');
+      } catch (err) {
+        setStatus('optGuestServerMsg', err.message, 'error');
+      }
+    });
 
     $('btnOptSaveSyncPrefs')?.addEventListener('click', async () => {
       try {

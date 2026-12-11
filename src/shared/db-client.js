@@ -68,7 +68,10 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 2500) {
       return {
         ok: false,
         status: res.status,
+        code: json?.code || '',
         unauthorized: res.status === 401,
+        forbidden: res.status === 403,
+        featureDisabled: res.status === 403 && json?.code === 'FEATURE_DISABLED',
         rateLimited: res.status === 429,
         retryAfter: res.headers.get('Retry-After') || null,
         error: errMsg,
@@ -155,6 +158,19 @@ export async function getAuthMe(apiBaseUrl, token, { timeoutMs } = {}) {
   const resolvedTimeout = resolveRequestTimeoutMs(base, 3000, 10000, timeoutMs);
   return fetchJsonWithTimeout(
     `${base}/api/auth/me`,
+    {
+      method: 'GET',
+      headers: buildHeaders({ token })
+    },
+    resolvedTimeout
+  );
+}
+
+export async function fetchMyEntitlements(apiBaseUrl, token, { timeoutMs } = {}) {
+  const base = normalizeDbApiBase(apiBaseUrl);
+  const resolvedTimeout = resolveRequestTimeoutMs(base, 3000, 10000, timeoutMs);
+  return fetchJsonWithTimeout(
+    `${base}/api/me/entitlements`,
     {
       method: 'GET',
       headers: buildHeaders({ token })

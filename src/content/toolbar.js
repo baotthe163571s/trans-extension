@@ -363,6 +363,13 @@
       : 'Đang TẮT tự động đắp bản dịch lên trang (bấm để bật)';
     pullBtn.addEventListener('click', () => callbacks.onToggleAutoPullBack?.(!state.autoPullBack));
 
+    const pullManualBtn = document.createElement('button');
+    pullManualBtn.className = 'nl-btn';
+    pullManualBtn.style.flex = '0 0 auto';
+    pullManualBtn.textContent = '⬇ Đắp ngay';
+    pullManualBtn.title = 'Kéo bản dịch từ tab Gemini đang mở và đắp ngay lên trang';
+    pullManualBtn.addEventListener('click', () => callbacks.onPullManual?.());
+
     const moreBtn = document.createElement('button');
     moreBtn.className = 'nl-btn';
     moreBtn.style.flex = '0 0 auto';
@@ -374,7 +381,7 @@
       render();
     });
 
-    ultraRow.append(ultraBtn, pullBtn, moreBtn);
+    ultraRow.append(ultraBtn, pullBtn, pullManualBtn, moreBtn);
     panel.appendChild(ultraRow);
 
     // Collapsible API translation row (or stop/restore controls when active)

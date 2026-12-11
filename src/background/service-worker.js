@@ -17,6 +17,8 @@ import {
   getNovels,
   getSanitizedAuthForUrl,
   getSettings,
+  isEntitlementsStale,
+  isFeatureEnabledClient,
   normalizeOriginKey,
   putCachedTranslations,
   resolveNovelForUrl,
@@ -46,6 +48,7 @@ import {
   checkDbHealth,
   deleteChapterInDb,
   deleteReadHistoryInDb,
+  fetchMyEntitlements,
   getAdminOverviewInDb,
   getAuthMe,
   getChapterByIdInDb,
@@ -451,7 +454,7 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
     }
     if (!editorReady) return { autoSent: false, reason: 'no-editor' };
 
-    // Step 2: Insert prompt text cleanly via execCommand first so Angular/Quill reliably enables Send (instead of keeping Mic/Voice)
+    // Step 2: Insert multi-line prompt atomically via <p> DOM nodes + InputEvent (NEVER execCommand('insertText') with \n, which can trigger Gemini Enter-to-send after line 1!)
     const insertPromptIntoEditor = async () => {
       await flushGeminiHiddenRaf(tabId);
       const res = await chrome.scripting.executeScript({
@@ -465,33 +468,22 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
           if (!editor) return { ok: false, len: 0 };
 
           editor.focus();
-          try {
-            const sel = window.getSelection();
-            const range = document.createRange();
-            range.selectNodeContents(editor);
-            sel?.removeAllRanges();
-            sel?.addRange(range);
-            document.execCommand('delete', false);
-            document.execCommand('insertText', false, String(textToSend || ''));
-          } catch {
-            // fall through to DOM insertion
-          }
-
-          if ((editor.innerText || editor.textContent || '').trim().length === 0) {
-            editor.textContent = '';
-            const lines = String(textToSend || '').split('\n');
-            for (const line of lines) {
-              const p = document.createElement('p');
-              if (line.length > 0) {
-                p.textContent = line;
-              } else {
-                p.appendChild(document.createElement('br'));
-              }
-              editor.appendChild(p);
+          const full = String(textToSend || '');
+          const lines = full.split('\n');
+          const frag = document.createDocumentFragment();
+          for (const line of lines) {
+            const p = document.createElement('p');
+            if (line.length > 0) {
+              p.textContent = line;
+            } else {
+              p.appendChild(document.createElement('br'));
             }
-            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-            editor.dispatchEvent(new Event('change', { bubbles: true }));
+            frag.appendChild(p);
           }
+          editor.textContent = '';
+          editor.appendChild(frag);
+          editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+          editor.dispatchEvent(new Event('change', { bubbles: true }));
           return { ok: true, len: (editor.innerText || editor.textContent || '').trim().length };
         }
       });
@@ -499,6 +491,7 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
       return res?.[0]?.result || { ok: false, len: 0 };
     };
 
+    const expectedMinLen = Math.max(1, Math.floor(String(promptText || '').trim().length * 0.6));
     await insertPromptIntoEditor();
 
     // Step 3: Pump rAF & poll from Service Worker (250ms) until explicit Send button is ready (NEVER clicking Mic/Voice/Live!)
@@ -507,13 +500,14 @@ async function autoPasteAndSendToGeminiTab(tabId, promptText) {
       await flushGeminiHiddenRaf(tabId);
       const sent = await chrome.scripting.executeScript({
         target: { tabId },
-        func: () => {
+        args: [expectedMinLen],
+        func: (minExpected) => {
           const editor =
             document.querySelector('rich-textarea .ql-editor[contenteditable="true"]') ||
             document.querySelector('div.ql-editor[contenteditable="true"]') ||
             document.querySelector('[role="textbox"][contenteditable="true"]');
           const editorLen = (editor?.innerText || editor?.textContent || '').trim().length;
-          if (editorLen === 0) {
+          if (editorLen === 0 || editorLen < minExpected) {
             return { ok: false, emptyEditor: true };
           }
 
@@ -793,8 +787,50 @@ async function wakeHiddenGeminiTabBriefly(geminiTabId) {
   }
 }
 
+// Clean up orphan streaming/manga jobs when source tab or Gemini tab is closed
+if (chrome?.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener(async (closedTabId) => {
+    activeNovelStreamTokens.delete(closedTabId);
+    const job = activeMangaJobs.get(closedTabId);
+    if (job) {
+      job.abort = true;
+      activeMangaJobs.delete(closedTabId);
+    }
+    try {
+      const stored = await chrome.storage.local.get(STORAGE_KEYS.ULTRA_SESSION);
+      if (stored?.[STORAGE_KEYS.ULTRA_SESSION]?.tabId === closedTabId) {
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.ULTRA_SESSION]: { tabId: null, windowId: null, sendCount: 0 }
+        });
+      }
+    } catch {
+      // ignore
+    }
+  });
+}
+
 // Track latest Web Novel streaming session per tab so Next-Chapter navigation cancels older loops cleanly
 const activeNovelStreamTokens = new Map();
+
+async function checkGeminiTabAlive(geminiTabId) {
+  try {
+    const tab = await chrome.tabs.get(geminiTabId);
+    if (!tab) {
+      return { alive: false, reason: 'closed', error: 'Tab/cửa sổ Gemini đã bị đóng.' };
+    }
+    const url = String(tab.url || '');
+    if (/^https:\/\/(accounts|consent)\.google\.com/i.test(url)) {
+      return {
+        alive: false,
+        reason: 'auth',
+        error: 'Gemini yêu cầu đăng nhập tài khoản Google. Hãy bấm "Hiện Gemini" để đăng nhập.'
+      };
+    }
+    return { alive: true, tab };
+  } catch {
+    return { alive: false, reason: 'closed', error: 'Tab/cửa sổ Gemini đã bị đóng.' };
+  }
+}
 
 async function streamGeminiResponseToSourceTab(
   geminiTabId,
@@ -820,15 +856,43 @@ async function streamGeminiResponseToSourceTab(
 
   try {
     await ensureGeminiHiddenKeepAlive(geminiTabId);
+    let tick = 0;
 
     while (Date.now() - startedAt < 210000) {
       if (activeNovelStreamTokens.get(sourceTabId) !== streamToken) {
         return; // Superseded by a newer chapter request on this tab
       }
       await sleep(300);
+      tick++;
+      if (tick % 6 === 0) {
+        const aliveRes = await checkGeminiTabAlive(geminiTabId);
+        if (!aliveRes.alive) {
+          chrome.tabs
+            .sendMessage(sourceTabId, {
+              action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
+              fatal: true,
+              error: aliveRes.error
+            })
+            .catch(() => {});
+          return;
+        }
+      }
       const shouldNudge = stableTicks >= 4 || silentWhileGeneratingTicks >= 8;
       const snap = await readGeminiSnapshot(geminiTabId, { nudgeHidden: shouldNudge });
-      if (!snap.ok) continue;
+      if (!snap.ok) {
+        const aliveRes = await checkGeminiTabAlive(geminiTabId);
+        if (!aliveRes.alive) {
+          chrome.tabs
+            .sendMessage(sourceTabId, {
+              action: ACTIONS.CONTENT_APPLY_ULTRA_TRANSLATION,
+              fatal: true,
+              error: aliveRes.error
+            })
+            .catch(() => {});
+          return;
+        }
+        continue;
+      }
 
       const hasNew = snap.count > prevCount && snap.text.length >= 4;
       if (!hasNew) {
@@ -1007,9 +1071,17 @@ async function ensureGeminiSessionTab(settings, payload = {}) {
       });
     }
   } else {
-    // Reuse the existing Gemini tab/window!
+    // Reuse the existing Gemini tab/window, verifying URL matches target gemUrl!
     targetTabId = existingTab.id;
     await chrome.tabs.update(existingTab.id, { autoDiscardable: false }).catch(() => {});
+    const existingUrl = String(existingTab.url || '');
+    const needsAuthOrMismatch =
+      !existingUrl.startsWith('https://gemini.google.com') ||
+      (/\/gem\/[^/?#]+/i.test(gemUrl) && !existingUrl.includes(gemUrl.split('?')[0]));
+    if (needsAuthOrMismatch) {
+      await chrome.tabs.update(existingTab.id, { url: gemUrl }).catch(() => {});
+      startedFreshChat = true;
+    }
     const shouldFocus = !hideAfterFirst;
     hiddenInBackground = hideAfterFirst;
 
@@ -1422,7 +1494,7 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
       await swSleep(300);
     }
 
-    // Step 4: Insert prompt text reliably via execCommand first (so Angular/Quill swaps Mic/Voice -> Send immediately)
+    // Step 4: Insert multi-line prompt atomically via <p> DOM nodes + InputEvent (avoids execCommand newline Enter-submit)
     const insertMangaPromptText = async () => {
       await flushGeminiHiddenRaf(tabId);
       const res = await chrome.scripting.executeScript({
@@ -1436,33 +1508,21 @@ async function autoAttachImagesAndSendToGeminiTab(tabId, imageDataUrls, promptTe
           if (!editor) return { ok: false, len: 0 };
 
           editor.focus();
-          try {
-            const sel = window.getSelection();
-            const range = document.createRange();
-            range.selectNodeContents(editor);
-            sel?.removeAllRanges();
-            sel?.addRange(range);
-            document.execCommand('delete', false);
-            document.execCommand('insertText', false, String(textToSend || ''));
-          } catch {
-            // fall through to DOM insertion
-          }
-
-          if ((editor.innerText || editor.textContent || '').trim().length === 0) {
-            editor.textContent = '';
-            const lines = String(textToSend || '').split('\n');
-            for (const line of lines) {
-              const p = document.createElement('p');
-              if (line.length > 0) {
-                p.textContent = line;
-              } else {
-                p.appendChild(document.createElement('br'));
-              }
-              editor.appendChild(p);
+          const lines = String(textToSend || '').split('\n');
+          const frag = document.createDocumentFragment();
+          for (const line of lines) {
+            const p = document.createElement('p');
+            if (line.length > 0) {
+              p.textContent = line;
+            } else {
+              p.appendChild(document.createElement('br'));
             }
-            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-            editor.dispatchEvent(new Event('change', { bubbles: true }));
+            frag.appendChild(p);
           }
+          editor.textContent = '';
+          editor.appendChild(frag);
+          editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+          editor.dispatchEvent(new Event('change', { bubbles: true }));
           return { ok: true, len: (editor.innerText || editor.textContent || '').trim().length };
         }
       });
@@ -1633,18 +1693,46 @@ async function waitForGeminiCompleteResponse(
   const startedAt = Date.now();
   let lastText = '';
   let stableTicks = 0;
+  let silentTicks = 0;
+  let wakeAttempts = 0;
+  let lastWakeAt = 0;
+  let tick = 0;
   const emittedIndexes = new Set();
+
+  await ensureGeminiHiddenKeepAlive(geminiTabId);
 
   while (Date.now() - startedAt < timeoutMs) {
     if (shouldAbort && shouldAbort()) {
       return { ok: false, aborted: true, text: lastText };
     }
     await sleep(250);
-    const snap = await readGeminiSnapshot(geminiTabId);
-    if (!snap.ok) continue;
+    tick++;
+    if (tick % 8 === 0) {
+      const aliveRes = await checkGeminiTabAlive(geminiTabId);
+      if (!aliveRes.alive) {
+        return { ok: false, fatal: true, text: lastText, error: aliveRes.error };
+      }
+    }
+    const shouldNudge = stableTicks >= 3 || silentTicks >= 8;
+    const snap = await readGeminiSnapshot(geminiTabId, { nudgeHidden: shouldNudge });
+    if (!snap.ok) {
+      const aliveRes = await checkGeminiTabAlive(geminiTabId);
+      if (!aliveRes.alive) {
+        return { ok: false, fatal: true, text: lastText, error: aliveRes.error };
+      }
+      continue;
+    }
 
     const hasNew = snap.count > prevCount && snap.text.length >= 2;
-    if (!hasNew) continue;
+    if (!hasNew) {
+      silentTicks++;
+      if (snap.hidden && Date.now() - startedAt > 4500 && Date.now() - lastWakeAt > 5000 && wakeAttempts < 3) {
+        wakeAttempts++;
+        lastWakeAt = Date.now();
+        await wakeHiddenGeminiTabBriefly(geminiTabId);
+      }
+      continue;
+    }
 
     // Ignore intermediate "Thinking..." placeholder text
     if (/^(show thinking|thinking|đang suy nghĩ|hiển thị quá trình suy nghĩ)[\s.]*$/i.test(snap.text)) {
@@ -2416,6 +2504,48 @@ function fireAndForgetReadHistory(settings, token, meta, { lastPageIndex = 0, is
     .catch(() => {});
 }
 
+async function refreshEntitlementsIfNeeded(apiUrl, session, { force = false } = {}) {
+  if (!session?.token) return null;
+  if (!force && !isEntitlementsStale(session)) {
+    return getSanitizedAuthForUrl(apiUrl);
+  }
+  const entRes = await fetchMyEntitlements(apiUrl, session.token);
+  if (entRes?.unauthorized) {
+    await clearAuthSessionForUrl(apiUrl);
+    return null;
+  }
+  if (entRes?.ok && entRes.data) {
+    return saveAuthSessionForUrl(apiUrl, {
+      token: session.token,
+      expiresAt: session.expiresAt,
+      user: entRes.data.user || session.user,
+      permissions: entRes.data.permissions || session.permissions,
+      features: entRes.data.features || session.features,
+      storagePlan: entRes.data.storagePlan || session.storagePlan
+    });
+  }
+  return getSanitizedAuthForUrl(apiUrl);
+}
+
+async function ensureFeatureAllowed(flagKey, settings = null) {
+  const resolvedSettings = settings || (await getSettings());
+  const ctx = await getActiveMemberContext(resolvedSettings);
+  // Guest mode keeps all local features enabled with 0 server calls
+  if (!ctx.isMember) {
+    return { ok: true, settings: resolvedSettings, ctx };
+  }
+  const auth = await refreshEntitlementsIfNeeded(ctx.apiUrl, ctx.session);
+  if (auth && !isFeatureEnabledClient(auth, flagKey)) {
+    return {
+      ok: false,
+      featureDisabled: true,
+      code: 'FEATURE_DISABLED',
+      error: `Tính năng (${flagKey}) đang tạm tắt bởi Quản trị viên cho tài khoản của bạn.`
+    };
+  }
+  return { ok: true, settings: resolvedSettings, ctx };
+}
+
 async function ensureMemberAuth() {
   const settings = await getSettings();
   const ctx = await getActiveMemberContext(settings);
@@ -2455,10 +2585,19 @@ async function normalizeProtectedApiResponse(apiUrl, res, fallbackError) {
         'Phiên đăng nhập đã hết hạn — tiện ích đã chuyển về chế độ Khách (cache trình duyệt). Vui lòng đăng nhập lại.'
     };
   }
+  if (res?.featureDisabled || (res?.forbidden && res?.code === 'PERMISSION_DENIED')) {
+    const session = await getAuthSessionForUrl(apiUrl);
+    if (session?.token) {
+      await refreshEntitlementsIfNeeded(apiUrl, session, { force: true }).catch(() => {});
+    }
+  }
   if (!res?.ok) {
     return {
       ok: false,
       offline: Boolean(res?.offline),
+      forbidden: Boolean(res?.forbidden),
+      featureDisabled: Boolean(res?.featureDisabled),
+      code: res?.code || '',
       rateLimited: Boolean(res?.rateLimited),
       error: res?.error || fallbackError
     };
@@ -2476,6 +2615,10 @@ async function handleDbLookupChapter(payload = {}, sender = null) {
   }
   if (settings.dbSyncEnabled === false) {
     return { found: false, disabled: true };
+  }
+  const fg = await ensureFeatureAllowed('db_chapter_sync', settings);
+  if (!fg.ok) {
+    return { found: false, disabled: true, featureDisabled: true, error: fg.error };
   }
 
   const readerType = payload.readerType || (settings.readerType === 'manga' ? 'manga' : 'novel');
@@ -2539,6 +2682,10 @@ async function handleDbSaveChapter(payload = {}, sender = null) {
   }
   if (settings.dbSyncEnabled === false) {
     return { saved: false, disabled: true };
+  }
+  const fg = await ensureFeatureAllowed('db_chapter_sync', settings);
+  if (!fg.ok) {
+    return { saved: false, disabled: true, featureDisabled: true, error: fg.error };
   }
 
   const readerType = payload.readerType || (settings.readerType === 'manga' ? 'manga' : 'novel');
@@ -2652,11 +2799,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case ACTIONS.RESEARCH_NOVEL: {
+        const fg = await ensureFeatureAllowed('gemini_api_mode');
+        if (!fg.ok) return fg;
         const result = await handleResearchNovel(payload);
         return { ok: true, data: result };
       }
 
       case ACTIONS.TRANSLATE_BATCH: {
+        const fgNovel = await ensureFeatureAllowed('web_novel_translate');
+        if (!fgNovel.ok) return fgNovel;
+        const fgApi = await ensureFeatureAllowed('gemini_api_mode');
+        if (!fgApi.ok) return fgApi;
         const result = await handleTranslateBatch(payload, sender);
         return { ok: true, data: result };
       }
@@ -2705,11 +2858,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case ACTIONS.TRANSLATE_MANGA_BATCH_ULTRA: {
+        const fg = await ensureFeatureAllowed('manga_translate');
+        if (!fg.ok) return fg;
         const result = await handleTranslateMangaBatchUltra(payload, sender);
         return { ok: true, data: result };
       }
 
       case ACTIONS.START_MANGA_CHAPTER_JOB: {
+        const fg = await ensureFeatureAllowed('manga_translate');
+        if (!fg.ok) return fg;
         const tabId = payload.sourceTabId || sender?.tab?.id;
         if (!tabId) return { ok: false, error: 'Không xác định được tab truyện tranh.' };
         // Launch background job asynchronously so it survives tab switches & popup close
@@ -2810,7 +2967,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   expiresAt: session.expiresAt,
                   user: meRes.data.user,
                   permissions: meRes.data.permissions || null,
-                  features: meRes.data.features || null
+                  features: meRes.data.features || null,
+                  storagePlan: meRes.data.storagePlan || null
                 });
               }
             }
@@ -2861,7 +3019,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         }
         const auth = token
-          ? await saveAuthSessionForUrl(apiUrl, { token, expiresAt, user, permissions, features })
+          ? await saveAuthSessionForUrl(apiUrl, {
+              token,
+              expiresAt,
+              user,
+              permissions,
+              features,
+              storagePlan: res.data?.storagePlan || null
+            })
           : await getSanitizedAuthForUrl(apiUrl);
         return { ok: true, data: auth };
       }
@@ -2887,7 +3052,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           expiresAt: res.data.expires_at || null,
           user: res.data.user,
           permissions: res.data.permissions || null,
-          features: res.data.features || null
+          features: res.data.features || null,
+          storagePlan: res.data.storagePlan || null
         });
         return { ok: true, data: auth };
       }
@@ -3100,6 +3266,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.DB_LIST_CHAPTERS: {
         const guard = await ensureMemberAuth();
         if (!guard.ok) return guard;
+        const fg = await ensureFeatureAllowed('db_chapter_library_read', guard.settings);
+        if (!fg.ok) return fg;
         const res = await listChaptersInDb(guard.ctx.apiUrl, payload, { token: guard.ctx.token });
         return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải Kho Chapter DB.');
       }
@@ -3107,6 +3275,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.DB_LIST_STORIES: {
         const guard = await ensureMemberAuth();
         if (!guard.ok) return guard;
+        const fg = await ensureFeatureAllowed('db_chapter_library_read', guard.settings);
+        if (!fg.ok) return fg;
         const res = await listStoriesInDb(guard.ctx.apiUrl, payload, { token: guard.ctx.token });
         return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải danh sách bộ truyện trong DB.');
       }
@@ -3114,6 +3284,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.DB_GET_CHAPTER: {
         const guard = await ensureMemberAuth();
         if (!guard.ok) return guard;
+        const fg = await ensureFeatureAllowed('db_chapter_library_read', guard.settings);
+        if (!fg.ok) return fg;
         const res = await getChapterByIdInDb(guard.ctx.apiUrl, payload.id, { token: guard.ctx.token });
         return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể tải chi tiết chapter.');
       }
@@ -3121,6 +3293,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.DB_UPDATE_CHAPTER: {
         const guard = await ensureMemberAuth();
         if (!guard.ok) return guard;
+        const fg = await ensureFeatureAllowed('db_chapter_library_edit', guard.settings);
+        if (!fg.ok) return fg;
         const res = await updateChapterInDb(
           guard.ctx.apiUrl,
           payload.id,
@@ -3137,6 +3311,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case ACTIONS.DB_DELETE_CHAPTER: {
         const guard = await ensureMemberAuth();
         if (!guard.ok) return guard;
+        const fg = await ensureFeatureAllowed('db_chapter_library_delete', guard.settings);
+        if (!fg.ok) return fg;
         const res = await deleteChapterInDb(guard.ctx.apiUrl, payload.id, { token: guard.ctx.token });
         return normalizeProtectedApiResponse(guard.ctx.apiUrl, res, 'Không thể xóa chapter khỏi DB.');
       }
