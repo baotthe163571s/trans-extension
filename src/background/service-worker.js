@@ -74,6 +74,7 @@ import {
   matchMangaOverlayToImages
 } from '../shared/story-metadata.js';
 import { installHiddenRafKeepAlive } from '../shared/hidden-raf-patch.js';
+import { pcm16Base64ToWavDataUrl } from '../shared/tts-utils.js';
 
 // Register right-click context menus & run one-time settings migration on install/update
 chrome.runtime.onInstalled.addListener(() => {
@@ -3336,13 +3337,70 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const pitch = Number(payload.pitch || 0);
         if (!text) return { ok: false, error: 'Không có nội dung để đọc.' };
 
+        // 1. Official Gemini 2.5 Flash Expressive TTS (when user has Gemini API Key — genuine storytelling emotion, 0 403!)
+        if (settings.apiKey && settings.apiKey.trim()) {
+          const geminiVoice = voice === 'vi-VN-HoaiMyNeural' ? 'Kore' : 'Charon';
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 16000);
+          try {
+            const gResp = await fetch(
+              'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': settings.apiKey.trim()
+                },
+                body: JSON.stringify({
+                  contents: [
+                    {
+                      parts: [
+                        {
+                          text: `Đọc đoạn truyện sau bằng tiếng Việt theo phong cách kể chuyện review phim truyền cảm, nhấn nhá tự nhiên theo ngữ cảnh, ngắt nghỉ đúng dấu câu, chỉ đọc nội dung:\n${text.slice(0, 800)}`
+                        }
+                      ]
+                    }
+                  ],
+                  generationConfig: {
+                    responseModalities: ['AUDIO'],
+                    speechConfig: {
+                      voiceConfig: {
+                        prebuiltVoiceConfig: { voiceName: geminiVoice }
+                      }
+                    }
+                  }
+                }),
+                signal: controller.signal
+              }
+            );
+            if (gResp.ok) {
+              const gJson = await gResp.json();
+              const inlineData = gJson?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+              if (inlineData?.data) {
+                const mime = String(inlineData.mimeType || 'audio/L16;rate=24000');
+                const rateMatch = mime.match(/rate=(\d+)/i);
+                const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+                const audioDataUrl = mime.includes('L16') || mime.includes('pcm')
+                  ? pcm16Base64ToWavDataUrl(inlineData.data, sampleRate)
+                  : `data:${mime};base64,${inlineData.data}`;
+                return { ok: true, data: { audioDataUrl, voice, rate, baseRate: 1.0, engine: 'gemini' } };
+              }
+            }
+          } catch {
+            // Fall through to Edge Neural TTS
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        // 2. Edge Neural TTS via Bridge Server
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 14000);
+        const timer = setTimeout(() => controller.abort(), 12000);
         try {
           const resp = await fetch(`${apiBase}/api/tts/speak`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: text.slice(0, 1550), voice, rate, pitch }),
+            body: JSON.stringify({ text: text.slice(0, 1550), voice, rate: 1.0, pitch }),
             signal: controller.signal
           });
           if (!resp.ok) {
@@ -3361,7 +3419,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
           }
           const audioDataUrl = `data:audio/mpeg;base64,${btoa(binary)}`;
-          return { ok: true, data: { audioDataUrl, voice, rate } };
+          return { ok: true, data: { audioDataUrl, voice, rate, baseRate: 1.0, engine: 'edge' } };
         } catch (err) {
           return {
             ok: false,

@@ -529,9 +529,21 @@
       if (ttsActive && state.tts.total > 0) {
         const info = document.createElement('div');
         info.style.cssText = 'font-size:11px;color:#fcd34d;';
-        const eng = state.tts.engineUsed === 'edge' ? 'Edge Neural' : 'Trình duyệt';
-        info.textContent = `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} đoạn ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
+        const eng =
+          state.tts.engineUsed === 'gemini'
+            ? 'Gemini AI (Cảm xúc)'
+            : state.tts.engineUsed === 'edge'
+              ? 'Edge Neural'
+              : 'Trình duyệt';
+        info.textContent = `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} câu ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
         ttsBox.appendChild(info);
+
+        if (state.tts.engineUsed === 'browser' && state.tts.voice !== 'browser') {
+          const tip = document.createElement('div');
+          tip.style.cssText = 'font-size:10px;color:#98a2b3;line-height:1.35;';
+          tip.textContent = 'Mẹo: Gắn Gemini API Key (miễn phí) trong Cài đặt để bật giọng kể chuyện cảm xúc Nam/Nữ!';
+          ttsBox.appendChild(tip);
+        }
       }
 
       panel.appendChild(ttsBox);

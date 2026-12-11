@@ -8,12 +8,14 @@ import crypto from 'node:crypto';
 import tls from 'node:tls';
 
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
-const SEC_MS_GEC_VERSION = '1-130.0.2849.68';
+const SEC_MS_GEC_VERSION = '1-143.0.3650.75';
 const EDGE_HOST = 'speech.platform.bing.com';
 const EDGE_WS_PATH = '/consumer/speech/synthesize/readaloud/edge/v1';
 const CHROME_ORIGIN = 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold';
 const EDGE_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0';
+
+let clockSkewMs = 0;
 
 export const SUPPORTED_TTS_VOICES = Object.freeze([
   { id: 'vi-VN-NamMinhNeural', label: 'Nam Minh (Review Nam — Trầm ấm)', lang: 'vi-VN', gender: 'Male' },
@@ -162,170 +164,194 @@ export async function synthesizeEdgeTts({
   }
 
   const ssml = buildEdgeTtsSsml({ text: cleaned, voice, rate, pitch });
-  const requestId = crypto.randomBytes(16).toString('hex');
-  const gec = generateSecMsGec();
-  const wsKey = crypto.randomBytes(16).toString('base64');
-  const wsUrlPath =
-    `${EDGE_WS_PATH}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}` +
-    `&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}&ConnectionId=${requestId}`;
 
-  const audioBuffer = await new Promise((resolve, reject) => {
-    let settled = false;
-    let upgraded = false;
-    let recvBuf = Buffer.alloc(0);
-    const audioChunks = [];
+  const runOnce = () => {
+    const requestId = crypto.randomBytes(16).toString('hex');
+    const gec = generateSecMsGec(Date.now() + clockSkewMs);
+    const wsKey = crypto.randomBytes(16).toString('base64');
+    const muid = crypto.randomBytes(16).toString('hex').toUpperCase();
+    const wsUrlPath =
+      `${EDGE_WS_PATH}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}` +
+      `&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}&ConnectionId=${requestId}`;
 
-    const finish = (err, result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        socket.destroy();
-      } catch {
-        // ignore
-      }
-      if (err) reject(err);
-      else resolve(result);
-    };
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let upgraded = false;
+      let recvBuf = Buffer.alloc(0);
+      const audioChunks = [];
 
-    const socket = tls.connect({
-      host: EDGE_HOST,
-      port: 443,
-      servername: EDGE_HOST
-    });
-
-    const timer = setTimeout(() => {
-      finish(new Error('Hết thời gian chờ Edge Neural TTS phản hồi.'));
-    }, timeoutMs);
-
-    socket.on('error', (err) => finish(new Error(`Lỗi kết nối Edge TTS: ${err.message}`)));
-    socket.on('close', () => {
-      if (!settled) {
-        if (audioChunks.length > 0) {
-          finish(null, Buffer.concat(audioChunks));
-        } else {
-          finish(new Error('Kết nối Edge TTS đóng trước khi trả về âm thanh.'));
+      const finish = (err, result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          socket.destroy();
+        } catch {
+          // ignore
         }
-      }
-    });
+        if (err) reject(err);
+        else resolve(result);
+      };
 
-    socket.on('secureConnect', () => {
-      const reqLines = [
-        `GET ${wsUrlPath} HTTP/1.1`,
-        `Host: ${EDGE_HOST}`,
-        'Upgrade: websocket',
-        'Connection: Upgrade',
-        `Sec-WebSocket-Key: ${wsKey}`,
-        'Sec-WebSocket-Version: 13',
-        `Origin: ${CHROME_ORIGIN}`,
-        `User-Agent: ${EDGE_UA}`,
-        'Pragma: no-cache',
-        'Cache-Control: no-cache',
-        '',
-        ''
-      ];
-      socket.write(reqLines.join('\r\n'));
-    });
+      const socket = tls.connect({
+        host: EDGE_HOST,
+        port: 443,
+        servername: EDGE_HOST
+      });
 
-    socket.on('data', (chunk) => {
-      recvBuf = Buffer.concat([recvBuf, chunk]);
+      const timer = setTimeout(() => {
+        finish(new Error('Hết thời gian chờ Edge Neural TTS phản hồi.'));
+      }, timeoutMs);
 
-      if (!upgraded) {
-        const headerEnd = recvBuf.indexOf('\r\n\r\n');
-        if (headerEnd === -1) return;
-        const headerStr = recvBuf.subarray(0, headerEnd).toString('utf8');
-        if (!/^HTTP\/1\.1 101 /i.test(headerStr)) {
-          finish(new Error(`Edge TTS từ chối kết nối WebSocket (${headerStr.split('\r\n')[0]}).`));
-          return;
+      socket.on('error', (err) => finish(new Error(`Lỗi kết nối Edge TTS: ${err.message}`)));
+      socket.on('close', () => {
+        if (!settled) {
+          if (audioChunks.length > 0) {
+            finish(null, Buffer.concat(audioChunks));
+          } else {
+            finish(new Error('Kết nối Edge TTS đóng trước khi trả về âm thanh.'));
+          }
         }
-        upgraded = true;
-        recvBuf = recvBuf.subarray(headerEnd + 4);
+      });
 
-        const nowIso = new Date().toUTCString();
-        const configMsg =
-          `X-Timestamp:${nowIso}\r\n` +
-          `Content-Type:application/json; charset=utf-8\r\n` +
-          `Path:speech.config\r\n\r\n` +
-          JSON.stringify({
-            context: {
-              synthesis: {
-                audio: {
-                  metadataoptions: { sentenceBoundaryEnabled: 'false', wordBoundaryEnabled: 'false' },
-                  outputFormat: 'audio-24khz-48kbitrate-mono-mp3'
-                }
+      socket.on('secureConnect', () => {
+        const reqLines = [
+          `GET ${wsUrlPath} HTTP/1.1`,
+          `Host: ${EDGE_HOST}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${wsKey}`,
+          'Sec-WebSocket-Version: 13',
+          `Origin: ${CHROME_ORIGIN}`,
+          `User-Agent: ${EDGE_UA}`,
+          `Cookie: MUID=${muid};`,
+          'Accept-Encoding: gzip, deflate, br',
+          'Accept-Language: vi,en-US;q=0.9,en;q=0.8',
+          'Pragma: no-cache',
+          'Cache-Control: no-cache',
+          '',
+          ''
+        ];
+        socket.write(reqLines.join('\r\n'));
+      });
+
+      socket.on('data', (chunk) => {
+        recvBuf = Buffer.concat([recvBuf, chunk]);
+
+        if (!upgraded) {
+          const headerEnd = recvBuf.indexOf('\r\n\r\n');
+          if (headerEnd === -1) return;
+          const headerStr = recvBuf.subarray(0, headerEnd).toString('utf8');
+          if (!/^HTTP\/1\.1 101 /i.test(headerStr)) {
+            const dateMatch = headerStr.match(/^Date:\s*(.+)$/im);
+            if (dateMatch) {
+              const serverMs = Date.parse(dateMatch[1].trim());
+              if (Number.isFinite(serverMs)) {
+                clockSkewMs = serverMs - Date.now();
               }
             }
-          });
-        const ssmlMsg =
-          `X-RequestId:${requestId}\r\n` +
-          `Content-Type:application/ssml+xml\r\n` +
-          `X-Timestamp:${nowIso}\r\n` +
-          `Path:ssml\r\n\r\n` +
-          ssml;
-
-        socket.write(encodeClientTextFrame(configMsg));
-        socket.write(encodeClientTextFrame(ssmlMsg));
-      }
-
-      // Parse incoming RFC-6455 frames
-      while (recvBuf.length >= 2) {
-        const b0 = recvBuf[0];
-        const b1 = recvBuf[1];
-        const opcode = b0 & 0x0f;
-        const masked = (b1 & 0x80) !== 0;
-        let payloadLen = b1 & 0x7f;
-        let offset = 2;
-
-        if (payloadLen === 126) {
-          if (recvBuf.length < 4) break;
-          payloadLen = recvBuf.readUInt16BE(2);
-          offset = 4;
-        } else if (payloadLen === 127) {
-          if (recvBuf.length < 10) break;
-          payloadLen = Number(recvBuf.readBigUInt64BE(2));
-          offset = 10;
-        }
-        if (masked) offset += 4;
-        if (recvBuf.length < offset + payloadLen) break;
-
-        const payload = recvBuf.subarray(offset, offset + payloadLen);
-        recvBuf = recvBuf.subarray(offset + payloadLen);
-
-        if (opcode === 0x08) {
-          // Close frame
-          if (audioChunks.length > 0) finish(null, Buffer.concat(audioChunks));
-          else finish(new Error('Edge TTS đóng kết nối không có dữ liệu âm thanh.'));
-          return;
-        }
-        if (opcode === 0x01) {
-          // Text frame
-          const msg = payload.toString('utf8');
-          if (msg.includes('Path:turn.end')) {
-            try {
-              socket.write(encodeClientCloseFrame());
-            } catch {
-              // ignore
-            }
-            if (audioChunks.length > 0) {
-              finish(null, Buffer.concat(audioChunks));
-            } else {
-              finish(new Error('Edge TTS không tạo được âm thanh cho đoạn văn này.'));
-            }
+            const err = new Error(`Edge TTS từ chối kết nối WebSocket (${headerStr.split('\r\n')[0]}).`);
+            err.status = /^HTTP\/1\.1 403/i.test(headerStr) ? 403 : 502;
+            finish(err);
             return;
           }
-        } else if (opcode === 0x02 && payload.length > 2) {
-          // Binary frame: 2-byte header length + header string + raw MP3 audio bytes
-          const headerLen = payload.readUInt16BE(0);
-          if (2 + headerLen < payload.length) {
-            const binHeader = payload.subarray(2, 2 + headerLen).toString('utf8');
-            if (binHeader.includes('Path:audio')) {
-              audioChunks.push(Buffer.from(payload.subarray(2 + headerLen)));
+          upgraded = true;
+          recvBuf = recvBuf.subarray(headerEnd + 4);
+
+          const nowIso = new Date(Date.now() + clockSkewMs).toUTCString();
+          const configMsg =
+            `X-Timestamp:${nowIso}\r\n` +
+            `Content-Type:application/json; charset=utf-8\r\n` +
+            `Path:speech.config\r\n\r\n` +
+            JSON.stringify({
+              context: {
+                synthesis: {
+                  audio: {
+                    metadataoptions: { sentenceBoundaryEnabled: 'false', wordBoundaryEnabled: 'false' },
+                    outputFormat: 'audio-24khz-48kbitrate-mono-mp3'
+                  }
+                }
+              }
+            });
+          const ssmlMsg =
+            `X-RequestId:${requestId}\r\n` +
+            `Content-Type:application/ssml+xml\r\n` +
+            `X-Timestamp:${nowIso}\r\n` +
+            `Path:ssml\r\n\r\n` +
+            ssml;
+
+          socket.write(encodeClientTextFrame(configMsg));
+          socket.write(encodeClientTextFrame(ssmlMsg));
+        }
+
+        // Parse incoming RFC-6455 frames
+        while (recvBuf.length >= 2) {
+          const b0 = recvBuf[0];
+          const b1 = recvBuf[1];
+          const opcode = b0 & 0x0f;
+          const masked = (b1 & 0x80) !== 0;
+          let payloadLen = b1 & 0x7f;
+          let offset = 2;
+
+          if (payloadLen === 126) {
+            if (recvBuf.length < 4) break;
+            payloadLen = recvBuf.readUInt16BE(2);
+            offset = 4;
+          } else if (payloadLen === 127) {
+            if (recvBuf.length < 10) break;
+            payloadLen = Number(recvBuf.readBigUInt64BE(2));
+            offset = 10;
+          }
+          if (masked) offset += 4;
+          if (recvBuf.length < offset + payloadLen) break;
+
+          const payload = recvBuf.subarray(offset, offset + payloadLen);
+          recvBuf = recvBuf.subarray(offset + payloadLen);
+
+          if (opcode === 0x08) {
+            if (audioChunks.length > 0) finish(null, Buffer.concat(audioChunks));
+            else finish(new Error('Edge TTS đóng kết nối không có dữ liệu âm thanh.'));
+            return;
+          }
+          if (opcode === 0x01) {
+            const msg = payload.toString('utf8');
+            if (msg.includes('Path:turn.end')) {
+              try {
+                socket.write(encodeClientCloseFrame());
+              } catch {
+                // ignore
+              }
+              if (audioChunks.length > 0) {
+                finish(null, Buffer.concat(audioChunks));
+              } else {
+                finish(new Error('Edge TTS không tạo được âm thanh cho đoạn văn này.'));
+              }
+              return;
+            }
+          } else if (opcode === 0x02 && payload.length > 2) {
+            const headerLen = payload.readUInt16BE(0);
+            if (2 + headerLen < payload.length) {
+              const binHeader = payload.subarray(2, 2 + headerLen).toString('utf8');
+              if (binHeader.includes('Path:audio')) {
+                audioChunks.push(Buffer.from(payload.subarray(2 + headerLen)));
+              }
             }
           }
         }
-      }
+      });
     });
-  });
+  };
+
+  let audioBuffer;
+  try {
+    audioBuffer = await runOnce();
+  } catch (err) {
+    if (err?.status === 403) {
+      audioBuffer = await runOnce();
+    } else {
+      throw err;
+    }
+  }
 
   setCachedAudio(cacheKey, audioBuffer);
   return { audio: audioBuffer, cached: false, contentType: 'audio/mpeg' };

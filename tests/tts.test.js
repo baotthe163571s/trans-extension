@@ -14,6 +14,7 @@ import {
 } from '../server/src/tts-edge.js';
 import { createAppServer } from '../server/src/app.js';
 import { createInMemoryRepo } from './helpers/in-memory-repo.js';
+import { pcm16Base64ToWavDataUrl, splitTextIntoTtsSentences } from '../src/shared/tts-utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -91,4 +92,30 @@ test('manifest.json loads tts-player.js before content.js', () => {
   const contentIdx = jsList.indexOf('src/content/content.js');
   assert.ok(ttsIdx >= 0, 'manifest.json must include src/content/tts-player.js');
   assert.ok(ttsIdx < contentIdx, 'tts-player.js must load before content.js');
+});
+
+test('splitTextIntoTtsSentences breaks long single-node chapters into natural sentences with pauses', () => {
+  const longChapter =
+    'Hắn bước chậm rãi vào đại điện. Ánh mắt sắc lạnh quét qua toàn trường!\n\n' +
+    '"Ngươi nghĩ mình có thể thoát sao?" Hắn cười nhạt... ' +
+    'Một luồng kiếm khí đột ngột bùng phát, khiến mặt đất rung chuyển dữ dội, bụi đá bay mù mịt khắp bốn phía, không một ai trong đại điện dám thở mạnh lấy một hơi.';
+  const chunks = splitTextIntoTtsSentences(longChapter, 140);
+  assert.ok(chunks.length >= 3, `Expected >= 3 chunks, got ${chunks.length}`);
+  assert.ok(chunks.every((c) => c.text.length <= 160 && c.pauseAfterMs >= 180));
+
+  // Verify PCM16 -> WAV produces valid RIFF/WAVE header
+  const fakePcm = Buffer.from([0, 0, 1, 0, 2, 0, 3, 0]).toString('base64');
+  const wavUrl = pcm16Base64ToWavDataUrl(fakePcm, 24000);
+  assert.ok(wavUrl.startsWith('data:audio/wav;base64,'));
+  const wavBuf = Buffer.from(wavUrl.slice('data:audio/wav;base64,'.length), 'base64');
+  assert.equal(wavBuf.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(wavBuf.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(wavBuf.length, 44 + 8);
+});
+
+test('Regression: tts-player adjusts playbackRate live without restarting and applies paused voice changes on resume', () => {
+  const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
+  assert.match(playerSrc, /currentAudio\.playbackRate\s*=\s*rate/);
+  assert.match(playerSrc, /voiceDirty\s*=\s*true/);
+  assert.match(playerSrc, /if\s*\(\s*voiceDirty\s*\)/);
 });

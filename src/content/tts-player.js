@@ -1,8 +1,11 @@
 /**
- * NovelLens AI — Dual-Engine AI Voice Reader (TTS Player) for Web Novels.
- * - Engine 1: Edge Neural TTS (vi-VN-NamMinhNeural / vi-VN-HoaiMyNeural — review style)
- *   via Background Service Worker proxy with next-paragraph prefetching.
- * - Engine 2: Browser Web Speech API (window.speechSynthesis) automatic fallback & offline mode.
+ * NovelLens AI — Multi-Engine AI Voice Reader (TTS Player) for Web Novels.
+ * - Splits chapters/long paragraphs into natural spoken sentences with punctuation pauses
+ * - Engine 1: Official Gemini 2.5 Flash Expressive TTS (when Gemini API Key is set)
+ * - Engine 2: Edge Neural TTS via Bridge Server
+ * - Engine 3: Browser Web Speech API (window.speechSynthesis) automatic fallback
+ * - Live playbackRate adjustment (NEVER restarts chapter on speed change)
+ * - Instant voice switch even when paused (voiceDirty applied on resume)
  */
 
 (function initNovelLensTtsPlayer() {
@@ -14,25 +17,26 @@
     { id: 'browser', label: 'Trình duyệt (0 server)' }
   ];
 
-  let items = []; // [{ element, text }]
+  let queue = []; // [{ element, text, pauseAfterMs }]
   let currentIndex = 0;
   let playing = false;
   let paused = false;
+  let voiceDirty = false;
   let voice = 'vi-VN-NamMinhNeural';
   let rate = 1.15;
-  let engineUsed = 'edge';
+  let engineUsed = 'edge'; // 'gemini' | 'edge' | 'browser'
   let playToken = 0;
   let currentAudio = null;
   let activeElement = null;
   let onStateChange = null;
-  const prefetchCache = new Map(); // `${voice}|${rate}|${index}` -> Promise<string|null>
+  const prefetchCache = new Map(); // `${voice}|${index}` -> Promise<{ audioDataUrl, engine }|null>
 
   function emitState(extra = {}) {
     onStateChange?.({
       playing,
       paused,
       index: currentIndex,
-      total: items.length,
+      total: queue.length,
       voice,
       rate,
       engineUsed,
@@ -48,6 +52,7 @@
   }
 
   function highlightElement(el) {
+    if (el === activeElement) return;
     clearHighlight();
     if (!el || !el.isConnected) return;
     activeElement = el;
@@ -59,18 +64,92 @@
     }
   }
 
-  function cleanSpokenText(raw) {
-    return String(raw || '')
-      .replace(/^\[P\d+\]\s*/i, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+  function computePauseMs(text, isParagraphEnd) {
+    if (isParagraphEnd) return 420;
+    if (/[…]{1}|\.{3}["”']?$/.test(text)) return 360;
+    if (/[!?]["”']?$/.test(text)) return 300;
+    if (/\."?$/.test(text)) return 240;
+    return 180;
   }
 
-  function extractCurrentParagraphText(el, fallbackText = '') {
-    if (!el || !el.isConnected) return cleanSpokenText(fallbackText);
+  function splitTextIntoSentences(rawText, maxChars = 220) {
+    const cleaned = String(rawText || '')
+      .replace(/^\[P\d+\]\s*/gim, '')
+      .replace(/\r\n/g, '\n')
+      .trim();
+    if (!cleaned) return [];
+
+    const paragraphs = cleaned
+      .split(/\n+/)
+      .map((p) => p.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+
+    const out = [];
+    for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+      const para = paragraphs[pIdx];
+      const rawSentences = para.match(/[^.!?…]+(?:[.!?…]+["”'’)\]]*|$)/g) || [para];
+      let buf = '';
+      for (const raw of rawSentences) {
+        const s = raw.trim();
+        if (!s) continue;
+        if (s.length > maxChars) {
+          if (buf) {
+            out.push({ text: buf, pauseAfterMs: computePauseMs(buf, false) });
+            buf = '';
+          }
+          const subParts = s.split(/(?<=[,;:\-—])\s+/);
+          let subBuf = '';
+          for (const part of subParts) {
+            if (subBuf && subBuf.length + 1 + part.length > maxChars) {
+              out.push({ text: subBuf.trim(), pauseAfterMs: 180 });
+              subBuf = part;
+            } else {
+              subBuf = subBuf ? `${subBuf} ${part}` : part;
+            }
+          }
+          if (subBuf.trim()) {
+            out.push({ text: subBuf.trim(), pauseAfterMs: computePauseMs(subBuf.trim(), false) });
+          }
+          continue;
+        }
+        if (buf && buf.length + 1 + s.length > maxChars) {
+          out.push({ text: buf, pauseAfterMs: computePauseMs(buf, false) });
+          buf = s;
+        } else {
+          buf = buf ? `${buf} ${s}` : s;
+        }
+      }
+      if (buf) {
+        const isLastPara = pIdx === paragraphs.length - 1;
+        out.push({ text: buf, pauseAfterMs: computePauseMs(buf, !isLastPara) });
+      }
+    }
+    return out;
+  }
+
+  function extractParagraphText(el, fallbackText = '') {
+    if (!el || !el.isConnected) return String(fallbackText || '').trim();
     const transChild = el.querySelector('.nl-bilingual-trans');
-    if (transChild) return cleanSpokenText(transChild.innerText || transChild.textContent);
-    return cleanSpokenText(el.innerText || el.textContent || fallbackText);
+    if (transChild) return String(transChild.innerText || transChild.textContent || '').trim();
+    return String(el.innerText || el.textContent || fallbackText || '').trim();
+  }
+
+  function buildSentenceQueue(paragraphItems = []) {
+    const result = [];
+    for (const item of paragraphItems) {
+      if (!item || (!item.element && !item.text)) continue;
+      const raw = extractParagraphText(item.element, item.text);
+      const sentences = splitTextIntoSentences(raw, 220);
+      for (let i = 0; i < sentences.length; i++) {
+        const isLastInNode = i === sentences.length - 1;
+        result.push({
+          element: item.element || null,
+          text: sentences[i].text,
+          pauseAfterMs: isLastInNode ? Math.max(sentences[i].pauseAfterMs, 360) : sentences[i].pauseAfterMs
+        });
+      }
+    }
+    return result;
   }
 
   function stopAudioOnly() {
@@ -90,7 +169,29 @@
     }
   }
 
-  function requestEdgeAudio(text) {
+  function sleepInterruptible(ms, token) {
+    return new Promise((resolve) => {
+      const start = Date.now();
+      const step = () => {
+        if (token !== playToken) {
+          resolve(false);
+          return;
+        }
+        if (paused) {
+          setTimeout(step, 80);
+          return;
+        }
+        if (Date.now() - start >= ms) {
+          resolve(true);
+          return;
+        }
+        setTimeout(step, 40);
+      };
+      step();
+    });
+  }
+
+  function requestRemoteAudio(text) {
     return new Promise((resolve) => {
       if (!chrome?.runtime?.sendMessage) {
         resolve(null);
@@ -99,30 +200,30 @@
       chrome.runtime.sendMessage(
         {
           action: 'TTS_SYNTHESIZE',
-          payload: { text, voice, rate, pitch: voice === 'vi-VN-NamMinhNeural' ? -2 : 0 }
+          payload: { text, voice, rate: 1.0, pitch: voice === 'vi-VN-NamMinhNeural' ? -2 : 0 }
         },
         (res) => {
           if (chrome.runtime.lastError || !res?.ok || !res.data?.audioDataUrl) {
             resolve(null);
             return;
           }
-          resolve(res.data.audioDataUrl);
+          resolve({ audioDataUrl: res.data.audioDataUrl, engine: res.data.engine || 'edge' });
         }
       );
     });
   }
 
-  function getOrFetchEdgeAudio(index) {
-    if (voice === 'browser' || index < 0 || index >= items.length) return Promise.resolve(null);
-    const text = extractCurrentParagraphText(items[index].element, items[index].text);
+  function getOrFetchRemoteAudio(index) {
+    if (voice === 'browser' || index < 0 || index >= queue.length) return Promise.resolve(null);
+    const text = queue[index]?.text || '';
     if (!text) return Promise.resolve(null);
-    const key = `${voice}|${rate}|${index}`;
+    const key = `${voice}|${index}`;
     if (!prefetchCache.has(key)) {
-      if (prefetchCache.size > 12) {
+      if (prefetchCache.size > 14) {
         const firstKey = prefetchCache.keys().next().value;
         prefetchCache.delete(firstKey);
       }
-      prefetchCache.set(key, requestEdgeAudio(text));
+      prefetchCache.set(key, requestRemoteAudio(text));
     }
     return prefetchCache.get(key);
   }
@@ -135,9 +236,9 @@
       const preferred = viVoices.find((v) =>
         wantMale ? /namminh|male|nam/i.test(v.name) : /hoaimy|female|nu/i.test(v.name)
       );
-      return preferred || viVoices[0];
+      return { voiceObj: preferred || viVoices[0], distinct: Boolean(preferred) || viVoices.length > 1 };
     }
-    return voices[0] || null;
+    return { voiceObj: voices[0] || null, distinct: false };
   }
 
   function speakViaBrowser(text, token) {
@@ -150,9 +251,13 @@
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = 'vi-VN';
-        utter.rate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.15));
-        const chosen = pickBestBrowserVoice();
-        if (chosen) utter.voice = chosen;
+        utter.rate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
+        const { voiceObj, distinct } = pickBestBrowserVoice();
+        if (voiceObj) utter.voice = voiceObj;
+        // Differentiate male/female pitch subtly when Chrome only has 1 local Vietnamese voice
+        if (!distinct) {
+          utter.pitch = voice === 'vi-VN-NamMinhNeural' ? 0.9 : voice === 'vi-VN-HoaiMyNeural' ? 1.12 : 1.0;
+        }
         utter.onend = () => resolve(token === playToken);
         utter.onerror = () => resolve(false);
         engineUsed = 'browser';
@@ -164,10 +269,11 @@
     });
   }
 
-  function playDataUrlAudio(dataUrl, token) {
+  function playDataUrlAudio(dataUrl, engine, token) {
     return new Promise((resolve) => {
       try {
         const audio = new Audio(dataUrl);
+        audio.playbackRate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
         currentAudio = audio;
         audio.onended = () => {
           if (currentAudio === audio) currentAudio = null;
@@ -177,7 +283,7 @@
           if (currentAudio === audio) currentAudio = null;
           resolve(false);
         };
-        engineUsed = 'edge';
+        engineUsed = engine || 'edge';
         emitState();
         const p = audio.play();
         if (p && typeof p.catch === 'function') {
@@ -194,40 +300,47 @@
     stopAudioOnly();
     playing = true;
     paused = false;
-    currentIndex = Math.max(0, Math.min(startIdx, items.length - 1));
+    voiceDirty = false;
+    currentIndex = Math.max(0, Math.min(startIdx, queue.length - 1));
     emitState();
 
-    while (token === playToken && currentIndex < items.length) {
-      const item = items[currentIndex];
-      const text = extractCurrentParagraphText(item?.element, item?.text);
-      if (!text) {
+    while (token === playToken && currentIndex < queue.length) {
+      const chunk = queue[currentIndex];
+      if (!chunk?.text) {
         currentIndex++;
         continue;
       }
 
-      highlightElement(item.element);
+      highlightElement(chunk.element);
       emitState();
 
-      // Prefetch next paragraph in parallel while current plays
-      if (voice !== 'browser' && currentIndex + 1 < items.length) {
-        getOrFetchEdgeAudio(currentIndex + 1).catch(() => {});
+      // Prefetch next sentence in parallel while current plays
+      if (voice !== 'browser' && currentIndex + 1 < queue.length) {
+        getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
       }
 
       let ok = false;
       if (voice !== 'browser') {
-        const audioUrl = await getOrFetchEdgeAudio(currentIndex);
+        const res = await getOrFetchRemoteAudio(currentIndex);
         if (token !== playToken) return;
-        if (audioUrl) {
-          ok = await playDataUrlAudio(audioUrl, token);
+        if (res?.audioDataUrl) {
+          ok = await playDataUrlAudio(res.audioDataUrl, res.engine, token);
         }
       }
 
       if (token !== playToken) return;
       if (!ok) {
-        await speakViaBrowser(text, token);
+        await speakViaBrowser(chunk.text, token);
       }
 
       if (token !== playToken) return;
+
+      // Natural pause between sentences / paragraphs (never rushes nonstop!)
+      if (chunk.pauseAfterMs > 0) {
+        const cont = await sleepInterruptible(chunk.pauseAfterMs, token);
+        if (!cont) return;
+      }
+
       currentIndex++;
     }
 
@@ -247,14 +360,19 @@
     },
 
     getState() {
-      return { playing, paused, index: currentIndex, total: items.length, voice, rate, engineUsed };
+      return { playing, paused, index: currentIndex, total: queue.length, voice, rate, engineUsed };
     },
 
     setVoice(nextVoice) {
-      voice = String(nextVoice || 'vi-VN-NamMinhNeural');
+      const normalized = String(nextVoice || 'vi-VN-NamMinhNeural');
+      if (normalized === voice) return;
+      voice = normalized;
       prefetchCache.clear();
       if (playing && !paused) {
         playFromIndex(currentIndex);
+      } else if (playing && paused) {
+        voiceDirty = true;
+        emitState();
       } else {
         emitState();
       }
@@ -263,18 +381,22 @@
     setRate(nextRate) {
       const num = Number(nextRate);
       rate = Number.isFinite(num) ? Math.max(0.7, Math.min(1.8, num)) : 1.15;
-      prefetchCache.clear();
-      if (playing && !paused) {
-        playFromIndex(currentIndex);
-      } else {
-        emitState();
+      // Live speed adjustment on active <audio> WITHOUT restarting from the beginning!
+      if (currentAudio) {
+        try {
+          currentAudio.playbackRate = rate;
+        } catch {
+          // ignore
+        }
       }
+      // For browser speechSynthesis, new rate applies cleanly from the next sentence (no restart to sentence 0!)
+      emitState();
     },
 
     start(paragraphItems = [], startIdx = 0) {
-      items = Array.isArray(paragraphItems) ? paragraphItems.filter((it) => it && (it.element || it.text)) : [];
+      queue = buildSentenceQueue(paragraphItems);
       prefetchCache.clear();
-      if (items.length === 0) {
+      if (queue.length === 0) {
         playing = false;
         paused = false;
         emitState();
@@ -288,7 +410,14 @@
       if (!playing) return;
       if (paused) {
         paused = false;
+        // If user switched voice while paused, restart current sentence with the NEW voice!
+        if (voiceDirty) {
+          voiceDirty = false;
+          playFromIndex(currentIndex);
+          return;
+        }
         if (currentAudio) {
+          currentAudio.playbackRate = rate;
           currentAudio.play().catch(() => {});
         } else {
           window.speechSynthesis?.resume?.();
@@ -305,19 +434,20 @@
     },
 
     prev() {
-      if (items.length === 0) return;
+      if (queue.length === 0) return;
       playFromIndex(Math.max(0, currentIndex - 1));
     },
 
     next() {
-      if (items.length === 0) return;
-      playFromIndex(Math.min(items.length - 1, currentIndex + 1));
+      if (queue.length === 0) return;
+      playFromIndex(Math.min(queue.length - 1, currentIndex + 1));
     },
 
     stop() {
       playToken++;
       playing = false;
       paused = false;
+      voiceDirty = false;
       stopAudioOnly();
       clearHighlight();
       prefetchCache.clear();
