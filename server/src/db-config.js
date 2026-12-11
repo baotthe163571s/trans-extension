@@ -58,7 +58,12 @@ export function buildMysqlConfig(env = process.env, { includeDatabase = true, mu
   if (includeDatabase) {
     config.database = database;
     config.waitForConnections = true;
-    config.connectionLimit = parseIntEnv(env.MYSQL_CONNECTION_LIMIT, 10, { min: 1, max: 100 });
+    config.connectionLimit = parseIntEnv(env.MYSQL_CONNECTION_LIMIT, 5, { min: 1, max: 100 });
+    config.maxIdle = parseIntEnv(env.MYSQL_MAX_IDLE, 2, { min: 0, max: 20 });
+    config.idleTimeout = parseIntEnv(env.MYSQL_IDLE_TIMEOUT_MS, 60000, { min: 5000, max: 600000 });
+    config.connectTimeout = parseIntEnv(env.MYSQL_CONNECT_TIMEOUT_MS, 15000, { min: 1000, max: 60000 });
+    config.enableKeepAlive = parseBoolEnv(env.MYSQL_ENABLE_KEEPALIVE, true);
+    config.keepAliveInitialDelay = 10000;
     config.queueLimit = 0;
   }
 
@@ -75,8 +80,14 @@ export function buildMysqlConfig(env = process.env, { includeDatabase = true, mu
 export function buildServerConfig(env = process.env) {
   const rawMode = String(env.SERVER_MODE || 'local').trim().toLowerCase();
   const serverMode = rawMode === 'cloud' ? 'cloud' : 'local';
+  const requireAuthForRead = parseBoolEnv(env.REQUIRE_AUTH_FOR_READ, serverMode === 'cloud');
   const requireAuthForWrite = parseBoolEnv(env.REQUIRE_AUTH_FOR_WRITE, serverMode === 'cloud');
   const trustProxy = parseBoolEnv(env.TRUST_PROXY, false);
+  const serveAdminUi = parseBoolEnv(env.SERVE_ADMIN_UI, false);
+  const entitlementsCacheTtlMs = parseIntEnv(env.ENTITLEMENTS_CACHE_TTL_MS, 60000, {
+    min: 0,
+    max: 3_600_000
+  });
 
   const corsAllowedOrigins = String(env.CORS_ALLOWED_ORIGINS || '')
     .split(',')
@@ -106,8 +117,11 @@ export function buildServerConfig(env = process.env) {
     host: String(env.HOST || defaultHost).trim(),
     apiVersion: '2.0',
     serverMode,
+    requireAuthForRead,
     requireAuthForWrite,
     trustProxy,
+    serveAdminUi,
+    entitlementsCacheTtlMs,
     corsAllowedOrigins,
     rateLimitAuthMax,
     rateLimitAuthWindowMs,

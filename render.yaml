@@ -13,15 +13,23 @@ services:
     rootDir: server
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /api/health
+    healthCheckPath: /ping
     autoDeployTrigger: commit
     envVars:
       - key: HOST
         value: 0.0.0.0
       - key: SERVER_MODE
         value: cloud
+      - key: REQUIRE_AUTH_FOR_READ
+        value: "true"
       - key: REQUIRE_AUTH_FOR_WRITE
         value: "true"
+      - key: SERVE_ADMIN_UI
+        value: "true"
+      - key: ENTITLEMENTS_CACHE_TTL_MS
+        value: "60000"
+      - key: MYSQL_CONNECTION_LIMIT
+        value: "5"
       - key: TRUST_PROXY
         value: "true"
       - key: CORS_ALLOWED_ORIGINS

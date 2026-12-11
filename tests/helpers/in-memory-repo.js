@@ -6,7 +6,9 @@ import {
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_ROLE_PERMISSIONS,
   DEFAULT_ROLES,
+  DEFAULT_STORAGE_PLANS,
   resolveEffectiveFeatures,
+  resolveEffectiveStoragePlan,
   sanitizeUserForApi
 } from '../../server/src/rbac.js';
 
@@ -25,6 +27,7 @@ export function createInMemoryRepo() {
   const featureFlags = new Map(DEFAULT_FEATURE_FLAGS.map((f) => [f.flag_key, { ...f }]));
   const roleFeatureFlags = new Map(); // `${role}|${flagKey}` -> { role_code, flag_key, enabled }
   const userFeatureOverrides = new Map(); // `${userId}|${flagKey}` -> { user_id, flag_key, enabled, reason, expires_at, updated_by }
+  const storagePlans = new Map(DEFAULT_STORAGE_PLANS.map((p) => [p.code, { ...p }]));
   const auditLogs = [];
 
   const chapterKey = (storyName, chapter, website, storyType) =>
@@ -49,6 +52,12 @@ export function createInMemoryRepo() {
     });
 
   return {
+    async ping() {
+      return { ok: true, database: 'novellens_db' };
+    },
+
+    invalidateEntitlementsCache() {},
+
     async healthCheck() {
       const all = Array.from(chapters.values());
       const distinctStories = new Set(all.map((c) => c.story_name.toLowerCase())).size;
@@ -73,6 +82,23 @@ export function createInMemoryRepo() {
       };
     },
 
+    async getStorageUsage() {
+      const all = Array.from(chapters.values());
+      return {
+        usedStories: new Set(all.map((c) => c.story_name.toLowerCase())).size,
+        usedChapters: all.length
+      };
+    },
+
+    async getStorageUsageForUser(ownerUserId) {
+      if (!ownerUserId) return { usedStories: 0, usedChapters: 0 };
+      const owned = Array.from(chapters.values()).filter((c) => c.owner_user_id === ownerUserId);
+      return {
+        usedStories: new Set(owned.map((c) => c.story_name.toLowerCase())).size,
+        usedChapters: owned.length
+      };
+    },
+
     async hasStoryName(storyName) {
       const needle = String(storyName || '').toLowerCase();
       for (const row of chapters.values()) {
@@ -81,12 +107,29 @@ export function createInMemoryRepo() {
       return false;
     },
 
+    async hasStoryNameForUser(ownerUserId, storyName) {
+      if (!ownerUserId) return false;
+      const needle = String(storyName || '').toLowerCase();
+      for (const row of chapters.values()) {
+        if (row.owner_user_id === ownerUserId && row.story_name.toLowerCase() === needle) return true;
+      }
+      return false;
+    },
+
     async pruneExpiredChapters(retentionDays = 10) {
       const days = Math.floor(Number(retentionDays) || 0);
       if (days <= 0) return 0;
       const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+      const plansList = Array.from(storagePlans.values());
       let removed = 0;
       for (const [k, row] of chapters.entries()) {
+        if (Number(row.is_pinned) === 1) continue;
+        if (row.owner_user_id != null) {
+          const owner = users.get(row.owner_user_id);
+          if (owner && (owner.role === 'admin' || owner.role === 'super_admin')) continue;
+          const plan = resolveEffectiveStoragePlan({ user: owner, plans: plansList });
+          if (plan.retentionDays === 0) continue;
+        }
         const ts = Date.parse(row.updated_at || row.saved_at || '');
         if (Number.isFinite(ts) && ts < cutoffMs) {
           chapters.delete(k);
@@ -149,7 +192,9 @@ export function createInMemoryRepo() {
       overlayDataStr,
       sourceUrl,
       sourceLang,
-      targetLang
+      targetLang,
+      ownerUserId = null,
+      isPinned = false
     }) {
       const key = chapterKey(storyName, chapter, website, storyType);
       const existing = chapters.get(key);
@@ -165,6 +210,8 @@ export function createInMemoryRepo() {
         source_url: sourceUrl || existing?.source_url || null,
         source_lang: sourceLang || 'auto',
         target_lang: targetLang || 'vi',
+        owner_user_id: existing?.owner_user_id ?? ownerUserId ?? null,
+        is_pinned: existing ? Math.max(Number(existing.is_pinned || 0), isPinned ? 1 : 0) : isPinned ? 1 : 0,
         saved_at: now,
         updated_at: now
       };
@@ -174,16 +221,19 @@ export function createInMemoryRepo() {
         story_name: row.story_name,
         story_type: row.story_type,
         chapter: row.chapter,
-        website: row.website
+        website: row.website,
+        owner_user_id: row.owner_user_id,
+        is_pinned: row.is_pinned
       };
     },
 
-    async updateChapter(id, { content, overlayDataStr, hasOverlayData = false, sourceUrl, hasSourceUrl = false }) {
+    async updateChapter(id, { content, overlayDataStr, hasOverlayData = false, sourceUrl, hasSourceUrl = false, isPinned }) {
       const row = await this.getChapterById(id);
       if (!row) return null;
       if (content !== undefined) row.content = content;
       if (hasOverlayData) row.overlay_data = overlayDataStr;
       if (hasSourceUrl) row.source_url = sourceUrl;
+      if (isPinned !== undefined) row.is_pinned = isPinned ? 1 : 0;
       row.updated_at = nextIso();
       return row;
     },
@@ -218,6 +268,8 @@ export function createInMemoryRepo() {
         source_url: r.source_url,
         source_lang: r.source_lang,
         target_lang: r.target_lang,
+        owner_user_id: r.owner_user_id ?? null,
+        is_pinned: Number(r.is_pinned || 0),
         saved_at: r.saved_at,
         updated_at: r.updated_at
       }));
@@ -283,6 +335,7 @@ export function createInMemoryRepo() {
         avatar_url: null,
         role: 'user',
         plan_code: 'standard',
+        plan_expires_at: null,
         is_active: 1,
         failed_login_attempts: 0,
         locked_until: null,
@@ -490,17 +543,62 @@ export function createInMemoryRepo() {
       return Array.from(userFeatureOverrides.values()).filter((o) => o.user_id === userId);
     },
 
-    async resolveUserEntitlements(user) {
+    async resolveUserEntitlements(user, serverQuotaConfig = {}) {
       const role = String(user?.role || 'user').toLowerCase();
       const permissions = await this.getPermissionsForRole(role);
       const globalFlags = await this.listFeatureFlags();
       const roleFlags = await this.listRoleFeatureFlags(role);
       const userOverrides = user?.id ? await this.listUserFeatureOverrides(user.id) : [];
+      const plans = await this.listStoragePlans();
+      const storagePlan = resolveEffectiveStoragePlan({
+        user,
+        plans,
+        dbMaxStories: serverQuotaConfig.dbMaxStories ?? 5,
+        dbMaxChapters: serverQuotaConfig.dbMaxChapters ?? 150,
+        dbRetentionDays: serverQuotaConfig.dbRetentionDays ?? 10,
+        dbQuotaAdminBypass: serverQuotaConfig.dbQuotaAdminBypass !== false
+      });
       return {
         role,
         permissions,
-        features: resolveEffectiveFeatures({ role, permissions, globalFlags, roleFlags, userOverrides })
+        features: resolveEffectiveFeatures({ role, permissions, globalFlags, roleFlags, userOverrides }),
+        storagePlan
       };
+    },
+
+    async roleExists(roleCode) {
+      return DEFAULT_ROLES.some((r) => r.code === String(roleCode || '').toLowerCase());
+    },
+
+    async listStoragePlans() {
+      return Array.from(storagePlans.values()).map((p) => ({ ...p }));
+    },
+
+    async getStoragePlanByCode(planCode) {
+      const p = storagePlans.get(String(planCode || '').toLowerCase());
+      return p ? { ...p } : null;
+    },
+
+    async upsertStoragePlan(planCode, { name, maxStories, maxChapters, retentionDays, allowPinChapter }) {
+      const code = String(planCode || '').toLowerCase();
+      const existing = storagePlans.get(code) || {
+        code,
+        name: code,
+        max_stories: 5,
+        max_chapters: 150,
+        retention_days: 10,
+        allow_pin_chapter: 0
+      };
+      const updated = {
+        ...existing,
+        name: name !== undefined ? name : existing.name,
+        max_stories: maxStories !== undefined ? maxStories : existing.max_stories,
+        max_chapters: maxChapters !== undefined ? maxChapters : existing.max_chapters,
+        retention_days: retentionDays !== undefined ? retentionDays : existing.retention_days,
+        allow_pin_chapter: allowPinChapter !== undefined ? (allowPinChapter ? 1 : 0) : existing.allow_pin_chapter
+      };
+      storagePlans.set(code, updated);
+      return { ...updated };
     },
 
     async listRolesWithPermissions() {
@@ -576,17 +674,88 @@ export function createInMemoryRepo() {
       };
     },
 
-    async adminUpdateUser(userId, { role, isActive, planCode, unlock = false } = {}) {
+    async adminCreateUser({
+      username,
+      email,
+      passwordHash,
+      displayName,
+      role = 'user',
+      planCode = 'standard',
+      planExpiresAt = null
+    }) {
+      for (const u of users.values()) {
+        if (u.username === username || u.email === email) {
+          const err = new Error('Duplicate entry');
+          err.code = 'ER_DUP_ENTRY';
+          throw err;
+        }
+      }
+      const user = {
+        id: nextUserId++,
+        username,
+        email,
+        password_hash: passwordHash,
+        display_name: displayName || username,
+        avatar_url: null,
+        role,
+        plan_code: planCode,
+        plan_expires_at: planExpiresAt ? new Date(planExpiresAt).toISOString() : null,
+        is_active: 1,
+        failed_login_attempts: 0,
+        locked_until: null,
+        last_login_at: null,
+        created_at: nextIso()
+      };
+      users.set(user.id, user);
+      return sanitizeUserForApi(user);
+    },
+
+    async adminUpdateUser(userId, { role, isActive, planCode, planExpiresAt, hasPlanExpiresAt = false, unlock = false } = {}) {
       const u = users.get(userId);
       if (!u) return null;
       if (role !== undefined) u.role = role;
       if (isActive !== undefined) u.is_active = isActive ? 1 : 0;
       if (planCode !== undefined) u.plan_code = planCode;
+      if (hasPlanExpiresAt) u.plan_expires_at = planExpiresAt ? new Date(planExpiresAt).toISOString() : null;
       if (unlock) {
         u.failed_login_attempts = 0;
         u.locked_until = null;
       }
       return sanitizeUserForApi(u);
+    },
+
+    async countActiveSessionsForUser(userId) {
+      let total = 0;
+      const now = Date.now();
+      for (const s of sessions.values()) {
+        if (s.userId === userId && s.expiresAt.getTime() > now) total++;
+      }
+      return total;
+    },
+
+    async getAdminDashboardKpis() {
+      const now = Date.now();
+      let activeUsers = 0;
+      let lockedUsers = 0;
+      for (const u of users.values()) {
+        if (u.is_active) activeUsers++;
+        if (u.locked_until && Date.parse(u.locked_until) > now) lockedUsers++;
+      }
+      let activeSessions = 0;
+      for (const s of sessions.values()) {
+        if (s.expiresAt.getTime() > now) activeSessions++;
+      }
+      const allChapters = Array.from(chapters.values());
+      return {
+        totalUsers: users.size,
+        activeUsers,
+        lockedUsers,
+        activeSessions,
+        totalChapters: allChapters.length,
+        pinnedChapters: allChapters.filter((c) => Number(c.is_pinned) === 1).length,
+        storiesCount: new Set(allChapters.map((c) => c.story_name.toLowerCase())).size,
+        readHistoryCount: readHistory.size
+      };
     },
 
     async createAuditLog({ actorUserId = null, action, targetType, targetId = null, beforeObj = null, afterObj = null, ipAddress = null }) {
@@ -605,10 +774,16 @@ export function createInMemoryRepo() {
       });
     },
 
-    async listAuditLogs({ action = '', targetType = '', limit = 50, offset = 0 } = {}) {
+    async listAuditLogs({ action = '', targetType = '', actorId = null, targetId = '', q = '', limit = 50, offset = 0 } = {}) {
       const filtered = auditLogs.filter((l) => {
         if (action && l.action !== action) return false;
         if (targetType && l.target_type !== targetType) return false;
+        if (actorId && l.actor_user_id !== actorId) return false;
+        if (targetId && l.target_id !== targetId) return false;
+        if (q) {
+          const hay = `${l.action} ${l.target_type} ${l.target_id || ''} ${l.actor_username || ''} ${l.after_json || ''}`.toLowerCase();
+          if (!hay.includes(q.toLowerCase())) return false;
+        }
         return true;
       });
       return { total: filtered.length, logs: filtered.slice(offset, offset + limit) };

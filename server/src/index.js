@@ -34,10 +34,34 @@ async function start() {
   }
 
   const pool = mysql.createPool(DB_CONFIG);
-  const repo = createMysqlRepository(pool, DB_CONFIG.database);
+  const repo = createMysqlRepository(pool, DB_CONFIG.database, {
+    cacheTtlMs: SERVER_CONFIG.entitlementsCacheTtlMs
+  });
+
+  // Connect with brief retry backoff so transient Cloud DB cold-starts never crash Render startup
+  let info = null;
+  let lastConnectErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      info = await repo.healthCheck();
+      break;
+    } catch (err) {
+      lastConnectErr = err;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, attempt * 1500));
+      }
+    }
+  }
+  if (!info) {
+    console.error('[NovelLens MySQL] Không thể kết nối MySQL hoặc chưa chạy database/schema.sql:');
+    console.error('  Chi tiết:', lastConnectErr?.message);
+    console.error('  Hướng dẫn:');
+    console.error('   1) Mở MySQL Workbench / DBeaver và chạy file database/schema.sql (hoặc chạy: npm run init-db)');
+    console.error('   2) Kiểm tra file server/.env (MYSQL_USER, MYSQL_PASSWORD, MYSQL_PORT, MYSQL_SSL)');
+    process.exit(1);
+  }
 
   try {
-    const info = await repo.healthCheck();
     console.log(
       `[NovelLens MySQL] Kết nối thành công tới "${info.database}" ` +
         `(${info.counts.chapters} chap: ${info.counts.manga} truyện tranh, ${info.counts.novel} truyện chữ; ${info.counts.users} tài khoản; ${info.counts.readHistory} lịch sử đọc).`
@@ -73,12 +97,7 @@ async function start() {
       }
     }
   } catch (err) {
-    console.error('[NovelLens MySQL] Không thể kết nối MySQL hoặc chưa chạy database/schema.sql:');
-    console.error('  Chi tiết:', err.message);
-    console.error('  Hướng dẫn:');
-    console.error('   1) Mở MySQL Workbench / DBeaver và chạy file database/schema.sql (hoặc chạy: npm run init-db)');
-    console.error('   2) Kiểm tra file server/.env (MYSQL_USER, MYSQL_PASSWORD, MYSQL_PORT, MYSQL_SSL)');
-    process.exit(1);
+    console.warn('[NovelLens MySQL] Cảnh báo tác vụ khởi động:', err.message);
   }
 
   const pruneTimer = setInterval(() => {
@@ -110,7 +129,7 @@ async function start() {
   const shutdown = async () => {
     console.log('\n[NovelLens MySQL] Đang dừng server...');
     clearInterval(pruneTimer);
-    server.close();
+    await new Promise((resolve) => server.close(resolve));
     await pool.end().catch(() => {});
     process.exit(0);
   };

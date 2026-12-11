@@ -58,6 +58,12 @@ export async function migrateExistingUsersTable(conn, databaseName = DEFAULT_DB_
     );
     applied.push('plan_code');
   }
+  if (!colMap.has('plan_expires_at')) {
+    await conn.query(
+      `ALTER TABLE \`${safeDbName}\`.\`users\` ADD COLUMN \`plan_expires_at\` DATETIME NULL AFTER \`plan_code\``
+    );
+    applied.push('plan_expires_at');
+  }
   if (!colMap.has('failed_login_attempts')) {
     await conn.query(
       `ALTER TABLE \`${safeDbName}\`.\`users\` ADD COLUMN \`failed_login_attempts\` INT UNSIGNED NOT NULL DEFAULT 0 AFTER \`is_active\``
@@ -70,6 +76,42 @@ export async function migrateExistingUsersTable(conn, databaseName = DEFAULT_DB_
     );
     applied.push('locked_until');
   }
+
+  // Upgrade story_chapters with owner_user_id & is_pinned if missing
+  const [chapCols] = await conn.execute(
+    `
+    SELECT COLUMN_NAME
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'story_chapters'
+    `,
+    [safeDbName]
+  );
+  if (Array.isArray(chapCols) && chapCols.length > 0) {
+    const chapColSet = new Set(chapCols.map((c) => String(c.COLUMN_NAME).toLowerCase()));
+    if (!chapColSet.has('owner_user_id')) {
+      await conn.query(
+        `ALTER TABLE \`${safeDbName}\`.\`story_chapters\` ADD COLUMN \`owner_user_id\` BIGINT UNSIGNED NULL AFTER \`target_lang\``
+      );
+      await conn.query(
+        `ALTER TABLE \`${safeDbName}\`.\`story_chapters\` ADD KEY \`idx_chapter_owner_story\` (\`owner_user_id\`, \`story_name\`)`
+      ).catch(() => {});
+      applied.push('story_chapters.owner_user_id');
+    }
+    if (!chapColSet.has('is_pinned')) {
+      await conn.query(
+        `ALTER TABLE \`${safeDbName}\`.\`story_chapters\` ADD COLUMN \`is_pinned\` TINYINT(1) NOT NULL DEFAULT 0 AFTER \`owner_user_id\``
+      );
+      await conn.query(
+        `ALTER TABLE \`${safeDbName}\`.\`story_chapters\` ADD KEY \`idx_chapter_pinned_updated\` (\`is_pinned\`, \`updated_at\`)`
+      ).catch(() => {});
+      applied.push('story_chapters.is_pinned');
+    }
+  }
+
+  // Ensure standard user/vip roles cannot edit/delete other users' chapters globally
+  await conn.query(
+    `DELETE FROM \`${safeDbName}\`.\`role_permissions\` WHERE role_code IN ('user', 'vip') AND permission_code IN ('chapters.edit_any', 'chapters.delete_any')`
+  ).catch(() => {});
 
   // Upgrade the single initial root 'admin' account to 'super_admin' if no super_admin exists yet
   const [superRows] = await conn.query(

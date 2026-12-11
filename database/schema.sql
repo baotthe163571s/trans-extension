@@ -33,12 +33,16 @@ CREATE TABLE IF NOT EXISTS `story_chapters` (
   `source_url` VARCHAR(1024) NULL COMMENT 'Đường dẫn URL gốc khi lưu chapter',
   `source_lang` VARCHAR(16) NULL DEFAULT 'auto' COMMENT 'Ngôn ngữ gốc',
   `target_lang` VARCHAR(16) NOT NULL DEFAULT 'vi' COMMENT 'Ngôn ngữ dịch đích',
+  `owner_user_id` BIGINT UNSIGNED NULL COMMENT 'Tài khoản đã lưu chapter (NULL = bản ghi cũ)',
+  `is_pinned` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = đã ghim, miễn tự động xóa theo hạn ngày',
   `saved_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Ngày lưu vào DB',
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Ngày cập nhật gần nhất',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_story_chapter_website` (`story_name`, `chapter`, `website`, `story_type`),
   KEY `idx_story_type_saved` (`story_type`, `saved_at`),
-  KEY `idx_website_story` (`website`, `story_name`)
+  KEY `idx_website_story` (`website`, `story_name`),
+  KEY `idx_chapter_owner_story` (`owner_user_id`, `story_name`),
+  KEY `idx_chapter_pinned_updated` (`is_pinned`, `updated_at`)
 ) ENGINE=InnoDB
   DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_unicode_ci
@@ -58,6 +62,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `avatar_url` VARCHAR(512) NULL COMMENT 'Ảnh đại diện',
   `role` VARCHAR(32) NOT NULL DEFAULT 'user' COMMENT 'Vai trò RBAC (super_admin, admin, moderator, vip, user)',
   `plan_code` VARCHAR(32) NOT NULL DEFAULT 'standard' COMMENT 'Gói hạn mức lưu trữ (standard, pro, unlimited)',
+  `plan_expires_at` DATETIME NULL COMMENT 'Thời điểm hết hạn gói nâng cấp (NULL = không hết hạn)',
   `is_active` TINYINT(1) NOT NULL DEFAULT 1 COMMENT '1 = đang hoạt động, 0 = bị khóa',
   `failed_login_attempts` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Số lần nhập sai mật khẩu liên tiếp',
   `locked_until` DATETIME NULL COMMENT 'Khóa tạm thời chống brute-force đến thời điểm này',
@@ -324,13 +329,10 @@ INSERT IGNORE INTO `role_permissions` (`role_code`, `permission_code`) VALUES
   ('moderator', 'admin.dashboard.view'),
   ('vip', 'chapters.read'),
   ('vip', 'chapters.write'),
-  ('vip', 'chapters.edit_any'),
   ('vip', 'history.read_own'),
   ('vip', 'history.write_own'),
   ('user', 'chapters.read'),
   ('user', 'chapters.write'),
-  ('user', 'chapters.edit_any'),
-  ('user', 'chapters.delete_any'),
   ('user', 'history.read_own'),
   ('user', 'history.write_own');
 

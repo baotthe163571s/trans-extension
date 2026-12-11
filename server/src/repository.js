@@ -6,9 +6,36 @@
 import {
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_STORAGE_PLANS,
   resolveEffectiveFeatures,
+  resolveEffectiveStoragePlan,
   sanitizeUserForApi
 } from './rbac.js';
+
+const TRANSIENT_MYSQL_CODES = new Set([
+  'PROTOCOL_CONNECTION_LOST',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ER_CLIENT_INTERACTION_TIMEOUT'
+]);
+
+function isTransientDbError(err) {
+  if (!err) return false;
+  if (TRANSIENT_MYSQL_CODES.has(err.code) || Number(err.errno) === 4031) return true;
+  return /connection lost|closed state|read ECONNRESET/i.test(String(err.message || ''));
+}
+
+async function runWithRetry(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (isTransientDbError(err)) {
+      return fn();
+    }
+    throw err;
+  }
+}
 
 const CHAPTER_SORT_SQL = {
   saved_desc: 'saved_at DESC, id DESC',
@@ -62,12 +89,38 @@ function buildReadHistoryWhere({ userId, storyType = null, storyName = '', websi
   };
 }
 
-export function createMysqlRepository(pool, databaseName = 'novellens_db') {
-  return {
-    async healthCheck() {
-      await pool.query('SELECT 1 AS alive');
+export function createMysqlRepository(pool, databaseName = 'novellens_db', { cacheTtlMs = 60000 } = {}) {
+  const exec = (sql, params = []) => runWithRetry(() => pool.execute(sql, params));
+  const query = (sql, params = []) => runWithRetry(() => pool.query(sql, params));
 
-      const [countsRows] = await pool.query(`
+  const configCache = {
+    rolePerms: new Map(), // roleCode -> { data, exp }
+    featureFlags: null,   // { data, exp }
+    roleFlags: new Map(), // roleCode -> { data, exp }
+    storagePlans: null,   // { data, exp }
+    rolesWithPerms: null  // { data, exp }
+  };
+
+  function invalidateEntitlementsCache() {
+    configCache.rolePerms.clear();
+    configCache.featureFlags = null;
+    configCache.roleFlags.clear();
+    configCache.storagePlans = null;
+    configCache.rolesWithPerms = null;
+  }
+
+  return {
+    invalidateEntitlementsCache,
+
+    async ping() {
+      await query('SELECT 1 AS alive');
+      return { ok: true, database: databaseName };
+    },
+
+    async healthCheck() {
+      await query('SELECT 1 AS alive');
+
+      const [countsRows] = await query(`
         SELECT
           (SELECT COUNT(DISTINCT story_name) FROM story_chapters) AS stories,
           (SELECT COUNT(*) FROM story_chapters) AS chapters,
@@ -91,7 +144,7 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
     },
 
     async getStorageUsage() {
-      const [rows] = await pool.query(`
+      const [rows] = await query(`
         SELECT
           COUNT(DISTINCT story_name) AS usedStories,
           COUNT(*) AS usedChapters
@@ -103,10 +156,37 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       };
     },
 
+    async getStorageUsageForUser(ownerUserId) {
+      if (!ownerUserId) return { usedStories: 0, usedChapters: 0 };
+      const [rows] = await exec(
+        `
+        SELECT
+          COUNT(DISTINCT story_name) AS usedStories,
+          COUNT(*) AS usedChapters
+        FROM story_chapters
+        WHERE owner_user_id = ?
+        `,
+        [ownerUserId]
+      );
+      return {
+        usedStories: Number(rows[0]?.usedStories || 0),
+        usedChapters: Number(rows[0]?.usedChapters || 0)
+      };
+    },
+
     async hasStoryName(storyName) {
-      const [rows] = await pool.execute(
+      const [rows] = await exec(
         'SELECT 1 AS found FROM story_chapters WHERE story_name = ? LIMIT 1',
         [storyName]
+      );
+      return rows.length > 0;
+    },
+
+    async hasStoryNameForUser(ownerUserId, storyName) {
+      if (!ownerUserId) return this.hasStoryName(storyName);
+      const [rows] = await exec(
+        'SELECT 1 AS found FROM story_chapters WHERE owner_user_id = ? AND story_name = ? LIMIT 1',
+        [ownerUserId, storyName]
       );
       return rows.length > 0;
     },
@@ -114,9 +194,25 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
     async pruneExpiredChapters(retentionDays = 10) {
       const days = Math.floor(Number(retentionDays) || 0);
       if (days <= 0) return 0;
-      const [result] = await pool.execute(
-        'DELETE FROM story_chapters WHERE COALESCE(updated_at, saved_at) < DATE_SUB(NOW(), INTERVAL ? DAY)',
-        [days]
+      const [result] = await exec(
+        `
+        DELETE sc FROM story_chapters sc
+        LEFT JOIN users u ON u.id = sc.owner_user_id
+        LEFT JOIN storage_plans sp ON sp.code = COALESCE(u.plan_code, 'standard')
+        WHERE COALESCE(sc.is_pinned, 0) = 0
+          AND COALESCE(sc.updated_at, sc.saved_at) < DATE_SUB(NOW(), INTERVAL ? DAY)
+          AND (
+            sc.owner_user_id IS NULL
+            OR (
+              COALESCE(u.role, 'user') NOT IN ('admin', 'super_admin')
+              AND NOT (
+                COALESCE(sp.retention_days, ?) = 0
+                AND (u.plan_expires_at IS NULL OR u.plan_expires_at > NOW())
+              )
+            )
+          )
+        `,
+        [days, days]
       );
       return Number(result.affectedRows || 0);
     },
@@ -125,14 +221,14 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       const sql = storyType
         ? `
           SELECT id, story_name, story_type, chapter, website, content, overlay_data,
-                 source_url, source_lang, target_lang, saved_at, updated_at
+                 source_url, source_lang, target_lang, owner_user_id, is_pinned, saved_at, updated_at
           FROM story_chapters
           WHERE story_name = ? AND chapter = ? AND website = ? AND story_type = ?
           LIMIT 1
         `
         : `
           SELECT id, story_name, story_type, chapter, website, content, overlay_data,
-                 source_url, source_lang, target_lang, saved_at, updated_at
+                 source_url, source_lang, target_lang, owner_user_id, is_pinned, saved_at, updated_at
           FROM story_chapters
           WHERE story_name = ? AND chapter = ? AND website = ?
           ORDER BY updated_at DESC
@@ -142,15 +238,15 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         ? [storyName, chapter, website, storyType]
         : [storyName, chapter, website];
 
-      const [rows] = await pool.execute(sql, params);
+      const [rows] = await exec(sql, params);
       return rows[0] || null;
     },
 
     async getChapterById(id) {
-      const [rows] = await pool.execute(
+      const [rows] = await exec(
         `
         SELECT id, story_name, story_type, chapter, website, content, overlay_data,
-               source_url, source_lang, target_lang, saved_at, updated_at
+               source_url, source_lang, target_lang, owner_user_id, is_pinned, saved_at, updated_at
         FROM story_chapters
         WHERE id = ?
         LIMIT 1
@@ -169,13 +265,15 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       overlayDataStr = null,
       sourceUrl = null,
       sourceLang = 'auto',
-      targetLang = 'vi'
+      targetLang = 'vi',
+      ownerUserId = null,
+      isPinned = 0
     }) {
-      const [result] = await pool.execute(
+      const [result] = await exec(
         `
         INSERT INTO story_chapters
-          (story_name, story_type, chapter, website, content, overlay_data, source_url, source_lang, target_lang, saved_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+          (story_name, story_type, chapter, website, content, overlay_data, source_url, source_lang, target_lang, owner_user_id, is_pinned, saved_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
         ON DUPLICATE KEY UPDATE
           id = LAST_INSERT_ID(id),
           content = VALUES(content),
@@ -183,6 +281,8 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
           source_url = COALESCE(VALUES(source_url), source_url),
           source_lang = COALESCE(VALUES(source_lang), source_lang),
           target_lang = VALUES(target_lang),
+          owner_user_id = COALESCE(owner_user_id, VALUES(owner_user_id)),
+          is_pinned = GREATEST(is_pinned, VALUES(is_pinned)),
           saved_at = NOW(),
           updated_at = NOW()
         `,
@@ -195,7 +295,9 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
           overlayDataStr,
           sourceUrl,
           sourceLang,
-          targetLang
+          targetLang,
+          ownerUserId,
+          isPinned ? 1 : 0
         ]
       );
 
@@ -204,11 +306,15 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         story_name: storyName,
         story_type: storyType,
         chapter,
-        website
+        website,
+        owner_user_id: ownerUserId
       };
     },
 
-    async updateChapter(id, { content, overlayDataStr, hasOverlayData = false, sourceUrl, hasSourceUrl = false }) {
+    async updateChapter(
+      id,
+      { content, overlayDataStr, hasOverlayData = false, sourceUrl, hasSourceUrl = false, isPinned }
+    ) {
       const sets = [];
       const params = [];
 
@@ -224,6 +330,10 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         sets.push('source_url = ?');
         params.push(sourceUrl);
       }
+      if (isPinned !== undefined) {
+        sets.push('is_pinned = ?');
+        params.push(isPinned ? 1 : 0);
+      }
       if (sets.length === 0) {
         return this.getChapterById(id);
       }
@@ -231,13 +341,15 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       sets.push('updated_at = NOW()');
       params.push(id);
 
-      const [result] = await pool.execute(
+      const [result] = await exec(
         `UPDATE story_chapters SET ${sets.join(', ')} WHERE id = ?`,
         params
       );
       if (Number(result.affectedRows || 0) === 0) {
         return null;
       }
+      return this.getChapterById(id);
+    },
       return this.getChapterById(id);
     },
 
@@ -645,44 +757,68 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
 
     async getPermissionsForRole(roleCode) {
       const code = String(roleCode || 'user').trim().toLowerCase();
+      const now = Date.now();
+      const cached = configCache.rolePerms.get(code);
+      if (cached && cached.exp > now) return cached.data;
+
+      let perms = [...(DEFAULT_ROLE_PERMISSIONS[code] || DEFAULT_ROLE_PERMISSIONS.user)];
       try {
-        const [rows] = await pool.execute(
+        const [rows] = await exec(
           'SELECT permission_code FROM role_permissions WHERE role_code = ?',
           [code]
         );
         if (rows.length > 0) {
-          return rows.map((r) => r.permission_code);
+          perms = rows.map((r) => r.permission_code);
         }
       } catch {
         // Fallback if RBAC table is not yet initialized in an older DB
       }
-      return [...(DEFAULT_ROLE_PERMISSIONS[code] || DEFAULT_ROLE_PERMISSIONS.user)];
+      if (cacheTtlMs > 0) {
+        configCache.rolePerms.set(code, { data: perms, exp: now + cacheTtlMs });
+      }
+      return perms;
     },
 
     async listFeatureFlags() {
+      const now = Date.now();
+      if (configCache.featureFlags && configCache.featureFlags.exp > now) {
+        return configCache.featureFlags.data;
+      }
+      let data = DEFAULT_FEATURE_FLAGS.map((f) => ({ ...f }));
       try {
-        const [rows] = await pool.query(
+        const [rows] = await query(
           'SELECT flag_key, label, category, description, default_enabled, updated_at FROM feature_flags ORDER BY category ASC, flag_key ASC'
         );
         if (rows.length > 0) {
-          return rows.map((r) => ({ ...r, default_enabled: Number(r.default_enabled) ? 1 : 0 }));
+          data = rows.map((r) => ({ ...r, default_enabled: Number(r.default_enabled) ? 1 : 0 }));
         }
       } catch {
         // Fallback to catalog defaults
       }
-      return DEFAULT_FEATURE_FLAGS.map((f) => ({ ...f }));
+      if (cacheTtlMs > 0) {
+        configCache.featureFlags = { data, exp: now + cacheTtlMs };
+      }
+      return data;
     },
 
     async listRoleFeatureFlags(roleCode = null) {
+      const now = Date.now();
+      if (roleCode) {
+        const cached = configCache.roleFlags.get(roleCode);
+        if (cached && cached.exp > now) return cached.data;
+      }
       try {
         if (roleCode) {
-          const [rows] = await pool.execute(
+          const [rows] = await exec(
             'SELECT role_code, flag_key, enabled, updated_at FROM role_feature_flags WHERE role_code = ?',
             [roleCode]
           );
+          if (cacheTtlMs > 0) {
+            configCache.roleFlags.set(roleCode, { data: rows, exp: now + cacheTtlMs });
+          }
           return rows;
         }
-        const [rows] = await pool.query(
+        const [rows] = await query(
           'SELECT role_code, flag_key, enabled, updated_at FROM role_feature_flags'
         );
         return rows;
@@ -691,9 +827,60 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       }
     },
 
+    async listStoragePlans() {
+      const now = Date.now();
+      if (configCache.storagePlans && configCache.storagePlans.exp > now) {
+        return configCache.storagePlans.data;
+      }
+      let data = DEFAULT_STORAGE_PLANS.map((p) => ({ ...p }));
+      try {
+        const [rows] = await query(
+          'SELECT code, name, max_stories, max_chapters, retention_days, allow_pin_chapter, created_at FROM storage_plans ORDER BY max_stories ASC, code ASC'
+        );
+        if (rows.length > 0) {
+          data = rows.map((p) => ({
+            ...p,
+            max_stories: Number(p.max_stories || 0),
+            max_chapters: Number(p.max_chapters || 0),
+            retention_days: Number(p.retention_days || 0),
+            allow_pin_chapter: Number(p.allow_pin_chapter) ? 1 : 0
+          }));
+        }
+      } catch {
+        // Fallback to default storage plans
+      }
+      if (cacheTtlMs > 0) {
+        configCache.storagePlans = { data, exp: now + cacheTtlMs };
+      }
+      return data;
+    },
+
+    async getStoragePlanByCode(code) {
+      const plans = await this.listStoragePlans();
+      return plans.find((p) => p.code === String(code || '').toLowerCase()) || null;
+    },
+
+    async upsertStoragePlan(code, { name, maxStories, maxChapters, retentionDays, allowPinChapter }) {
+      await exec(
+        `
+        INSERT INTO storage_plans (code, name, max_stories, max_chapters, retention_days, allow_pin_chapter)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+          name = VALUES(name),
+          max_stories = VALUES(max_stories),
+          max_chapters = VALUES(max_chapters),
+          retention_days = VALUES(retention_days),
+          allow_pin_chapter = VALUES(allow_pin_chapter)
+        `,
+        [code, name, maxStories, maxChapters, retentionDays, allowPinChapter ? 1 : 0]
+      );
+      invalidateEntitlementsCache();
+      return this.getStoragePlanByCode(code);
+    },
+
     async listUserFeatureOverrides(userId) {
       try {
-        const [rows] = await pool.execute(
+        const [rows] = await exec(
           'SELECT user_id, flag_key, enabled, reason, expires_at, updated_by, updated_at FROM user_feature_overrides WHERE user_id = ?',
           [userId]
         );
@@ -703,13 +890,14 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       }
     },
 
-    async resolveUserEntitlements(user) {
+    async resolveUserEntitlements(user, serverQuotaConfig = {}) {
       const role = String(user?.role || 'user').trim().toLowerCase();
-      const [permissions, globalFlags, roleFlags, userOverrides] = await Promise.all([
+      const [permissions, globalFlags, roleFlags, userOverrides, plans] = await Promise.all([
         this.getPermissionsForRole(role),
         this.listFeatureFlags(),
         this.listRoleFeatureFlags(role),
-        user?.id ? this.listUserFeatureOverrides(user.id) : Promise.resolve([])
+        user?.id ? this.listUserFeatureOverrides(user.id) : Promise.resolve([]),
+        this.listStoragePlans()
       ]);
       const features = resolveEffectiveFeatures({
         role,
@@ -718,15 +906,27 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         roleFlags,
         userOverrides
       });
-      return { role, permissions, features };
+      const storagePlan = resolveEffectiveStoragePlan({
+        user,
+        plans,
+        dbMaxStories: serverQuotaConfig.dbMaxStories ?? 5,
+        dbMaxChapters: serverQuotaConfig.dbMaxChapters ?? 150,
+        dbRetentionDays: serverQuotaConfig.dbRetentionDays ?? 10,
+        dbQuotaAdminBypass: serverQuotaConfig.dbQuotaAdminBypass !== false
+      });
+      return { role, permissions, features, storagePlan };
     },
 
     async listRolesWithPermissions() {
-      const [rolesRows] = await pool.query(
+      const now = Date.now();
+      if (configCache.rolesWithPerms && configCache.rolesWithPerms.exp > now) {
+        return configCache.rolesWithPerms.data;
+      }
+      const [rolesRows] = await query(
         'SELECT code, name, description, priority, is_system, created_at FROM roles ORDER BY priority DESC, code ASC'
       );
-      const [rpRows] = await pool.query('SELECT role_code, permission_code FROM role_permissions');
-      const [rfRows] = await pool.query('SELECT role_code, flag_key, enabled FROM role_feature_flags');
+      const [rpRows] = await query('SELECT role_code, permission_code FROM role_permissions');
+      const [rfRows] = await query('SELECT role_code, flag_key, enabled FROM role_feature_flags');
 
       const permMap = new Map();
       for (const r of rpRows) {
@@ -739,25 +939,37 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         flagMap.get(r.role_code)[r.flag_key] = Boolean(Number(r.enabled));
       }
 
-      return rolesRows.map((role) => ({
+      const data = rolesRows.map((role) => ({
         ...role,
         priority: Number(role.priority || 0),
         is_system: Number(role.is_system) ? 1 : 0,
         permissions: permMap.get(role.code) || [],
         feature_overrides: flagMap.get(role.code) || {}
       }));
+      if (cacheTtlMs > 0) {
+        configCache.rolesWithPerms = { data, exp: now + cacheTtlMs };
+      }
+      return data;
+    },
+
+    async roleExists(roleCode) {
+      const [rows] = await exec('SELECT 1 AS found FROM roles WHERE code = ? LIMIT 1', [
+        String(roleCode || '').toLowerCase()
+      ]);
+      return rows.length > 0;
     },
 
     async updateFeatureFlagDefault(flagKey, enabled) {
-      const [res] = await pool.execute(
+      const [res] = await exec(
         'UPDATE feature_flags SET default_enabled = ?, updated_at = NOW() WHERE flag_key = ?',
         [enabled ? 1 : 0, flagKey]
       );
+      invalidateEntitlementsCache();
       return Number(res.affectedRows || 0) > 0;
     },
 
     async setRoleFeatureFlag(roleCode, flagKey, enabled) {
-      await pool.execute(
+      await exec(
         `
         INSERT INTO role_feature_flags (role_code, flag_key, enabled, updated_at)
         VALUES (?, ?, ?, NOW())
@@ -765,6 +977,7 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         `,
         [roleCode, flagKey, enabled ? 1 : 0]
       );
+      invalidateEntitlementsCache();
       return true;
     },
 
@@ -842,7 +1055,19 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       };
     },
 
-    async adminUpdateUser(userId, { role, isActive, planCode, unlock = false } = {}) {
+    async adminCreateUser({ username, email, passwordHash, displayName = null, role = 'user', planCode = 'standard', planExpiresAt = null }) {
+      const [result] = await exec(
+        `
+        INSERT INTO users (username, email, password_hash, display_name, role, plan_code, plan_expires_at, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        `,
+        [username, email, passwordHash, displayName || username, role, planCode, planExpiresAt]
+      );
+      const created = await this.findUserById(Number(result.insertId));
+      return sanitizeUserForApi(created);
+    },
+
+    async adminUpdateUser(userId, { role, isActive, planCode, planExpiresAt, hasPlanExpiresAt = false, unlock = false } = {}) {
       const sets = [];
       const params = [];
       if (role !== undefined) {
@@ -857,16 +1082,47 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         sets.push('plan_code = ?');
         params.push(planCode);
       }
+      if (hasPlanExpiresAt) {
+        sets.push('plan_expires_at = ?');
+        params.push(planExpiresAt);
+      }
       if (unlock) {
         sets.push('failed_login_attempts = 0, locked_until = NULL');
       }
       if (sets.length > 0) {
         sets.push('updated_at = NOW()');
         params.push(userId);
-        await pool.execute(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+        await exec(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
       }
       const updated = await this.findUserById(userId);
       return sanitizeUserForApi(updated);
+    },
+
+    async countActiveSessionsForUser(userId) {
+      const [rows] = await exec(
+        'SELECT COUNT(*) AS total FROM user_sessions WHERE user_id = ? AND expires_at > NOW()',
+        [userId]
+      );
+      return Number(rows[0]?.total || 0);
+    },
+
+    async getAdminDashboardKpis() {
+      const [rows] = await query(`
+        SELECT
+          (SELECT COUNT(*) FROM users) AS totalUsers,
+          (SELECT COUNT(*) FROM users WHERE is_active = 1) AS activeUsers,
+          (SELECT COUNT(*) FROM users WHERE locked_until IS NOT NULL AND locked_until > NOW()) AS lockedUsers,
+          (SELECT COUNT(*) FROM user_sessions WHERE expires_at > NOW()) AS activeSessions,
+          (SELECT COUNT(*) FROM feature_flags WHERE default_enabled = 0) AS disabledGlobalFlags
+      `);
+      const k = rows[0] || {};
+      return {
+        totalUsers: Number(k.totalUsers || 0),
+        activeUsers: Number(k.activeUsers || 0),
+        lockedUsers: Number(k.lockedUsers || 0),
+        activeSessions: Number(k.activeSessions || 0),
+        disabledGlobalFlags: Number(k.disabledGlobalFlags || 0)
+      };
     },
 
     async createAuditLog({
@@ -900,7 +1156,7 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
       }
     },
 
-    async listAuditLogs({ action = '', targetType = '', limit = 50, offset = 0 } = {}) {
+    async listAuditLogs({ action = '', targetType = '', actorId = null, targetId = '', q = '', limit = 50, offset = 0 } = {}) {
       const where = [];
       const params = [];
       if (action) {
@@ -911,12 +1167,27 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db') {
         where.push('a.target_type = ?');
         params.push(targetType);
       }
+      if (actorId) {
+        where.push('a.actor_user_id = ?');
+        params.push(Number(actorId));
+      }
+      if (targetId) {
+        where.push('a.target_id = ?');
+        params.push(String(targetId));
+      }
+      if (q) {
+        where.push('(a.action LIKE ? OR a.target_id LIKE ? OR u.username LIKE ?)');
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      }
       const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
       const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
       const safeOffset = Math.max(0, Number(offset) || 0);
 
-      const [countRows] = await pool.query(`SELECT COUNT(*) AS total FROM admin_audit_logs a ${whereSql}`, params);
-      const [rows] = await pool.query(
+      const [countRows] = await query(
+        `SELECT COUNT(*) AS total FROM admin_audit_logs a LEFT JOIN users u ON u.id = a.actor_user_id ${whereSql}`,
+        params
+      );
+      const [rows] = await query(
         `
         SELECT a.id, a.actor_user_id, u.username AS actor_username, a.action,
                a.target_type, a.target_id, a.before_json, a.after_json,

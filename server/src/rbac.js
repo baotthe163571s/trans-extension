@@ -92,19 +92,126 @@ export const DEFAULT_ROLE_PERMISSIONS = Object.freeze({
   vip: [
     'chapters.read',
     'chapters.write',
-    'chapters.edit_any',
     'history.read_own',
     'history.write_own'
   ],
   user: [
     'chapters.read',
     'chapters.write',
-    'chapters.edit_any',
-    'chapters.delete_any',
     'history.read_own',
     'history.write_own'
   ]
 });
+
+export const DEFAULT_STORAGE_PLANS = Object.freeze([
+  {
+    code: 'standard',
+    name: 'Tiêu chuẩn (Mặc định)',
+    max_stories: 5,
+    max_chapters: 150,
+    retention_days: 10,
+    allow_pin_chapter: 0
+  },
+  {
+    code: 'pro',
+    name: 'Nâng cấp Pro',
+    max_stories: 30,
+    max_chapters: 1500,
+    retention_days: 90,
+    allow_pin_chapter: 1
+  },
+  {
+    code: 'unlimited',
+    name: 'Không giới hạn (VIP / Admin)',
+    max_stories: 0,
+    max_chapters: 0,
+    retention_days: 0,
+    allow_pin_chapter: 1
+  }
+]);
+
+/**
+ * Resolves effective per-user storage plan, enforcing expiry fallback to 'standard'
+ * and Admin / Super Admin unlimited bypass when enabled.
+ */
+export function resolveEffectiveStoragePlan({
+  user = null,
+  plans = DEFAULT_STORAGE_PLANS,
+  dbMaxStories = 5,
+  dbMaxChapters = 150,
+  dbRetentionDays = 10,
+  dbQuotaAdminBypass = true,
+  now = Date.now()
+} = {}) {
+  const planMap = new Map();
+  for (const p of plans || DEFAULT_STORAGE_PLANS) {
+    planMap.set(String(p.code).toLowerCase(), p);
+  }
+  const standardFallback = planMap.get('standard') || {
+    code: 'standard',
+    name: 'Tiêu chuẩn (Mặc định)',
+    max_stories: dbMaxStories,
+    max_chapters: dbMaxChapters,
+    retention_days: dbRetentionDays,
+    allow_pin_chapter: 0
+  };
+
+  if (user && dbQuotaAdminBypass && isAdminRole(user.role)) {
+    const unl = planMap.get('unlimited') || {
+      code: 'unlimited',
+      name: 'Không giới hạn (VIP / Admin)',
+      max_stories: 0,
+      max_chapters: 0,
+      retention_days: 0,
+      allow_pin_chapter: 1
+    };
+    return {
+      code: 'unlimited',
+      name: unl.name,
+      maxStories: 0,
+      maxChapters: 0,
+      retentionDays: 0,
+      allowPinChapter: true,
+      adminBypass: true,
+      expiresAt: null
+    };
+  }
+
+  let effectiveCode = String(user?.plan_code || 'standard').trim().toLowerCase() || 'standard';
+  let expiresAt = user?.plan_expires_at || null;
+  if (effectiveCode !== 'standard' && expiresAt) {
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(expMs) && expMs <= now) {
+      effectiveCode = 'standard';
+      expiresAt = null;
+    }
+  }
+
+  const chosen = planMap.get(effectiveCode) || standardFallback;
+  const maxStories =
+    effectiveCode === 'standard' && dbMaxStories !== undefined
+      ? Number(chosen.max_stories ?? dbMaxStories)
+      : Number(chosen.max_stories ?? 0);
+  const maxChapters =
+    effectiveCode === 'standard' && dbMaxChapters !== undefined
+      ? Number(chosen.max_chapters ?? dbMaxChapters)
+      : Number(chosen.max_chapters ?? 0);
+  const retentionDays =
+    effectiveCode === 'standard' && dbRetentionDays !== undefined
+      ? Number(chosen.retention_days ?? dbRetentionDays)
+      : Number(chosen.retention_days ?? 0);
+
+  return {
+    code: chosen.code || effectiveCode,
+    name: chosen.name || effectiveCode,
+    maxStories: Math.max(0, maxStories),
+    maxChapters: Math.max(0, maxChapters),
+    retentionDays: Math.max(0, retentionDays),
+    allowPinChapter: Boolean(Number(chosen.allow_pin_chapter)),
+    adminBypass: false,
+    expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null
+  };
+}
 
 export const DEFAULT_FEATURE_FLAGS = Object.freeze([
   { flag_key: 'web_novel_translate', label: 'Dịch truyện chữ (Web Novel)', category: 'translation', description: 'Cho phép dịch Web Novel theo ngữ cảnh', default_enabled: 1 },
@@ -254,6 +361,7 @@ export function sanitizeUserForApi(user) {
     avatar_url: user.avatar_url || null,
     role: user.role || 'user',
     plan_code: user.plan_code || 'standard',
+    plan_expires_at: user.plan_expires_at || null,
     is_active: user.is_active === undefined ? 1 : Number(user.is_active),
     last_login_at: user.last_login_at || null,
     created_at: user.created_at || null

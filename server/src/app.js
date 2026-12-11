@@ -16,15 +16,16 @@ import {
 } from './sanitize.js';
 import { createAuthRateLimiter, getClientIp, isOriginAllowed } from './security.js';
 import {
-  canActorManageTargetUser,
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_ROLE_PERMISSIONS,
   hasPermission,
   isAdminRole,
   isSuperAdminRole,
   resolveEffectiveFeatures,
+  resolveEffectiveStoragePlan,
   sanitizeUserForApi
 } from './rbac.js';
+import { handleAdminRoutes } from './admin-routes.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -87,7 +88,7 @@ function extractBearerToken(req) {
   return match ? match[1].trim() : '';
 }
 
-async function resolveAuthenticatedUser(req, repo) {
+async function resolveAuthenticatedUser(req, repo, serverQuotaConfig = {}) {
   const token = extractBearerToken(req);
   if (!token) return null;
   const tokenHash = hashSessionToken(token);
@@ -95,7 +96,7 @@ async function resolveAuthenticatedUser(req, repo) {
   if (!user) return null;
   const entitlements =
     typeof repo.resolveUserEntitlements === 'function'
-      ? await repo.resolveUserEntitlements(user)
+      ? await repo.resolveUserEntitlements(user, serverQuotaConfig)
       : {
           role: user.role || 'user',
           permissions: [...(DEFAULT_ROLE_PERMISSIONS[user.role || 'user'] || DEFAULT_ROLE_PERMISSIONS.user)],
@@ -103,6 +104,13 @@ async function resolveAuthenticatedUser(req, repo) {
             role: user.role || 'user',
             permissions: DEFAULT_ROLE_PERMISSIONS[user.role || 'user'] || DEFAULT_ROLE_PERMISSIONS.user,
             globalFlags: DEFAULT_FEATURE_FLAGS
+          }),
+          storagePlan: resolveEffectiveStoragePlan({
+            user,
+            dbMaxStories: serverQuotaConfig.dbMaxStories ?? 5,
+            dbMaxChapters: serverQuotaConfig.dbMaxChapters ?? 150,
+            dbRetentionDays: serverQuotaConfig.dbRetentionDays ?? 10,
+            dbQuotaAdminBypass: serverQuotaConfig.dbQuotaAdminBypass !== false
           })
         };
   return { user: sanitizeUserForApi(user), tokenHash, entitlements };
@@ -117,6 +125,10 @@ export function createAppServer(repo, rawConfig = {}) {
   const config = {
     apiVersion: '2.0',
     serverMode: rawConfig.serverMode === 'cloud' ? 'cloud' : 'local',
+    requireAuthForRead:
+      rawConfig.requireAuthForRead !== undefined
+        ? Boolean(rawConfig.requireAuthForRead)
+        : rawConfig.serverMode === 'cloud',
     requireAuthForWrite: Boolean(rawConfig.requireAuthForWrite),
     trustProxy: Boolean(rawConfig.trustProxy),
     corsAllowedOrigins: Array.isArray(rawConfig.corsAllowedOrigins) ? rawConfig.corsAllowedOrigins : [],
@@ -133,8 +145,21 @@ export function createAppServer(repo, rawConfig = {}) {
     windowMs: config.rateLimitAuthWindowMs
   });
 
+  async function requireReadAuthIfConfigured(req, res) {
+    const authCtx = await resolveAuthenticatedUser(req, repo, config);
+    if (!config.requireAuthForRead) return { allowed: true, authCtx };
+    if (!authCtx) {
+      sendJson(res, 401, {
+        ok: false,
+        error: 'Máy chủ yêu cầu đăng nhập tài khoản trước khi đọc dữ liệu từ Cloud DB.'
+      });
+      return { allowed: false, authCtx: null };
+    }
+    return { allowed: true, authCtx };
+  }
+
   async function requireWriteAuthIfConfigured(req, res) {
-    const authCtx = await resolveAuthenticatedUser(req, repo);
+    const authCtx = await resolveAuthenticatedUser(req, repo, config);
     if (!config.requireAuthForWrite) return { allowed: true, authCtx };
     if (!authCtx) {
       sendJson(res, 401, {
@@ -163,8 +188,22 @@ export function createAppServer(repo, rawConfig = {}) {
     return true;
   }
 
+  function assertPermissionAllowed(authCtx, permCode, res) {
+    if (!authCtx) return true;
+    if (!hasPermission(authCtx.entitlements?.permissions, permCode)) {
+      sendJson(res, 403, {
+        ok: false,
+        code: 'PERMISSION_DENIED',
+        required_permission: permCode,
+        error: 'Tài khoản của bạn không có quyền thực hiện thao tác này.'
+      });
+      return false;
+    }
+    return true;
+  }
+
   async function requireAdminPermission(req, res, requiredPermission) {
-    const authCtx = await resolveAuthenticatedUser(req, repo);
+    const authCtx = await resolveAuthenticatedUser(req, repo, config);
     if (!authCtx) {
       sendJson(res, 401, { ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' });
       return null;
@@ -228,6 +267,23 @@ export function createAppServer(repo, rawConfig = {}) {
 
     try {
       // -----------------------------------------------------------------------
+      // GET/HEAD /ping — Zero-SQL liveness check (Render & UptimeRobot RU saver)
+      // -----------------------------------------------------------------------
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/ping') {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end();
+          return;
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          pong: true,
+          apiVersion: config.apiVersion,
+          serverMode: config.serverMode
+        });
+      }
+
+      // -----------------------------------------------------------------------
       // GET/HEAD / — Friendly Cloud landing check (Render / Browser preview)
       // -----------------------------------------------------------------------
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/') {
@@ -241,44 +297,86 @@ export function createAppServer(repo, rawConfig = {}) {
           service: 'NovelLens AI MySQL Bridge Server',
           apiVersion: config.apiVersion,
           serverMode: config.serverMode,
+          ping: '/ping',
           health: '/api/health'
         });
       }
 
       // -----------------------------------------------------------------------
-      // GET/HEAD /api/health — Backward-compatible + Phase 2 Hybrid + UptimeRobot HEAD
+      // GET/HEAD /api/health — Lightweight on HEAD; redacts sensitive stats on anonymous Cloud GET
       // -----------------------------------------------------------------------
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/health') {
-        const info = await repo.healthCheck();
         if (req.method === 'HEAD') {
+          if (typeof repo.ping === 'function') {
+            await repo.ping();
+          } else {
+            await repo.healthCheck();
+          }
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end();
           return;
         }
-        const usedStories =
+
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
+        if (config.serverMode === 'cloud' && !authCtx) {
+          if (typeof repo.ping === 'function') {
+            await repo.ping();
+          } else {
+            await repo.healthCheck();
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            apiVersion: config.apiVersion,
+            serverMode: config.serverMode,
+            authRequiredForRead: config.requireAuthForRead,
+            authRequiredForWrite: config.requireAuthForWrite
+          });
+        }
+
+        const info = await repo.healthCheck();
+        const plan = authCtx?.entitlements?.storagePlan || {
+          code: 'standard',
+          maxStories: config.dbMaxStories,
+          maxChapters: config.dbMaxChapters,
+          retentionDays: config.dbRetentionDays,
+          adminBypass: config.dbQuotaAdminBypass
+        };
+
+        let usedStories =
           info?.counts?.stories !== undefined
             ? Number(info.counts.stories)
             : typeof repo.getStorageUsage === 'function'
               ? (await repo.getStorageUsage()).usedStories
               : 0;
-        const usedChapters = Number(info?.counts?.chapters || 0);
+        let usedChapters = Number(info?.counts?.chapters || 0);
+
+        if (authCtx?.user?.id && typeof repo.getStorageUsageForUser === 'function') {
+          const perUser = await repo.getStorageUsageForUser(authCtx.user.id);
+          usedStories = perUser.usedStories;
+          usedChapters = perUser.usedChapters;
+        }
+
+        const isAdminViewer = Boolean(authCtx && isAdminRole(authCtx.user.role));
         return sendJson(res, 200, {
           ok: true,
           apiVersion: config.apiVersion,
           serverMode: config.serverMode,
+          authRequiredForRead: config.requireAuthForRead,
           authRequiredForWrite: config.requireAuthForWrite,
-          ...info,
-          counts: {
-            stories: usedStories,
-            ...(info.counts || {})
-          },
+          database: isAdminViewer || config.serverMode === 'local' ? info.database : 'novellens_db',
+          counts:
+            isAdminViewer || config.serverMode === 'local'
+              ? { stories: usedStories, ...(info.counts || {}) }
+              : { stories: usedStories, chapters: usedChapters },
           quota: {
-            maxStories: config.dbMaxStories,
-            maxChapters: config.dbMaxChapters,
-            retentionDays: config.dbRetentionDays,
+            planCode: plan.code,
+            maxStories: plan.maxStories,
+            maxChapters: plan.maxChapters,
+            retentionDays: plan.retentionDays,
             usedStories,
             usedChapters,
-            adminBypass: config.dbQuotaAdminBypass
+            adminBypass: Boolean(plan.adminBypass ?? config.dbQuotaAdminBypass),
+            expiresAt: plan.expiresAt || null
           }
         });
       }
@@ -287,6 +385,10 @@ export function createAppServer(repo, rawConfig = {}) {
       // GET /api/chapters/lookup?story_name=...&chapter=...&website=...&story_type=...
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/chapters/lookup') {
+        const readGate = await requireReadAuthIfConfigured(req, res);
+        if (!readGate.allowed) return;
+        if (readGate.authCtx && !assertPermissionAllowed(readGate.authCtx, 'chapters.read', res)) return;
+        if (readGate.authCtx && !assertFeatureAllowed(readGate.authCtx, 'db_chapter_sync', res)) return;
         const storyName = sanitizeStoryName(urlObj.searchParams.get('story_name') || '');
         const chapter = normalizeChapter(urlObj.searchParams.get('chapter') || '');
         const website = normalizeWebsite(urlObj.searchParams.get('website') || '');
@@ -323,6 +425,11 @@ export function createAppServer(repo, rawConfig = {}) {
       // GET /api/stories — Grouped saved stories summary for Kho Chapter DB
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/stories') {
+        const readGate = await requireReadAuthIfConfigured(req, res);
+        if (!readGate.allowed) return;
+        if (readGate.authCtx && !assertPermissionAllowed(readGate.authCtx, 'chapters.read', res)) return;
+        if (readGate.authCtx && !assertFeatureAllowed(readGate.authCtx, 'db_chapter_library_read', res)) return;
+
         const rawType = urlObj.searchParams.get('story_type');
         const storyType = rawType ? normalizeStoryType(rawType) : null;
         const query = sanitizeStoryName(urlObj.searchParams.get('q') || '') || (urlObj.searchParams.get('q') || '').trim();
@@ -342,13 +449,14 @@ export function createAppServer(repo, rawConfig = {}) {
 
       // -----------------------------------------------------------------------
       // POST /api/chapters — Save or update translated chapter in MySQL
-      // Enforces Standard Tier DB Quota (max 5 stories, max 150 chapters, 10-day retention)
+      // Enforces Per-User Storage Plan Quota (standard 5/150/10d, pro 30/1500/90d, unlimited 0/0/0)
       // while allowing Admin full bypass & unlimited updates on existing chapters.
       // -----------------------------------------------------------------------
       if (req.method === 'POST' && pathname === '/api/chapters') {
         const writeGate = await requireWriteAuthIfConfigured(req, res);
         if (!writeGate.allowed) return;
         const authCtx = writeGate.authCtx;
+        if (authCtx && !assertPermissionAllowed(authCtx, 'chapters.write', res)) return;
         if (!assertFeatureAllowed(authCtx, 'db_chapter_sync', res)) return;
 
         const body = await readJsonBody(req);
@@ -377,53 +485,68 @@ export function createAppServer(repo, rawConfig = {}) {
           return sendJson(res, 400, { ok: false, error: 'Thiếu nội dung chương (content).' });
         }
 
-        // Enforce DB storage quota for brand-new chapter rows (updates to existing chapter always allowed)
-        const hasLimits = config.dbMaxStories > 0 || config.dbMaxChapters > 0;
-        if (hasLimits && typeof repo.getStorageUsage === 'function') {
-          const isAdminUnlimited = Boolean(
-            (config.dbQuotaAdminBypass && isAdminRole(authCtx?.user?.role)) ||
-              authCtx?.user?.plan_code === 'unlimited'
-          );
-          if (!isAdminUnlimited) {
-            const existingRow = await repo.lookupChapter({ storyName, chapter, website, storyType });
-            if (!existingRow) {
-              // Opportunistically clear expired (> retentionDays) chapters before checking quota
-              if (config.dbRetentionDays > 0 && typeof repo.pruneExpiredChapters === 'function') {
-                await repo.pruneExpiredChapters(config.dbRetentionDays).catch(() => 0);
-              }
-              const usage = await repo.getStorageUsage();
-              const storyExists =
-                typeof repo.hasStoryName === 'function' ? await repo.hasStoryName(storyName) : false;
+        const plan = authCtx?.entitlements?.storagePlan || {
+          code: 'standard',
+          maxStories: config.dbMaxStories,
+          maxChapters: config.dbMaxChapters,
+          retentionDays: config.dbRetentionDays,
+          allowPinChapter: false,
+          adminBypass: false
+        };
+        const isUnlimited =
+          Boolean(plan.adminBypass) || (plan.maxStories === 0 && plan.maxChapters === 0);
 
-              if (config.dbMaxStories > 0 && !storyExists && usage.usedStories >= config.dbMaxStories) {
-                return sendJson(res, 403, {
-                  ok: false,
-                  code: 'QUOTA_STORIES_LIMIT',
-                  error: `Đã đạt giới hạn tối đa ${config.dbMaxStories} tên truyện trong DB (${usage.usedStories}/${config.dbMaxStories}). Hãy xóa bớt truyện cũ trong Kho Chapter DB hoặc nâng cấp gói Không giới hạn.`,
-                  quota: {
-                    maxStories: config.dbMaxStories,
-                    maxChapters: config.dbMaxChapters,
-                    retentionDays: config.dbRetentionDays,
-                    usedStories: usage.usedStories,
-                    usedChapters: usage.usedChapters
-                  }
-                });
-              }
+        // Enforce per-user storage plan quota for brand-new chapter rows (updates to existing chapters always allowed)
+        if (!isUnlimited && (plan.maxStories > 0 || plan.maxChapters > 0)) {
+          const existingRow = await repo.lookupChapter({ storyName, chapter, website, storyType });
+          if (!existingRow) {
+            if (config.dbRetentionDays > 0 && typeof repo.pruneExpiredChapters === 'function') {
+              await repo.pruneExpiredChapters(config.dbRetentionDays).catch(() => 0);
+            }
+            const usage =
+              authCtx?.user?.id && typeof repo.getStorageUsageForUser === 'function'
+                ? await repo.getStorageUsageForUser(authCtx.user.id)
+                : typeof repo.getStorageUsage === 'function'
+                  ? await repo.getStorageUsage()
+                  : { usedStories: 0, usedChapters: 0 };
 
-              if (config.dbMaxChapters > 0 && usage.usedChapters >= config.dbMaxChapters) {
-                return sendJson(res, 403, {
-                  ok: false,
-                  code: 'QUOTA_CHAPTERS_LIMIT',
-                  error: `Đã đạt giới hạn tối đa ${config.dbMaxChapters} chapter trong DB (${usage.usedChapters}/${config.dbMaxChapters}). Hãy xóa bớt chapter cũ hoặc nâng cấp gói Không giới hạn.`,
-                  quota: {
-                    maxStories: config.dbMaxStories,
-                    maxChapters: config.dbMaxChapters,
-                    retentionDays: config.dbRetentionDays,
-                    usedStories: usage.usedStories,
-                    usedChapters: usage.usedChapters
-                  }
-                });
-              }
+            const storyExists =
+              authCtx?.user?.id && typeof repo.hasStoryNameForUser === 'function'
+                ? await repo.hasStoryNameForUser(authCtx.user.id, storyName)
+                : typeof repo.hasStoryName === 'function'
+                  ? await repo.hasStoryName(storyName)
+                  : false;
+
+            if (plan.maxStories > 0 && !storyExists && usage.usedStories >= plan.maxStories) {
+              return sendJson(res, 403, {
+                ok: false,
+                code: 'QUOTA_STORIES_LIMIT',
+                error: `Đã đạt giới hạn tối đa ${plan.maxStories} tên truyện cho tài khoản của bạn (${usage.usedStories}/${plan.maxStories}). Hãy xóa bớt truyện cũ trong Kho Chapter DB hoặc nâng cấp gói lưu trữ.`,
+                quota: {
+                  planCode: plan.code,
+                  maxStories: plan.maxStories,
+                  maxChapters: plan.maxChapters,
+                  retentionDays: plan.retentionDays,
+                  usedStories: usage.usedStories,
+                  usedChapters: usage.usedChapters
+                }
+              });
+            }
+
+            if (plan.maxChapters > 0 && usage.usedChapters >= plan.maxChapters) {
+              return sendJson(res, 403, {
+                ok: false,
+                code: 'QUOTA_CHAPTERS_LIMIT',
+                error: `Đã đạt giới hạn tối đa ${plan.maxChapters} chapter cho tài khoản của bạn (${usage.usedChapters}/${plan.maxChapters}). Hãy xóa bớt chapter cũ hoặc nâng cấp gói lưu trữ.`,
+                quota: {
+                  planCode: plan.code,
+                  maxStories: plan.maxStories,
+                  maxChapters: plan.maxChapters,
+                  retentionDays: plan.retentionDays,
+                  usedStories: usage.usedStories,
+                  usedChapters: usage.usedChapters
+                }
+              });
             }
           }
         }
@@ -435,6 +558,7 @@ export function createAppServer(repo, rawConfig = {}) {
             : typeof rawOverlay === 'string'
               ? rawOverlay
               : JSON.stringify(rawOverlay);
+        const isPinnedRequested = Boolean(body.is_pinned) && (Boolean(plan.allowPinChapter) || isAdminRole(authCtx?.user?.role));
 
         const saved = await repo.upsertChapter({
           storyName,
@@ -445,7 +569,9 @@ export function createAppServer(repo, rawConfig = {}) {
           overlayDataStr,
           sourceUrl: typeof body.source_url === 'string' ? body.source_url.slice(0, 1024) : null,
           sourceLang: typeof body.source_lang === 'string' ? body.source_lang.slice(0, 16) : 'auto',
-          targetLang: typeof body.target_lang === 'string' ? body.target_lang.slice(0, 16) : 'vi'
+          targetLang: typeof body.target_lang === 'string' ? body.target_lang.slice(0, 16) : 'vi',
+          ownerUserId: authCtx?.user?.id || null,
+          isPinned: isPinnedRequested ? 1 : 0
         });
 
         return sendJson(res, 200, { ok: true, saved: true, ...saved });
@@ -455,6 +581,10 @@ export function createAppServer(repo, rawConfig = {}) {
       // GET /api/chapters — List / search / paginate saved chapters (without overlay_data)
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/chapters') {
+        const readGate = await requireReadAuthIfConfigured(req, res);
+        if (!readGate.allowed) return;
+        if (readGate.authCtx && !assertPermissionAllowed(readGate.authCtx, 'chapters.read', res)) return;
+        if (readGate.authCtx && !assertFeatureAllowed(readGate.authCtx, 'db_chapter_library_read', res)) return;
         const rawType = urlObj.searchParams.get('story_type');
         const storyType = rawType ? normalizeStoryType(rawType) : null;
         const storyName = sanitizeStoryName(urlObj.searchParams.get('story_name') || '');
@@ -488,6 +618,11 @@ export function createAppServer(repo, rawConfig = {}) {
         const chapterId = Number(chapIdMatch[1]);
 
         if (req.method === 'GET') {
+          const readGate = await requireReadAuthIfConfigured(req, res);
+          if (!readGate.allowed) return;
+          if (readGate.authCtx && !assertPermissionAllowed(readGate.authCtx, 'chapters.read', res)) return;
+          if (readGate.authCtx && !assertFeatureAllowed(readGate.authCtx, 'db_chapter_library_read', res)) return;
+
           const row = await repo.getChapterById(chapterId);
           if (!row) {
             return sendJson(res, 404, { ok: false, error: 'Không tìm thấy chapter.' });
@@ -504,18 +639,48 @@ export function createAppServer(repo, rawConfig = {}) {
         if (req.method === 'PATCH') {
           const writeGate = await requireWriteAuthIfConfigured(req, res);
           if (!writeGate.allowed) return;
-          if (!assertFeatureAllowed(writeGate.authCtx, 'db_chapter_library_edit', res)) return;
+          const authCtx = writeGate.authCtx;
+          if (!assertFeatureAllowed(authCtx, 'db_chapter_library_edit', res)) return;
+
+          const existingRow = await repo.getChapterById(chapterId);
+          if (!existingRow) {
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy chapter cần cập nhật.' });
+          }
+          if (authCtx) {
+            const isOwner = Boolean(existingRow.owner_user_id && Number(existingRow.owner_user_id) === Number(authCtx.user.id));
+            if (!isOwner && !hasPermission(authCtx.entitlements?.permissions, 'chapters.edit_any')) {
+              return sendJson(res, 403, {
+                ok: false,
+                code: 'PERMISSION_DENIED',
+                error: 'Bạn chỉ có quyền chỉnh sửa chapter do chính mình lưu.'
+              });
+            }
+          }
 
           const body = await readJsonBody(req);
           const hasContent = body.content !== undefined;
           const hasOverlayData = body.overlay_data !== undefined || body.overlayData !== undefined;
           const hasSourceUrl = body.source_url !== undefined;
+          const hasIsPinned = body.is_pinned !== undefined;
 
-          if (!hasContent && !hasOverlayData && !hasSourceUrl) {
+          if (!hasContent && !hasOverlayData && !hasSourceUrl && !hasIsPinned) {
             return sendJson(res, 400, {
               ok: false,
-              error: 'Cần cung cấp ít nhất một trường để cập nhật (content, overlay_data, source_url).'
+              error: 'Cần cung cấp ít nhất một trường để cập nhật (content, overlay_data, source_url, is_pinned).'
             });
+          }
+
+          let nextPinned;
+          if (hasIsPinned) {
+            const canPin = Boolean(authCtx?.entitlements?.storagePlan?.allowPinChapter) || isAdminRole(authCtx?.user?.role);
+            if (authCtx && body.is_pinned && !canPin) {
+              return sendJson(res, 403, {
+                ok: false,
+                code: 'PLAN_UPGRADE_REQUIRED',
+                error: 'Chỉ gói Pro / Unlimited hoặc Admin mới có quyền ghim chapter giữ vĩnh viễn.'
+              });
+            }
+            nextPinned = Boolean(body.is_pinned);
           }
 
           let content;
@@ -548,7 +713,8 @@ export function createAppServer(repo, rawConfig = {}) {
             overlayDataStr,
             hasOverlayData,
             sourceUrl,
-            hasSourceUrl
+            hasSourceUrl,
+            isPinned: nextPinned
           });
 
           if (!updated) {
@@ -568,14 +734,38 @@ export function createAppServer(repo, rawConfig = {}) {
         if (req.method === 'DELETE') {
           const writeGate = await requireWriteAuthIfConfigured(req, res);
           if (!writeGate.allowed) return;
-          if (!assertFeatureAllowed(writeGate.authCtx, 'db_chapter_library_delete', res)) return;
+          const authCtx = writeGate.authCtx;
+          if (!assertFeatureAllowed(authCtx, 'db_chapter_library_delete', res)) return;
+
+          const existingRow = await repo.getChapterById(chapterId);
+          if (!existingRow) {
+            return sendJson(res, 404, { ok: false, deleted: false, error: 'Không tìm thấy chapter cần xóa.' });
+          }
+          if (authCtx) {
+            const isOwner = Boolean(existingRow.owner_user_id && Number(existingRow.owner_user_id) === Number(authCtx.user.id));
+            if (!isOwner && !hasPermission(authCtx.entitlements?.permissions, 'chapters.delete_any')) {
+              return sendJson(res, 403, {
+                ok: false,
+                code: 'PERMISSION_DENIED',
+                error: 'Bạn chỉ có quyền xóa chapter do chính mình lưu.'
+              });
+            }
+          }
+
           const deleted = await repo.deleteChapter(chapterId);
-          if (deleted && writeGate.authCtx?.user) {
+          if (deleted && authCtx?.user) {
             await writeAuditSafe(repo, {
-              actorUserId: writeGate.authCtx.user.id,
+              actorUserId: authCtx.user.id,
               action: 'chapter.delete',
               targetType: 'chapter',
               targetId: String(chapterId),
+              beforeObj: {
+                story_name: existingRow.story_name,
+                story_type: existingRow.story_type,
+                chapter: existingRow.chapter,
+                website: existingRow.website,
+                owner_user_id: existingRow.owner_user_id || null
+              },
               ipAddress: getClientIp(req, { trustProxy: config.trustProxy })
             });
           }
@@ -763,18 +953,35 @@ export function createAppServer(repo, rawConfig = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/api/me/entitlements') {
-        const authCtx = await resolveAuthenticatedUser(req, repo);
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
         if (!authCtx) {
           return sendJson(res, 401, { ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' });
         }
+        const usage =
+          typeof repo.getStorageUsageForUser === 'function'
+            ? await repo.getStorageUsageForUser(authCtx.user.id)
+            : { usedStories: 0, usedChapters: 0 };
+        const plan = authCtx.entitlements?.storagePlan || {
+          code: authCtx.user.plan_code || 'standard',
+          maxStories: config.dbMaxStories,
+          maxChapters: config.dbMaxChapters,
+          retentionDays: config.dbRetentionDays,
+          allowPinChapter: false,
+          adminBypass: isAdminRole(authCtx.user.role)
+        };
         return sendJson(res, 200, {
           ok: true,
           role: authCtx.user.role,
-          plan_code: authCtx.user.plan_code || 'standard',
+          plan_code: plan.code,
           is_admin: isAdminRole(authCtx.user.role),
           is_super_admin: isSuperAdminRole(authCtx.user.role),
           permissions: authCtx.entitlements?.permissions || [],
-          features: authCtx.entitlements?.features || {}
+          features: authCtx.entitlements?.features || {},
+          storagePlan: {
+            ...plan,
+            usedStories: usage.usedStories,
+            usedChapters: usage.usedChapters
+          }
         });
       }
 
@@ -967,248 +1174,21 @@ export function createAppServer(repo, rawConfig = {}) {
       }
 
       // -----------------------------------------------------------------------
-      // Admin RBAC, Feature Flags, User Governance & Audit Endpoints
-      // Strictly gated by DB permissions (super_admin / admin)
+      // Admin RBAC, User Governance, Storage Plans & Audit Endpoints
       // -----------------------------------------------------------------------
-      if (req.method === 'GET' && pathname === '/api/admin/overview') {
-        const authCtx = await requireAdminPermission(req, res, 'admin.dashboard.view');
-        if (!authCtx) return;
-        const [health, roles, features, audit] = await Promise.all([
-          repo.healthCheck(),
-          typeof repo.listRolesWithPermissions === 'function' ? repo.listRolesWithPermissions() : [],
-          typeof repo.listFeatureFlags === 'function' ? repo.listFeatureFlags() : [],
-          typeof repo.listAuditLogs === 'function' ? repo.listAuditLogs({ limit: 10, offset: 0 }) : { total: 0, logs: [] }
-        ]);
-        return sendJson(res, 200, {
-          ok: true,
-          actor: {
-            id: authCtx.user.id,
-            username: authCtx.user.username,
-            role: authCtx.user.role,
-            permissions: authCtx.entitlements.permissions
-          },
-          health,
-          roles,
-          features,
-          recent_audit_logs: audit.logs
-        });
-      }
-
-      if (req.method === 'GET' && pathname === '/api/admin/roles') {
-        const authCtx = await requireAdminPermission(req, res, 'admin.dashboard.view');
-        if (!authCtx) return;
-        const roles = typeof repo.listRolesWithPermissions === 'function' ? await repo.listRolesWithPermissions() : [];
-        return sendJson(res, 200, { ok: true, roles });
-      }
-
-      if (req.method === 'GET' && pathname === '/api/admin/features') {
-        const authCtx = await requireAdminPermission(req, res, 'admin.features.manage');
-        if (!authCtx) return;
-        const [flags, roleFlags] = await Promise.all([
-          typeof repo.listFeatureFlags === 'function' ? repo.listFeatureFlags() : [],
-          typeof repo.listRoleFeatureFlags === 'function' ? repo.listRoleFeatureFlags() : []
-        ]);
-        return sendJson(res, 200, { ok: true, features: flags, role_overrides: roleFlags });
-      }
-
-      const featureKeyMatch = pathname.match(/^\/api\/admin\/features\/([a-z0-9_.-]+)$/i);
-      if (req.method === 'PATCH' && featureKeyMatch) {
-        const authCtx = await requireAdminPermission(req, res, 'admin.features.manage');
-        if (!authCtx) return;
-        const flagKey = featureKeyMatch[1];
-        const body = await readJsonBody(req);
-        const ip = getClientIp(req, { trustProxy: config.trustProxy });
-
-        if (body.role_code) {
-          const roleCode = String(body.role_code).trim().toLowerCase();
-          if (body.enabled === undefined) {
-            return sendJson(res, 400, { ok: false, error: 'Thiếu trường enabled (true/false).' });
-          }
-          await repo.setRoleFeatureFlag(roleCode, flagKey, Boolean(body.enabled));
-          await writeAuditSafe(repo, {
-            actorUserId: authCtx.user.id,
-            action: 'admin.feature.role_toggle',
-            targetType: 'feature_flag',
-            targetId: `${roleCode}:${flagKey}`,
-            afterObj: { role_code: roleCode, flag_key: flagKey, enabled: Boolean(body.enabled) },
-            ipAddress: ip
-          });
-          return sendJson(res, 200, { ok: true, updated: true, role_code: roleCode, flag_key: flagKey, enabled: Boolean(body.enabled) });
-        }
-
-        if (body.default_enabled === undefined && body.enabled === undefined) {
-          return sendJson(res, 400, { ok: false, error: 'Thiếu trường default_enabled hoặc enabled.' });
-        }
-        const nextVal = Boolean(body.default_enabled !== undefined ? body.default_enabled : body.enabled);
-        const updated = await repo.updateFeatureFlagDefault(flagKey, nextVal);
-        if (!updated) {
-          return sendJson(res, 404, { ok: false, error: `Không tìm thấy chức năng: ${flagKey}` });
-        }
-        await writeAuditSafe(repo, {
-          actorUserId: authCtx.user.id,
-          action: 'admin.feature.global_toggle',
-          targetType: 'feature_flag',
-          targetId: flagKey,
-          afterObj: { default_enabled: nextVal },
-          ipAddress: ip
-        });
-        return sendJson(res, 200, { ok: true, updated: true, flag_key: flagKey, default_enabled: nextVal });
-      }
-
-      if (req.method === 'GET' && pathname === '/api/admin/users') {
-        const authCtx = await requireAdminPermission(req, res, 'admin.users.manage');
-        if (!authCtx) return;
-        const q = String(urlObj.searchParams.get('q') || '').trim();
-        const role = String(urlObj.searchParams.get('role') || '').trim().toLowerCase();
-        const isActive = urlObj.searchParams.get('is_active');
-        const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit') || 50)));
-        const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0));
-
-        const result = await repo.listUsersForAdmin({ q, role, isActive, limit, offset });
-        return sendJson(res, 200, { ok: true, total: result.total, count: result.users.length, users: result.users });
-      }
-
-      const adminUserMatch = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
-      if (req.method === 'PATCH' && adminUserMatch) {
-        const authCtx = await requireAdminPermission(req, res, 'admin.users.manage');
-        if (!authCtx) return;
-        const targetId = Number(adminUserMatch[1]);
-        const targetUser = await repo.findUserById(targetId);
-        if (!targetUser) {
-          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tài khoản.' });
-        }
-
-        const body = await readJsonBody(req);
-        const nextRole = body.role !== undefined ? String(body.role).trim().toLowerCase() : undefined;
-        const nextActive = body.is_active !== undefined ? (body.is_active ? 1 : 0) : undefined;
-        const nextPlan = body.plan_code !== undefined ? String(body.plan_code).trim().toLowerCase() : undefined;
-        const unlock = Boolean(body.unlock);
-
-        // Strict Super Admin hierarchy protection
-        if (
-          !canActorManageTargetUser({
-            actorRole: authCtx.user.role,
-            targetCurrentRole: targetUser.role,
-            targetNextRole: nextRole || null
-          })
-        ) {
-          return sendJson(res, 403, {
-            ok: false,
-            code: 'SUPER_ADMIN_PROTECTED',
-            error: 'Chỉ Super Admin mới được thay đổi quyền hoặc trạng thái của tài khoản Admin / Super Admin.'
-          });
-        }
-
-        // Prevent demoting or deactivating the last active Super Admin
-        const wouldRemoveSuperAdmin =
-          isSuperAdminRole(targetUser.role) &&
-          ((nextRole !== undefined && nextRole !== 'super_admin') || nextActive === 0);
-        if (wouldRemoveSuperAdmin && typeof repo.countActiveSuperAdmins === 'function') {
-          const activeSupers = await repo.countActiveSuperAdmins();
-          if (activeSupers <= 1) {
-            return sendJson(res, 409, {
-              ok: false,
-              code: 'LAST_SUPER_ADMIN_PROTECTED',
-              error: 'Không thể hạ quyền hoặc khóa tài khoản Super Admin hoạt động cuối cùng của hệ thống.'
-            });
-          }
-        }
-
-        const updated = await repo.adminUpdateUser(targetId, {
-          role: nextRole,
-          isActive: nextActive,
-          planCode: nextPlan,
-          unlock
-        });
-
-        let revokedSessions = 0;
-        if (nextActive === 0 && typeof repo.deleteAllSessionsForUser === 'function') {
-          revokedSessions = await repo.deleteAllSessionsForUser(targetId);
-        }
-
-        await writeAuditSafe(repo, {
-          actorUserId: authCtx.user.id,
-          action: 'admin.user.update',
-          targetType: 'user',
-          targetId: String(targetId),
-          beforeObj: { role: targetUser.role, is_active: targetUser.is_active, plan_code: targetUser.plan_code },
-          afterObj: { role: updated.role, is_active: updated.is_active, plan_code: updated.plan_code, unlock, revoked_sessions: revokedSessions },
-          ipAddress: getClientIp(req, { trustProxy: config.trustProxy })
-        });
-
-        return sendJson(res, 200, { ok: true, user: updated, revoked_sessions: revokedSessions });
-      }
-
-      const adminUserFeatureMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/features\/([a-z0-9_.-]+)$/i);
-      if ((req.method === 'PUT' || req.method === 'DELETE') && adminUserFeatureMatch) {
-        const authCtx = await requireAdminPermission(req, res, 'admin.features.manage');
-        if (!authCtx) return;
-        const targetId = Number(adminUserFeatureMatch[1]);
-        const flagKey = adminUserFeatureMatch[2];
-        const targetUser = await repo.findUserById(targetId);
-        if (!targetUser) {
-          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tài khoản.' });
-        }
-        if (
-          !canActorManageTargetUser({
-            actorRole: authCtx.user.role,
-            targetCurrentRole: targetUser.role
-          })
-        ) {
-          return sendJson(res, 403, {
-            ok: false,
-            code: 'SUPER_ADMIN_PROTECTED',
-            error: 'Không có quyền ghi đè chức năng của tài khoản quản trị cấp cao hơn hoặc ngang cấp.'
-          });
-        }
-
-        const ip = getClientIp(req, { trustProxy: config.trustProxy });
-        if (req.method === 'DELETE') {
-          const cleared = await repo.clearUserFeatureOverride(targetId, flagKey);
-          await writeAuditSafe(repo, {
-            actorUserId: authCtx.user.id,
-            action: 'admin.user_feature.clear',
-            targetType: 'user_feature',
-            targetId: `${targetId}:${flagKey}`,
-            ipAddress: ip
-          });
-          return sendJson(res, 200, { ok: true, cleared });
-        }
-
-        const body = await readJsonBody(req);
-        if (body.enabled === undefined) {
-          return sendJson(res, 400, { ok: false, error: 'Thiếu trường enabled (true/false).' });
-        }
-        await repo.setUserFeatureOverride({
-          userId: targetId,
-          flagKey,
-          enabled: Boolean(body.enabled),
-          reason: typeof body.reason === 'string' ? body.reason.trim().slice(0, 255) : null,
-          expiresAt: body.expires_at ? new Date(body.expires_at) : null,
-          updatedBy: authCtx.user.id
-        });
-        await writeAuditSafe(repo, {
-          actorUserId: authCtx.user.id,
-          action: 'admin.user_feature.set',
-          targetType: 'user_feature',
-          targetId: `${targetId}:${flagKey}`,
-          afterObj: { enabled: Boolean(body.enabled), reason: body.reason || null },
-          ipAddress: ip
-        });
-        return sendJson(res, 200, { ok: true, saved: true, user_id: targetId, flag_key: flagKey, enabled: Boolean(body.enabled) });
-      }
-
-      if (req.method === 'GET' && pathname === '/api/admin/audit-logs') {
-        const authCtx = await requireAdminPermission(req, res, 'admin.audit.view');
-        if (!authCtx) return;
-        const action = String(urlObj.searchParams.get('action') || '').trim();
-        const targetType = String(urlObj.searchParams.get('target_type') || '').trim();
-        const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit') || 50)));
-        const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0));
-
-        const result = await repo.listAuditLogs({ action, targetType, limit, offset });
-        return sendJson(res, 200, { ok: true, total: result.total, count: result.logs.length, logs: result.logs });
-      }
+      const handledByAdmin = await handleAdminRoutes({
+        req,
+        res,
+        pathname,
+        urlObj,
+        repo,
+        config,
+        sendJson,
+        readJsonBody,
+        requireAdminPermission,
+        writeAuditSafe
+      });
+      if (handledByAdmin) return;
 
       return sendJson(res, 404, { ok: false, error: `Route không tồn tại: ${req.method} ${pathname}` });
     } catch (err) {
@@ -1217,9 +1197,10 @@ export function createAppServer(repo, rawConfig = {}) {
       }
       const status = err?.statusCode || 500;
       console.error('[NovelLens DB Server Error]', req.method, pathname, err);
+      const isPublicProdError = status >= 500 && config.serverMode === 'cloud';
       return sendJson(res, status, {
         ok: false,
-        error: err?.message || 'Lỗi máy chủ MySQL cục bộ.'
+        error: isPublicProdError ? 'Lỗi máy chủ nội bộ.' : err?.message || 'Lỗi máy chủ MySQL cục bộ.'
       });
     }
   });

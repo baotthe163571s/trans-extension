@@ -792,7 +792,7 @@ test('Cloud bootstrap helpers (prepareSchemaSql, ensureSeedAdmin), Render Bluepr
   assert.match(renderYaml, /rootDir:\s*server/);
   assert.match(renderYaml, /region:\s*singapore/);
   assert.match(renderYaml, /plan:\s*free/);
-  assert.match(renderYaml, /healthCheckPath:\s*\/api\/health/);
+  assert.match(renderYaml, /healthCheckPath:\s*\/ping/);
   assert.match(renderYaml, /key:\s*MYSQL_SSL[\s\S]*?value:\s*"true"/);
   assert.match(renderYaml, /key:\s*MYSQL_PASSWORD[\s\S]*?sync:\s*false/);
   assert.match(renderYaml, /key:\s*ADMIN_PASSWORD[\s\S]*?sync:\s*false/);
