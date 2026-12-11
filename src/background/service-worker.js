@@ -3378,7 +3378,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               body: JSON.stringify({
                 model: customModel,
                 input: text.slice(0, 1200),
-                text: text.slice(0, 1200),
                 voice: mappedVoice,
                 response_format: 'mp3',
                 speed: 1.0
