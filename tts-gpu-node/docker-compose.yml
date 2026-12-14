@@ -31,16 +31,16 @@ services:
       retries: 3
       start_period: 45s
 
-  # Optional Cloudflare Tunnel sidecar: exposes GPU node over HTTPS to your Render Backend
-  # without opening router ports. Run with: docker compose --profile tunnel up -d
+  # Cloudflare Named Tunnel sidecar (locally-managed via ./cloudflared/config.yml, no card required)
+  # Run with: docker compose --profile tunnel up -d
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: novellens-vieneu-tunnel
     profiles: ["tunnel"]
     restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    volumes:
+      - ./cloudflared:/etc/cloudflared:ro
     depends_on:
       - vieneu-tts
 

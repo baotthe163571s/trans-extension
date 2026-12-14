@@ -350,8 +350,6 @@ export function createMysqlRepository(pool, databaseName = 'novellens_db', { cac
       }
       return this.getChapterById(id);
     },
-      return this.getChapterById(id);
-    },
 
     async countChapters(filters = {}) {
       const { whereSql, params } = buildChapterWhere(filters);

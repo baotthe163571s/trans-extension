@@ -4,6 +4,7 @@ server/node_modules/
 server/.env
 tts-gpu-node/.env
 tts-gpu-node/cache/
+tts-gpu-node/cloudflared/
 tts-gpu-node/*.mp3
 tts-gpu-node/*.wav
 .DS_Store
