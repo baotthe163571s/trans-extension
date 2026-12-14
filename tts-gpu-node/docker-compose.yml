@@ -1,0 +1,49 @@
+services:
+  vieneu-tts:
+    build: .
+    container_name: novellens-vieneu-gpu
+    restart: unless-stopped
+    ports:
+      - "${VIENEU_BIND_HOST:-127.0.0.1}:${VIENEU_PORT:-23333}:23333"
+    environment:
+      - VIENEU_INTERNAL_SECRET=${VIENEU_INTERNAL_SECRET:-}
+      - VIENEU_MAX_CONCURRENCY=${VIENEU_MAX_CONCURRENCY:-1}
+      - VIENEU_QUEUE_TIMEOUT_SEC=${VIENEU_QUEUE_TIMEOUT_SEC:-20}
+      - VIENEU_MAX_TEXT_CHARS=${VIENEU_MAX_TEXT_CHARS:-1600}
+      - VIENEU_CACHE_DIR=/data/cache
+      - VIENEU_MAX_CACHE_FILES=${VIENEU_MAX_CACHE_FILES:-500}
+      - VIENEU_DEFAULT_VOICE=${VIENEU_DEFAULT_VOICE:-Bình}
+      - VIENEU_DEVICE=${VIENEU_DEVICE:-cuda}
+    volumes:
+      - vieneu_hf_cache:/root/.cache/huggingface
+      - vieneu_audio_cache:/data/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:23333/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
+  # Optional Cloudflare Tunnel sidecar: exposes GPU node over HTTPS to your Render Backend
+  # without opening router ports. Run with: docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: novellens-vieneu-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - vieneu-tts
+
+volumes:
+  vieneu_hf_cache:
+  vieneu_audio_cache:

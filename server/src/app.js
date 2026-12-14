@@ -28,6 +28,13 @@ import {
 import { handleAdminRoutes } from './admin-routes.js';
 import { handleAdminStaticRequest } from './static-admin.js';
 import { SUPPORTED_TTS_VOICES, isValidTtsVoice, synthesizeEdgeTts } from './tts-edge.js';
+import {
+  SUPPORTED_VIENEU_VOICES,
+  getEdgeFallbackVoice,
+  getVieNeuConfig,
+  isVieNeuVoice,
+  synthesizeVieNeuTts
+} from './tts-vieneu.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -144,7 +151,11 @@ export function createAppServer(repo, rawConfig = {}) {
     dbMaxStories: rawConfig.dbMaxStories !== undefined ? Number(rawConfig.dbMaxStories) : 5,
     dbMaxChapters: rawConfig.dbMaxChapters !== undefined ? Number(rawConfig.dbMaxChapters) : 150,
     dbRetentionDays: rawConfig.dbRetentionDays !== undefined ? Number(rawConfig.dbRetentionDays) : 10,
-    dbQuotaAdminBypass: rawConfig.dbQuotaAdminBypass !== false
+    dbQuotaAdminBypass: rawConfig.dbQuotaAdminBypass !== false,
+    vieneuGpuUrl: rawConfig.vieneuGpuUrl,
+    vieneuInternalSecret: rawConfig.vieneuInternalSecret,
+    vieneuTimeoutMs: rawConfig.vieneuTimeoutMs,
+    vieneuRequireAuth: rawConfig.vieneuRequireAuth
   };
 
   const authRateLimiter = createAuthRateLimiter({
@@ -292,10 +303,19 @@ export function createAppServer(repo, rawConfig = {}) {
       }
 
       // -----------------------------------------------------------------------
-      // GET /api/tts/voices & POST /api/tts/speak — Edge Neural TTS proxy
+      // GET /api/tts/voices & POST /api/tts/speak — Edge Neural + VieNeu GPU proxy
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/tts/voices') {
-        return sendJson(res, 200, { ok: true, voices: SUPPORTED_TTS_VOICES });
+        const vieneuCfg = getVieNeuConfig(config);
+        const voices = vieneuCfg.enabled
+          ? [...SUPPORTED_VIENEU_VOICES, ...SUPPORTED_TTS_VOICES]
+          : [...SUPPORTED_TTS_VOICES];
+        return sendJson(res, 200, {
+          ok: true,
+          voices,
+          vieneuGpuEnabled: vieneuCfg.enabled,
+          vieneuRequireAuth: vieneuCfg.requireAuth
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/tts/speak') {
@@ -304,6 +324,7 @@ export function createAppServer(repo, rawConfig = {}) {
         const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : 'vi-VN-NamMinhNeural';
         const rate = body.rate !== undefined ? Number(body.rate) : 1.12;
         const pitch = body.pitch !== undefined ? Number(body.pitch) : 0;
+        const allowFallback = body.allowFallback !== false;
 
         if (!text) {
           return sendJson(res, 400, { ok: false, error: 'Thiếu nội dung text cần đọc.' });
@@ -311,6 +332,91 @@ export function createAppServer(repo, rawConfig = {}) {
         if (text.length > 1600) {
           return sendJson(res, 400, { ok: false, error: 'Đoạn văn vượt quá 1600 ký tự.' });
         }
+
+        // Route VieNeu GPU voices (e.g. "vieneu:Bình") to home PC RTX GPU node with RBAC & Edge fallback
+        if (isVieNeuVoice(voice)) {
+          const vieneuCfg = getVieNeuConfig(config);
+          if (vieneuCfg.requireAuth) {
+            const authCtx = await resolveAuthenticatedUser(req, repo, config);
+            if (!authCtx) {
+              return sendJson(res, 401, {
+                ok: false,
+                code: 'AUTH_REQUIRED',
+                error: 'Vui lòng đăng nhập tài khoản để sử dụng giọng đọc VieNeu GPU.'
+              });
+            }
+          }
+
+          if (vieneuCfg.enabled) {
+            try {
+              const gpuRes = await synthesizeVieNeuTts({ text, voice, rate, config: vieneuCfg });
+              res.writeHead(200, {
+                'Content-Type': gpuRes.contentType,
+                'Content-Length': String(gpuRes.audio.length),
+                'Cache-Control': 'public, max-age=900',
+                'X-TTS-Engine': 'vieneu-gpu',
+                'X-TTS-Cached': gpuRes.cached ? '1' : '0'
+              });
+              res.end(gpuRes.audio);
+              return;
+            } catch (gpuErr) {
+              if (!allowFallback) {
+                return sendJson(res, 502, {
+                  ok: false,
+                  code: 'VIENEU_GPU_UNAVAILABLE',
+                  error: gpuErr?.message || 'Máy chủ VieNeu GPU hiện đang offline.'
+                });
+              }
+              // Seamless fallback to Edge Neural TTS when home PC is offline/busy
+              try {
+                const fallbackVoice = getEdgeFallbackVoice(voice);
+                const edgeRes = await synthesizeEdgeTts({ text, voice: fallbackVoice, rate, pitch });
+                res.writeHead(200, {
+                  'Content-Type': edgeRes.contentType,
+                  'Content-Length': String(edgeRes.audio.length),
+                  'Cache-Control': 'public, max-age=900',
+                  'X-TTS-Engine': 'edge-fallback',
+                  'X-TTS-Cached': edgeRes.cached ? '1' : '0'
+                });
+                res.end(edgeRes.audio);
+                return;
+              } catch (edgeErr) {
+                return sendJson(res, 502, {
+                  ok: false,
+                  code: 'TTS_UPSTREAM_ERROR',
+                  error: edgeErr?.message || gpuErr?.message || 'Không thể tổng hợp giọng đọc lúc này.'
+                });
+              }
+            }
+          } else if (!allowFallback) {
+            return sendJson(res, 503, {
+              ok: false,
+              code: 'VIENEU_NOT_CONFIGURED',
+              error: 'Máy chủ chưa cấu hình VIENEU_GPU_URL.'
+            });
+          } else {
+            try {
+              const fallbackVoice = getEdgeFallbackVoice(voice);
+              const edgeRes = await synthesizeEdgeTts({ text, voice: fallbackVoice, rate, pitch });
+              res.writeHead(200, {
+                'Content-Type': edgeRes.contentType,
+                'Content-Length': String(edgeRes.audio.length),
+                'Cache-Control': 'public, max-age=900',
+                'X-TTS-Engine': 'edge-fallback',
+                'X-TTS-Cached': edgeRes.cached ? '1' : '0'
+              });
+              res.end(edgeRes.audio);
+              return;
+            } catch (edgeErr) {
+              return sendJson(res, 502, {
+                ok: false,
+                code: 'TTS_UPSTREAM_ERROR',
+                error: edgeErr?.message || 'Không thể tổng hợp giọng đọc lúc này.'
+              });
+            }
+          }
+        }
+
         if (!isValidTtsVoice(voice)) {
           return sendJson(res, 400, { ok: false, error: `Giọng đọc không được hỗ trợ: ${voice}` });
         }
@@ -321,6 +427,7 @@ export function createAppServer(repo, rawConfig = {}) {
             'Content-Type': result.contentType,
             'Content-Length': String(result.audio.length),
             'Cache-Control': 'public, max-age=900',
+            'X-TTS-Engine': 'edge',
             'X-TTS-Cached': result.cached ? '1' : '0'
           });
           res.end(result.audio);
