@@ -333,6 +333,7 @@
     paused = false;
     voiceDirty = false;
     currentIndex = Math.max(0, Math.min(startIdx, queue.length - 1));
+    window.NovelLensTtsBgm?.start();
     emitState();
 
     while (token === playToken && currentIndex < queue.length) {
@@ -383,6 +384,7 @@
     if (token === playToken) {
       playing = false;
       paused = false;
+      window.NovelLensTtsBgm?.stop();
       clearHighlight();
       emitState({ finished: true });
     }
@@ -458,8 +460,10 @@
         } else {
           window.speechSynthesis?.resume?.();
         }
+        window.NovelLensTtsBgm?.start();
       } else {
         paused = true;
+        window.NovelLensTtsBgm?.stop();
         if (currentAudio) {
           currentAudio.pause();
         } else {
@@ -484,6 +488,7 @@
       playing = false;
       paused = false;
       voiceDirty = false;
+      window.NovelLensTtsBgm?.stop();
       stopAudioOnly();
       clearHighlight();
       prefetchCache.clear();

@@ -181,6 +181,12 @@
         const stats = Renderer.getStats();
         const hasCustomTts = Boolean(settings.customTtsUrl && settings.customTtsUrl.trim());
         const player = window.NovelLensTtsPlayer;
+        const bgm = window.NovelLensTtsBgm;
+        bgm?.configure({
+          theme: settings.ttsBgmTheme || 'off',
+          volume: settings.ttsBgmVolume ?? 18,
+          customUrl: settings.ttsCustomBgmUrl || ''
+        });
         if (hasCustomTts && player && !player.getState().playing && player.getState().voice === 'vi-VN-NamMinhNeural') {
           player.setVoice('custom');
         } else if (!hasCustomTts && player && player.getState().voice === 'custom') {
@@ -196,6 +202,7 @@
             enabled: hasCustomTts,
             voice: settings.customTtsVoice || ''
           },
+          bgm: bgm ? bgm.getState() : { theme: settings.ttsBgmTheme || 'off', volume: settings.ttsBgmVolume ?? 18, customUrl: settings.ttsCustomBgmUrl || '' },
           tts: player ? player.getState() : undefined,
           status: translating
             ? 'translating'
@@ -1108,6 +1115,20 @@
     onTtsStop: () => window.NovelLensTtsPlayer?.stop(),
     onTtsVoiceChange: (v) => window.NovelLensTtsPlayer?.setVoice(v),
     onTtsRateChange: (r) => window.NovelLensTtsPlayer?.setRate(r),
+    onTtsBgmThemeChange: (nextTheme) => {
+      const playerState = window.NovelLensTtsPlayer?.getState();
+      const shouldPlay = Boolean(playerState?.playing && !playerState?.paused);
+      window.NovelLensTtsBgm?.setTheme(nextTheme, shouldPlay);
+      Toolbar.update({ bgm: window.NovelLensTtsBgm?.getState() });
+      sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsBgmTheme: nextTheme }).catch(() => {});
+    },
+    onTtsBgmVolumeChange: (nextVol, persist = false) => {
+      window.NovelLensTtsBgm?.setVolume(nextVol);
+      if (persist) {
+        Toolbar.update({ bgm: window.NovelLensTtsBgm?.getState() });
+        sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsBgmVolume: nextVol }).catch(() => {});
+      }
+    },
     onResumePosition: (info) => {
       if (ReadingTracker && info) {
         ReadingTracker.scrollToPosition(info.lastPageIndex, info.storyType, customContainer);

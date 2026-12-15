@@ -19,6 +19,7 @@
     resumeInfo: null, // Phase 2 Member-only: { lastPageIndex, storyType } | null
     showTtsPanel: false,
     customTts: { enabled: false, voice: '' },
+    bgm: { theme: 'off', volume: 18, customUrl: '' },
     tts: { playing: false, paused: false, index: 0, total: 0, voice: 'vi-VN-NamMinhNeural', rate: 1.15, engineUsed: 'edge' }
   };
 
@@ -582,7 +583,54 @@
       rateSel.addEventListener('change', () => callbacks.onTtsRateChange?.(Number(rateSel.value)));
 
       optRow.append(voiceSel, rateSel);
-      ttsBox.append(ctrlRow, optRow);
+
+      // Compact Background Theme Music row
+      const bgmRow = document.createElement('div');
+      bgmRow.className = 'nl-btn-row';
+      bgmRow.style.alignItems = 'center';
+
+      const bgmSel = document.createElement('select');
+      bgmSel.style.cssText =
+        'flex:1;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 6px;font-size:11px;';
+      const bgmOptions = [
+        { id: 'off', label: '🔇 Tắt nhạc nền' },
+        { id: 'review-chill', label: '🎬 Nhạc: Review Phim' },
+        { id: 'cinematic', label: '⚔️ Nhạc: Kịch tính' },
+        { id: 'ancient', label: '🏮 Nhạc: Cổ phong' },
+        ...(state.bgm?.customUrl ? [{ id: 'custom', label: '🎵 Nhạc riêng (MP3)' }] : [])
+      ];
+      const activeBgm = state.bgm?.theme || 'off';
+      for (const bOpt of bgmOptions) {
+        const o = document.createElement('option');
+        o.value = bOpt.id;
+        o.textContent = bOpt.label;
+        if (activeBgm === bOpt.id) o.selected = true;
+        bgmSel.appendChild(o);
+      }
+      bgmSel.addEventListener('change', () => callbacks.onTtsBgmThemeChange?.(bgmSel.value));
+
+      const bgmVol = document.createElement('input');
+      bgmVol.type = 'range';
+      bgmVol.min = '0';
+      bgmVol.max = '60';
+      bgmVol.value = String(state.bgm?.volume ?? 18);
+      bgmVol.title = 'Âm lượng nhạc nền';
+      bgmVol.style.cssText = 'width:58px;accent-color:#f59e0b;cursor:pointer;';
+
+      const bgmVolLabel = document.createElement('span');
+      bgmVolLabel.style.cssText = 'font-size:10px;color:#d6cbb8;width:28px;text-align:right;';
+      bgmVolLabel.textContent = `${state.bgm?.volume ?? 18}%`;
+
+      bgmVol.addEventListener('input', () => {
+        bgmVolLabel.textContent = `${bgmVol.value}%`;
+        callbacks.onTtsBgmVolumeChange?.(Number(bgmVol.value), false);
+      });
+      bgmVol.addEventListener('change', () => {
+        callbacks.onTtsBgmVolumeChange?.(Number(bgmVol.value), true);
+      });
+
+      bgmRow.append(bgmSel, bgmVol, bgmVolLabel);
+      ttsBox.append(ctrlRow, optRow, bgmRow);
 
       if (ttsActive && state.tts.total > 0) {
         const info = document.createElement('div');

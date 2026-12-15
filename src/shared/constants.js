@@ -136,7 +136,10 @@ export const DEFAULT_SETTINGS = {
   customTtsUrl: '',
   customTtsApiKey: '',
   customTtsVoice: '',
-  customTtsModel: 'vieneu-tts'
+  customTtsModel: 'vieneu-tts',
+  ttsBgmTheme: 'off', // 'off' | 'review-chill' | 'cinematic' | 'ancient' | 'custom'
+  ttsBgmVolume: 18,
+  ttsCustomBgmUrl: ''
 };
 
 export const STORAGE_KEYS = {

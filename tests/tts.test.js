@@ -118,4 +118,21 @@ test('Regression: tts-player adjusts playbackRate live without restarting and ap
   assert.match(playerSrc, /currentAudio\.playbackRate\s*=\s*rate/);
   assert.match(playerSrc, /voiceDirty\s*=\s*true/);
   assert.match(playerSrc, /if\s*\(\s*voiceDirty\s*\)/);
+  assert.match(playerSrc, /NovelLensTtsBgm\?\.start\(\)/);
+  assert.match(playerSrc, /NovelLensTtsBgm\?\.stop\(\)/);
+});
+
+test('tts-bgm.js loads before tts-player.js and exposes review-chill, cinematic, and ancient themes', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const jsList = manifest.content_scripts[0].js;
+  const bgmIdx = jsList.indexOf('src/content/tts-bgm.js');
+  const ttsIdx = jsList.indexOf('src/content/tts-player.js');
+  assert.ok(bgmIdx >= 0, 'manifest.json must include src/content/tts-bgm.js');
+  assert.ok(bgmIdx < ttsIdx, 'tts-bgm.js must load before tts-player.js');
+
+  const bgmSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-bgm.js'), 'utf8');
+  assert.match(bgmSrc, /review-chill/);
+  assert.match(bgmSrc, /cinematic/);
+  assert.match(bgmSrc, /ancient/);
+  assert.match(bgmSrc, /createDynamicsCompressor/);
 });

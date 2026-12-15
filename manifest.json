@@ -47,6 +47,7 @@
         "src/content/manga-renderer.js",
         "src/content/toolbar.js",
         "src/content/reading-tracker.js",
+        "src/content/tts-bgm.js",
         "src/content/tts-player.js",
         "src/content/content.js"
       ],
