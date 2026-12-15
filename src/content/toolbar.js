@@ -499,28 +499,73 @@
       const voiceSel = document.createElement('select');
       voiceSel.style.cssText =
         'flex:1;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 6px;font-size:11px;';
-      const voiceOptions = [
+      const voiceGroups = [
         ...(state.customTts?.enabled
           ? [
               {
-                id: 'custom',
-                label: state.customTts.voice
-                  ? `🎙 VieNeu: ${state.customTts.voice}`
-                  : '🎙 VieNeu / Custom TTS'
+                label: '★ Đã lưu trong Cài đặt',
+                options: [
+                  {
+                    id: 'custom',
+                    label: state.customTts.voice
+                      ? `🎙 VieNeu: ${state.customTts.voice}`
+                      : '🎙 VieNeu / Custom TTS'
+                  }
+                ]
               }
             ]
           : []),
-        { id: 'vi-VN-NamMinhNeural', label: '🎙 Nam Minh (Review)' },
-        { id: 'vi-VN-HoaiMyNeural', label: '🎙 Hoài My (Review)' },
-        { id: 'browser', label: '🔊 Trình duyệt (0 server)' }
+        {
+          label: "★ VieNeu — Editor's pick",
+          options: [
+            { id: 'vieneu:Hải Đăng', label: '🎙 Hải Đăng (Nam • Bắc)' },
+            { id: 'vieneu:Adam bựa', label: '🎙 Adam bựa (Nam • Bắc)' },
+            { id: 'vieneu:Trúc Ly', label: '🎙 Trúc Ly (Nữ • Bắc)' },
+            { id: 'vieneu:Thiện Minh', label: '🎙 Thiện Minh (Nam • Bắc)' },
+            { id: 'vieneu:Mai Anh 1', label: '🎙 Mai Anh 1 (Nữ • Bắc)' },
+            { id: 'vieneu:Thùy Dung', label: '🎙 Thùy Dung (Nữ • Nam)' },
+            { id: 'vieneu:Thiền Tâm Đức', label: '🎙 Thiền Tâm Đức (Nam • Bắc)' },
+            { id: 'vieneu:Ngọc Huyền', label: '🎙 Ngọc Huyền (Nữ • Bắc)' },
+            { id: 'vieneu:Quang Sơn', label: '🎙 Quang Sơn (Nam • Trung)' },
+            { id: 'vieneu:Ngọc Trân', label: '🎙 Ngọc Trân (Nữ • Trung)' }
+          ]
+        },
+        {
+          label: '🎙 VieNeu — Giọng nổi bật & GPU',
+          options: [
+            { id: 'vieneu:Adam', label: '🎙 Adam (Nam • Nam)' },
+            { id: 'vieneu:Đoan Trang', label: '🎙 Đoan Trang (Nữ • Bắc)' },
+            { id: 'vieneu:Đức Trí', label: '🎙 Đức Trí (Nam • Nam)' },
+            { id: 'vieneu:Kim Thanh', label: '🎙 Kim Thanh (Nữ • Nam)' },
+            { id: 'vieneu:Minh Đức', label: '🎙 Minh Đức (Nam • Bắc)' },
+            { id: 'vieneu:Minh Triết', label: '🎙 Minh Triết (Nam • Nam)' },
+            { id: 'vieneu:Bình', label: '🎙 Bình (GPU • Nam Bắc)' },
+            { id: 'vieneu:Tuyên', label: '🎙 Tuyên (GPU • Nam Trầm)' },
+            { id: 'vieneu:Ngọc', label: '🎙 Ngọc (GPU • Nữ Bắc)' },
+            { id: 'vieneu:Ly', label: '🎙 Ly (GPU • Nữ Nam)' }
+          ]
+        },
+        {
+          label: '🔊 Dự phòng (AI / Trình duyệt)',
+          options: [
+            { id: 'vi-VN-NamMinhNeural', label: '🎙 Nam Minh (Review)' },
+            { id: 'vi-VN-HoaiMyNeural', label: '🎙 Hoài My (Review)' },
+            { id: 'browser', label: '🔊 Trình duyệt (0 server)' }
+          ]
+        }
       ];
-      const activeVoice = state.tts?.voice || (state.customTts?.enabled ? 'custom' : 'vi-VN-NamMinhNeural');
-      for (const optDef of voiceOptions) {
-        const o = document.createElement('option');
-        o.value = optDef.id;
-        o.textContent = optDef.label;
-        if (activeVoice === optDef.id) o.selected = true;
-        voiceSel.appendChild(o);
+      const activeVoice = state.tts?.voice || (state.customTts?.enabled ? 'custom' : 'vieneu:Hải Đăng');
+      for (const grp of voiceGroups) {
+        const og = document.createElement('optgroup');
+        og.label = grp.label;
+        for (const optDef of grp.options) {
+          const o = document.createElement('option');
+          o.value = optDef.id;
+          o.textContent = optDef.label;
+          if (activeVoice === optDef.id) o.selected = true;
+          og.appendChild(o);
+        }
+        voiceSel.appendChild(og);
       }
       voiceSel.addEventListener('change', () => callbacks.onTtsVoiceChange?.(voiceSel.value));
 
@@ -543,15 +588,17 @@
         const info = document.createElement('div');
         info.style.cssText = 'font-size:11px;color:#fcd34d;';
         const eng =
-          state.tts.engineUsed === 'custom-tts'
-            ? 'VieNeu / Custom TTS'
-            : state.tts.engineUsed === 'gemini'
-              ? 'Gemini AI (Cảm xúc)'
-              : state.tts.engineUsed === 'google-tts'
-                ? 'Google TTS (Mượt)'
-                : state.tts.engineUsed === 'edge'
-                  ? 'Edge Neural'
-                  : 'Trình duyệt';
+          state.tts.engineUsed === 'vieneu-gpu'
+            ? 'VieNeu GPU (RTX 3050)'
+            : state.tts.engineUsed === 'custom-tts'
+              ? 'VieNeu / Custom TTS'
+              : state.tts.engineUsed === 'gemini'
+                ? 'Gemini AI (Cảm xúc)'
+                : state.tts.engineUsed === 'google-tts'
+                  ? 'Google TTS (Mượt)'
+                  : state.tts.engineUsed === 'edge'
+                    ? 'Edge Neural'
+                    : 'Trình duyệt';
         info.textContent = `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} câu ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
         ttsBox.appendChild(info);
 

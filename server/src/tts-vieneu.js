@@ -9,39 +9,39 @@
 
 import crypto from 'node:crypto';
 
+const makeVieNeuVoice = (name, desc, gender = 'Male') => ({
+  id: `vieneu:${name}`,
+  label: `VieNeu: ${name} (${desc})`,
+  lang: 'vi-VN',
+  gender,
+  engine: 'vieneu-gpu',
+  fallbackVoice: gender === 'Female' ? 'vi-VN-HoaiMyNeural' : 'vi-VN-NamMinhNeural'
+});
+
 export const SUPPORTED_VIENEU_VOICES = Object.freeze([
-  {
-    id: 'vieneu:Bình',
-    label: 'VieNeu GPU: Bình (Nam miền Bắc — Tự nhiên)',
-    lang: 'vi-VN',
-    gender: 'Male',
-    engine: 'vieneu-gpu',
-    fallbackVoice: 'vi-VN-NamMinhNeural'
-  },
-  {
-    id: 'vieneu:Tuyên',
-    label: 'VieNeu GPU: Tuyên (Nam — Trầm ấm)',
-    lang: 'vi-VN',
-    gender: 'Male',
-    engine: 'vieneu-gpu',
-    fallbackVoice: 'vi-VN-NamMinhNeural'
-  },
-  {
-    id: 'vieneu:Ngọc',
-    label: 'VieNeu GPU: Ngọc (Nữ miền Bắc — Dịu dàng)',
-    lang: 'vi-VN',
-    gender: 'Female',
-    engine: 'vieneu-gpu',
-    fallbackVoice: 'vi-VN-HoaiMyNeural'
-  },
-  {
-    id: 'vieneu:Ly',
-    label: 'VieNeu GPU: Ly (Nữ miền Nam — Truyền cảm)',
-    lang: 'vi-VN',
-    gender: 'Female',
-    engine: 'vieneu-gpu',
-    fallbackVoice: 'vi-VN-HoaiMyNeural'
-  }
+  // Editor's pick (từ bộ giọng VieNeu yêu thích)
+  makeVieNeuVoice('Hải Đăng', 'Nam • Miền Bắc — Tự nhiên', 'Male'),
+  makeVieNeuVoice('Adam bựa', 'Nam • Miền Bắc — Review hài hước', 'Male'),
+  makeVieNeuVoice('Trúc Ly', 'Nữ • Miền Bắc', 'Female'),
+  makeVieNeuVoice('Thiện Minh', 'Nam • Miền Bắc', 'Male'),
+  makeVieNeuVoice('Mai Anh 1', 'Nữ • Miền Bắc', 'Female'),
+  makeVieNeuVoice('Thùy Dung', 'Nữ • Miền Nam', 'Female'),
+  makeVieNeuVoice('Thiền Tâm Đức', 'Nam • Miền Bắc — Trầm ấm', 'Male'),
+  makeVieNeuVoice('Ngọc Huyền', 'Nữ • Miền Bắc', 'Female'),
+  makeVieNeuVoice('Quang Sơn', 'Nam • Miền Trung', 'Male'),
+  makeVieNeuVoice('Ngọc Trân', 'Nữ • Miền Trung', 'Female'),
+  // Giọng nổi bật
+  makeVieNeuVoice('Adam', 'Nam • Miền Nam', 'Male'),
+  makeVieNeuVoice('Đoan Trang', 'Nữ • Miền Bắc', 'Female'),
+  makeVieNeuVoice('Đức Trí', 'Nam • Miền Nam', 'Male'),
+  makeVieNeuVoice('Kim Thanh', 'Nữ • Miền Nam', 'Female'),
+  makeVieNeuVoice('Minh Đức', 'Nam • Miền Bắc', 'Male'),
+  makeVieNeuVoice('Minh Triết', 'Nam • Miền Nam', 'Male'),
+  // Giọng GPU mặc định
+  makeVieNeuVoice('Bình', 'Nam • Miền Bắc — Tự nhiên', 'Male'),
+  makeVieNeuVoice('Tuyên', 'Nam — Trầm ấm', 'Male'),
+  makeVieNeuVoice('Ngọc', 'Nữ • Miền Bắc — Dịu dàng', 'Female'),
+  makeVieNeuVoice('Ly', 'Nữ • Miền Nam — Truyền cảm', 'Female')
 ]);
 
 const VIENEU_VOICE_MAP = new Map(SUPPORTED_VIENEU_VOICES.map((v) => [v.id, v]));

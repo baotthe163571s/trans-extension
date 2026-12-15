@@ -3347,11 +3347,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return `data:${mimeType};base64,${btoa(binary)}`;
         };
 
-        // 1. Custom TTS Endpoint (VieNeu-TTS local/cloud or any OpenAI-compatible /v1/audio/speech)
+        // 1. Custom TTS Endpoint (VieNeu Cloud / Local OpenAI-compatible /v1/audio/speech)
+        const isVieNeuPrefixed = /^vieneu:/i.test(voice);
+        const rawVieNeuName = isVieNeuPrefixed ? voice.slice('vieneu:'.length).trim() : '';
         const customUrl = String(
           payload.customTtsUrl !== undefined ? payload.customTtsUrl : settings.customTtsUrl || ''
         ).trim();
-        const shouldUseCustomTts = Boolean(payload.testOnly || voice === 'custom');
+        const shouldUseCustomTts = Boolean(payload.testOnly || voice === 'custom' || (isVieNeuPrefixed && customUrl));
         if (shouldUseCustomTts && /^https?:\/\/.+/i.test(customUrl)) {
           const customKey = String(
             payload.customTtsApiKey !== undefined ? payload.customTtsApiKey : settings.customTtsApiKey || ''
@@ -3363,7 +3365,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             payload.customTtsVoice !== undefined ? payload.customTtsVoice : settings.customTtsVoice || ''
           ).trim();
           const mappedVoice =
-            configuredVoice || (voice === 'vi-VN-HoaiMyNeural' ? 'Ngọc Lan' : 'Bình');
+            rawVieNeuName || configuredVoice || (voice === 'vi-VN-HoaiMyNeural' ? 'Ngọc Huyền' : 'Hải Đăng');
 
           const cHeaders = { 'Content-Type': 'application/json' };
           if (customKey) {
@@ -3416,12 +3418,47 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 error: `Không kết nối được Custom TTS (${customUrl}): ${cErr?.message || 'timeout'}`
               };
             }
-            // Fall through to Gemini / Google TTS
+            // Fall through to Bridge Server / Gemini / Google TTS
           } finally {
             clearTimeout(cTimer);
           }
         } else if (payload.testOnly) {
           return { ok: false, error: 'URL Custom TTS phải bắt đầu bằng http:// hoặc https://' };
+        }
+
+        // 1b. Render / Local Bridge Server VieNeu GPU Proxy (passes Bearer token for VIENEU_REQUIRE_AUTH=true)
+        if (isVieNeuPrefixed) {
+          const memberCtx = await getActiveMemberContext(settings);
+          const vHeaders = { 'Content-Type': 'application/json' };
+          if (memberCtx.token) {
+            vHeaders.Authorization = `Bearer ${memberCtx.token}`;
+          }
+          const vController = new AbortController();
+          const vTimer = setTimeout(() => vController.abort(), 22000);
+          try {
+            const vResp = await fetch(`${apiBase}/api/tts/speak`, {
+              method: 'POST',
+              headers: vHeaders,
+              body: JSON.stringify({ text: text.slice(0, 1550), voice, rate: 1.0, pitch }),
+              signal: vController.signal
+            });
+            if (vResp.ok) {
+              const ct = (vResp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+              const buf = await vResp.arrayBuffer();
+              if (buf.byteLength > 128) {
+                const mime = ct.startsWith('audio/') ? ct : 'audio/mpeg';
+                const eng = vResp.headers.get('x-tts-engine') || 'vieneu-gpu';
+                return {
+                  ok: true,
+                  data: { audioDataUrl: toBase64Audio(buf, mime), voice, rate, baseRate: 1.0, engine: eng }
+                };
+              }
+            }
+          } catch {
+            // Fall through to Gemini / Google TTS
+          } finally {
+            clearTimeout(vTimer);
+          }
         }
 
         // 2. Official Gemini 2.5 Flash Expressive TTS (when user has Gemini API Key — genuine storytelling emotion, 0 403!)
