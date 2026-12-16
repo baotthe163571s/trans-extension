@@ -48,17 +48,118 @@
     });
   }
 
+  let elementCursors = new Map(); // Element -> last matched normalized char offset
+
   function clearHighlight() {
+    try {
+      window.CSS?.highlights?.delete('nl-tts-active');
+    } catch {
+      // ignore
+    }
     if (activeElement) {
       activeElement.classList.remove('nl-tts-speaking');
       activeElement = null;
     }
   }
 
-  function highlightElement(el) {
+  function findTextRangeInElement(el, needleText, minOffset = 0) {
+    if (!el || !el.isConnected || !needleText) return null;
+    const targetEl = el.querySelector?.('.nl-bilingual-trans') || el;
+    const needle = String(needleText)
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!needle) return null;
+
+    // Build normalized text map from all Text nodes inside targetEl
+    const walker = document.createTreeWalker(targetEl, NodeFilter.SHOW_TEXT);
+    let norm = '';
+    const map = []; // norm index -> { node, offset }
+    let prevSpace = true;
+    let node;
+    while ((node = walker.nextNode())) {
+      const raw = node.nodeValue || '';
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (/[\u200B-\u200D\uFEFF]/.test(ch)) continue;
+        const isWs = /\s|\u00A0/.test(ch);
+        if (isWs) {
+          if (!prevSpace) {
+            norm += ' ';
+            map.push({ node, offset: i });
+            prevSpace = true;
+          }
+        } else {
+          norm += ch;
+          map.push({ node, offset: i });
+          prevSpace = false;
+        }
+      }
+    }
+    if (!norm) return null;
+
+    const searchFrom = Math.max(0, Math.min(minOffset, norm.length));
+    let idx = norm.indexOf(needle, searchFrom);
+    if (idx === -1 && searchFrom > 0) {
+      idx = norm.indexOf(needle, 0);
+    }
+    if (idx === -1) {
+      // Try shorter prefix (first 36 chars) in case punctuation was slightly normalized
+      const shortNeedle = needle.slice(0, 36).trim();
+      if (shortNeedle.length >= 10) {
+        idx = norm.indexOf(shortNeedle, searchFrom);
+        if (idx === -1) idx = norm.indexOf(shortNeedle, 0);
+      }
+    }
+    if (idx === -1) return null;
+
+    const endIdx = Math.min(norm.length - 1, idx + needle.length - 1);
+    const startPos = map[idx];
+    const endPos = map[endIdx];
+    if (!startPos || !endPos) return null;
+
+    try {
+      const range = document.createRange();
+      range.setStart(startPos.node, startPos.offset);
+      range.setEnd(endPos.node, Math.min((endPos.node.nodeValue || '').length, endPos.offset + 1));
+      return { range, endOffset: endIdx + 1 };
+    } catch {
+      return null;
+    }
+  }
+
+  function highlightSentence(el, sentenceText) {
+    if (!el || !el.isConnected) return;
+    const canCssHighlight = Boolean(window.CSS?.highlights && typeof Highlight !== 'undefined');
+    if (canCssHighlight && sentenceText) {
+      const prevCursor = elementCursors.get(el) || 0;
+      const found = findTextRangeInElement(el, sentenceText, prevCursor);
+      if (found?.range) {
+        if (activeElement) {
+          activeElement.classList.remove('nl-tts-speaking');
+          activeElement = null;
+        }
+        elementCursors.set(el, found.endOffset);
+        try {
+          window.CSS.highlights.set('nl-tts-active', new Highlight(found.range));
+          const rect = found.range.getBoundingClientRect();
+          if (rect && rect.height > 0 && (rect.top < 75 || rect.bottom > window.innerHeight * 0.72)) {
+            window.scrollBy({
+              top: rect.top - window.innerHeight * 0.38,
+              behavior: 'smooth'
+            });
+          }
+          return;
+        } catch {
+          // fall through to element highlight
+        }
+      }
+    }
+
+    // Fallback: highlight whole paragraph element
     if (el === activeElement) return;
     clearHighlight();
-    if (!el || !el.isConnected) return;
     activeElement = el;
     el.classList.add('nl-tts-speaking');
     try {
@@ -66,6 +167,21 @@
     } catch {
       // ignore
     }
+  }
+
+  function findActiveSubIndex(subSentences, progress) {
+    if (!Array.isArray(subSentences) || subSentences.length <= 1) return 0;
+    const clamped = Math.max(0, Math.min(1, Number(progress) || 0));
+    const weights = subSentences.map((s) => Math.max(1, String(s?.text || '').length));
+    const total = weights.reduce((a, b) => a + b, 0);
+    if (total <= 0) return 0;
+    const target = clamped * total;
+    let acc = 0;
+    for (let i = 0; i < weights.length; i++) {
+      acc += weights[i];
+      if (target <= acc) return i;
+    }
+    return weights.length - 1;
   }
 
   function computePauseMs(text, isParagraphEnd) {
@@ -144,22 +260,26 @@
     const result = [];
     let pendingText = '';
     let pendingElement = null;
+    let pendingSubs = [];
 
     const flushPending = (pauseMs = 240) => {
       if (!pendingText.trim()) return;
       result.push({
         element: pendingElement,
         text: pendingText.trim(),
+        subSentences: pendingSubs.slice(),
         pauseAfterMs: pauseMs
       });
       pendingText = '';
       pendingElement = null;
+      pendingSubs = [];
     };
 
     for (const item of paragraphItems) {
       if (!item || (!item.element && !item.text)) continue;
       const raw = extractParagraphText(item.element, item.text);
-      const sentences = splitTextIntoSentences(raw, maxChars);
+      // Always split into individual readable sentences (~150 chars max) for accurate live tracking
+      const sentences = splitTextIntoSentences(raw, maxChars >= 350 ? 150 : maxChars);
       for (let i = 0; i < sentences.length; i++) {
         const s = sentences[i];
         // Fast-Start Chunk 0: keep the very first chunk short (~140 chars) so playback begins 3x-4x faster!
@@ -170,6 +290,7 @@
           }
           if (!pendingElement) pendingElement = item.element || null;
           pendingText = pendingText ? `${pendingText} ${s.text}` : s.text;
+          pendingSubs.push({ element: item.element || null, text: s.text });
           // Flush chunk 0 immediately once it reaches a full first sentence (>= 45 chars)
           if (result.length === 0 && pendingText.length >= 45) {
             flushPending(100);
@@ -179,6 +300,7 @@
           result.push({
             element: item.element || null,
             text: s.text,
+            subSentences: [{ element: item.element || null, text: s.text }],
             pauseAfterMs: isLastInNode ? Math.max(s.pauseAfterMs, 240) : s.pauseAfterMs
           });
         }
@@ -311,13 +433,32 @@
     });
   }
 
-  function playDataUrlAudio(dataUrl, engine, token) {
+  function playDataUrlAudio(dataUrl, engine, token, chunk = null) {
     return new Promise((resolve) => {
       try {
         const audio = new Audio(dataUrl);
         audio.playbackRate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
         audio.volume = Math.max(0, Math.min(1, (Number(voiceVolume) || 0) / 100));
         currentAudio = audio;
+
+        const subs = Array.isArray(chunk?.subSentences) && chunk.subSentences.length > 0
+          ? chunk.subSentences
+          : [{ element: chunk?.element || null, text: chunk?.text || '' }];
+        let lastSubIdx = 0;
+        if (subs[0]) {
+          highlightSentence(subs[0].element, subs[0].text);
+        }
+
+        audio.ontimeupdate = () => {
+          if (token !== playToken || subs.length <= 1) return;
+          if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+          const nextIdx = findActiveSubIndex(subs, audio.currentTime / audio.duration);
+          if (nextIdx !== lastSubIdx && subs[nextIdx]) {
+            lastSubIdx = nextIdx;
+            highlightSentence(subs[nextIdx].element, subs[nextIdx].text);
+          }
+        };
+
         audio.onended = () => {
           if (currentAudio === audio) currentAudio = null;
           resolve(token === playToken);
@@ -342,6 +483,7 @@
   async function playFromIndex(startIdx) {
     const token = ++playToken;
     stopAudioOnly();
+    elementCursors.clear();
     playing = true;
     paused = false;
     voiceDirty = false;
@@ -356,7 +498,8 @@
         continue;
       }
 
-      highlightElement(chunk.element);
+      const firstSub = chunk.subSentences?.[0] || { element: chunk.element, text: chunk.text };
+      highlightSentence(firstSub.element, firstSub.text);
       loading = true;
       emitState();
 
@@ -369,7 +512,7 @@
         if (currentIndex + 1 < queue.length) getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
         if (currentIndex + 2 < queue.length) getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
         if (res?.audioDataUrl) {
-          ok = await playDataUrlAudio(res.audioDataUrl, res.engine, token);
+          ok = await playDataUrlAudio(res.audioDataUrl, res.engine, token, chunk);
         }
       }
 

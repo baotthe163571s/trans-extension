@@ -14,7 +14,11 @@ import {
 } from '../server/src/tts-edge.js';
 import { createAppServer } from '../server/src/app.js';
 import { createInMemoryRepo } from './helpers/in-memory-repo.js';
-import { pcm16Base64ToWavDataUrl, splitTextIntoTtsSentences } from '../src/shared/tts-utils.js';
+import {
+  findActiveSubSentenceIndex,
+  pcm16Base64ToWavDataUrl,
+  splitTextIntoTtsSentences
+} from '../src/shared/tts-utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -122,6 +126,19 @@ test('Regression: tts-player adjusts playbackRate live without restarting and ap
   assert.match(playerSrc, /if\s*\(\s*voiceDirty\s*\)/);
   assert.match(playerSrc, /NovelLensTtsBgm\?\.start\(\)/);
   assert.match(playerSrc, /NovelLensTtsBgm\?\.stop\(\)/);
+});
+
+test('findActiveSubSentenceIndex maps audio progress accurately across sentences', () => {
+  const subs = ['Câu một ngắn.', 'Câu thứ hai dài hơn rất nhiều để chiếm tỷ trọng lớn hơn.', 'Câu cuối.'];
+  assert.equal(findActiveSubSentenceIndex(subs, 0.0), 0);
+  assert.equal(findActiveSubSentenceIndex(subs, 0.1), 0);
+  assert.equal(findActiveSubSentenceIndex(subs, 0.5), 1);
+  assert.equal(findActiveSubSentenceIndex(subs, 0.95), 2);
+  assert.equal(findActiveSubSentenceIndex(subs, 1.0), 2);
+
+  const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
+  assert.match(playerSrc, /CSS\.highlights\.set\('nl-tts-active'/);
+  assert.match(playerSrc, /audio\.ontimeupdate\s*=/);
 });
 
 test('tts-bgm.js loads before tts-player.js and exposes review-chill, cinematic, and ancient themes', () => {

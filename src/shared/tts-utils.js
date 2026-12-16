@@ -122,3 +122,22 @@ export function pcm16Base64ToWavDataUrl(pcmBase64, sampleRate = 24000, numChanne
   }
   return `data:audio/wav;base64,${btoa(outBin)}`;
 }
+
+/**
+ * Maps audio playback progress (0..1) to the active sub-sentence index inside a multi-sentence TTS block,
+ * weighted by spoken character length so the visual highlight follows each sentence smoothly.
+ */
+export function findActiveSubSentenceIndex(subSentences = [], progress = 0) {
+  if (!Array.isArray(subSentences) || subSentences.length <= 1) return 0;
+  const clamped = Math.max(0, Math.min(1, Number(progress) || 0));
+  const weights = subSentences.map((s) => Math.max(1, String(s || '').trim().length));
+  const total = weights.reduce((a, b) => a + b, 0);
+  if (total <= 0) return 0;
+  const target = clamped * total;
+  let acc = 0;
+  for (let i = 0; i < weights.length; i++) {
+    acc += weights[i];
+    if (target <= acc) return i;
+  }
+  return weights.length - 1;
+}

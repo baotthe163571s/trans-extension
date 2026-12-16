@@ -58,7 +58,13 @@
   pointer-events: none;
 }
 
-/* NovelLens AI — TTS active paragraph highlight */
+/* NovelLens AI — TTS active sentence highlight (zero DOM mutation via CSS Custom Highlight API) */
+::highlight(nl-tts-active) {
+  background-color: rgba(245, 158, 11, 0.32);
+  color: inherit;
+}
+
+/* Fallback paragraph highlight when CSS.highlights is unavailable */
 .nl-tts-speaking {
   background: rgba(245, 158, 11, 0.14) !important;
   border-left: 3px solid #f59e0b !important;
