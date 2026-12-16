@@ -556,7 +556,7 @@
       return { playing, paused, loading, index: currentIndex, total: queue.length, voice, rate, voiceVolume, engineUsed };
     },
 
-    setVoiceVolume(nextVol) {
+    setVoiceVolume(nextVol, { silent = false } = {}) {
       const num = Number(nextVol);
       voiceVolume = Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : 100;
       if (currentAudio) {
@@ -566,7 +566,9 @@
           // ignore
         }
       }
-      emitState();
+      if (!silent) {
+        emitState();
+      }
     },
 
     setVoice(nextVoice) {

@@ -1119,7 +1119,7 @@
     onTtsVoiceChange: (v) => window.NovelLensTtsPlayer?.setVoice(v),
     onTtsRateChange: (r) => window.NovelLensTtsPlayer?.setRate(r),
     onTtsVoiceVolumeChange: (nextVol, persist = false) => {
-      window.NovelLensTtsPlayer?.setVoiceVolume(nextVol);
+      window.NovelLensTtsPlayer?.setVoiceVolume(nextVol, { silent: !persist });
       if (persist) {
         sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsVoiceVolume: nextVol }).catch(() => {});
       }
