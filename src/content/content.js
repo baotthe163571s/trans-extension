@@ -57,6 +57,158 @@
   let lastTranslationSource = ''; // '' | 'db' | 'cache' | 'ai'
   let lastUltraWasPartial = false;
   let challengeWatchTimer = null;
+  let ttsPickActive = false;
+  let ttsPickHoveredEl = null;
+  let ttsPickCleanup = null;
+
+  function stopTtsPickMode() {
+    if (!ttsPickActive) return;
+    ttsPickActive = false;
+    if (ttsPickHoveredEl) {
+      ttsPickHoveredEl.style.outline = '';
+      ttsPickHoveredEl.style.outlineOffset = '';
+      ttsPickHoveredEl.style.cursor = '';
+      ttsPickHoveredEl = null;
+    }
+    if (typeof ttsPickCleanup === 'function') {
+      ttsPickCleanup();
+      ttsPickCleanup = null;
+    }
+    Toolbar.update({ ttsPicking: false });
+  }
+
+  function extractTextHintAtPoint(clientX, clientY, fallbackEl) {
+    try {
+      const sel = window.getSelection?.()?.toString?.().trim();
+      if (sel && sel.length >= 6) return sel.slice(0, 90);
+    } catch {
+      // ignore
+    }
+    try {
+      let node = null;
+      let offset = 0;
+      if (typeof document.caretPositionFromPoint === 'function') {
+        const pos = document.caretPositionFromPoint(clientX, clientY);
+        node = pos?.offsetNode || null;
+        offset = pos?.offset || 0;
+      } else if (typeof document.caretRangeFromPoint === 'function') {
+        const range = document.caretRangeFromPoint(clientX, clientY);
+        node = range?.startContainer || null;
+        offset = range?.startOffset || 0;
+      }
+      if (node && node.nodeType === Node.TEXT_NODE && node.nodeValue) {
+        const val = node.nodeValue;
+        // Back up to start of current sentence/line so we match the full clicked sentence cleanly
+        let start = Math.max(0, offset - 1);
+        while (start > 0 && !/[.!?\n。！？]/.test(val[start - 1]) && offset - start < 40) {
+          start--;
+        }
+        const snippet = val.slice(start, start + 110).replace(/\s+/g, ' ').trim();
+        if (snippet.length >= 6) return snippet;
+      }
+    } catch {
+      // ignore
+    }
+    return String(fallbackEl?.innerText || fallbackEl?.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 90);
+  }
+
+  function toggleTtsPickMode() {
+    if (ttsPickActive) {
+      stopTtsPickMode();
+      Toolbar.update({ progressText: '' });
+      return;
+    }
+    ttsPickActive = true;
+    Toolbar.update({
+      ttsPicking: true,
+      progressText: '🎯 Bấm vào đoạn hoặc câu bất kỳ trên trang để bắt đầu đọc (Esc để hủy)...',
+      errorText: ''
+    });
+
+    const isToolbarEvent = (e) => {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      return path.some((n) => n?.id === 'novellens-toolbar-host' || n?.id === 'novellens-floating-host');
+    };
+
+    const onMove = (e) => {
+      if (!ttsPickActive || isToolbarEvent(e)) return;
+      const el = e.target instanceof Element ? e.target : null;
+      if (!el || el === ttsPickHoveredEl) return;
+      if (ttsPickHoveredEl) {
+        ttsPickHoveredEl.style.outline = '';
+        ttsPickHoveredEl.style.outlineOffset = '';
+        ttsPickHoveredEl.style.cursor = '';
+      }
+      ttsPickHoveredEl = el;
+      ttsPickHoveredEl.style.outline = '2px dashed #f59e0b';
+      ttsPickHoveredEl.style.outlineOffset = '2px';
+      ttsPickHoveredEl.style.cursor = 'pointer';
+    };
+
+    const onClick = (e) => {
+      if (!ttsPickActive) return;
+      if (isToolbarEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const clickedEl = e.target instanceof Element ? e.target : null;
+      const textHint = extractTextHintAtPoint(e.clientX, e.clientY, clickedEl);
+      stopTtsPickMode();
+
+      const player = window.NovelLensTtsPlayer;
+      if (!player) return;
+      const extracted = Extractor.extractParagraphNodes(customContainer);
+      if (detectSecurityChallengeOnPage(extracted.items)) {
+        handleSecurityChallengeDetected();
+        return;
+      }
+      if (!extracted.items || extracted.items.length === 0) {
+        Toolbar.update({ status: 'error', errorText: 'Không tìm thấy nội dung chương để đọc. Hãy bấm "Chọn vùng"!' });
+        return;
+      }
+      const currentVoice = player.getState().voice || '';
+      const preferLongChunks = Boolean(
+        currentVoice.startsWith('vieneu:') ||
+          currentVoice === 'custom' ||
+          cachedState?.settings?.customTtsUrl ||
+          cachedState?.settings?.apiKey
+      );
+      const res = player.startFromTarget(
+        extracted.items,
+        { element: clickedEl, textHint },
+        { preferLongChunks }
+      );
+      if (res?.matched) {
+        Toolbar.update({
+          progressText: `🎯 Bắt đầu đọc từ đoạn ${res.index + 1}/${res.total}`,
+          errorText: ''
+        });
+      } else {
+        Toolbar.update({
+          status: 'error',
+          errorText: 'Đoạn bạn chọn nằm ngoài nội dung chương. Hãy bấm trực tiếp vào một câu trong truyện!'
+        });
+      }
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        stopTtsPickMode();
+        Toolbar.update({ progressText: '' });
+      }
+    };
+
+    document.addEventListener('mousemove', onMove, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    ttsPickCleanup = () => {
+      document.removeEventListener('mousemove', onMove, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }
 
   const SECURITY_CHALLENGE_MESSAGE =
     '🛡️ Trang web đang yêu cầu xác minh bảo mật (không phải bot). Hãy hoàn tất xác minh trên trang — tiện ích sẽ tự tiếp tục khi nội dung chương xuất hiện!';
@@ -1243,6 +1395,7 @@
       // Pass null for startIdx so player automatically resumes from the stopped chunk (or 0 if new/finished)
       player.start(extracted.items, null, { preferLongChunks });
     },
+    onTtsPickStart: () => toggleTtsPickMode(),
     onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
     onTtsNext: () => window.NovelLensTtsPlayer?.next(),
     onTtsStop: () => window.NovelLensTtsPlayer?.stop(),
@@ -1390,6 +1543,7 @@
       lastTranslationSource = '';
       customContainer = null;
       stopChallengeWatch();
+      stopTtsPickMode();
       ReadingTracker?.stop();
       window.NovelLensTtsPlayer?.stop({ resetPosition: true });
       Toolbar.update({ resumeInfo: null });

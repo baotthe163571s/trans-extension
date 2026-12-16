@@ -155,3 +155,18 @@ test('tts-bgm.js loads before tts-player.js and exposes review-chill, cinematic,
   assert.match(bgmSrc, /ancient/);
   assert.match(bgmSrc, /createDynamicsCompressor/);
 });
+
+test('Regression: tts-player supports stop-position persistence and startFromTarget click-to-read picker', () => {
+  const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
+  assert.match(playerSrc, /function saveChapterPosition\(/);
+  assert.match(playerSrc, /function findChunkIndexForTarget\(/);
+  assert.match(playerSrc, /startFromTarget\(/);
+
+  const contentSrc = fs.readFileSync(path.join(ROOT, 'src/content/content.js'), 'utf8');
+  assert.match(contentSrc, /function toggleTtsPickMode\(/);
+  assert.match(contentSrc, /player\.startFromTarget\(/);
+
+  const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
+  assert.match(toolbarSrc, /onTtsPickStart/);
+  assert.match(toolbarSrc, /Đọc tiếp/);
+});

@@ -363,6 +363,64 @@
     return result;
   }
 
+  function normMatchText(s) {
+    return String(s || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function elementMatchesTarget(el, targetEl) {
+    if (!el || !targetEl) return false;
+    if (el === targetEl) return true;
+    try {
+      return Boolean(el.contains?.(targetEl) || targetEl.contains?.(el));
+    } catch {
+      return false;
+    }
+  }
+
+  function findChunkIndexForTarget(chunks, targetEl, textHint = '') {
+    if (!Array.isArray(chunks) || chunks.length === 0) return -1;
+    const normHint = normMatchText(textHint);
+    const longNeedle = normHint.slice(0, 72);
+    const midNeedle = normHint.slice(0, 34);
+    const shortNeedle = normHint.slice(0, 18);
+
+    const chunkMatchesEl = (ch) =>
+      elementMatchesTarget(ch.element, targetEl) ||
+      Boolean(ch.subSentences?.some((s) => elementMatchesTarget(s.element, targetEl)));
+
+    const chunkMatchesText = (ch, needle) => {
+      if (!needle || needle.length < 6) return false;
+      return normMatchText(ch.text).includes(needle);
+    };
+
+    // 1. Best match: same DOM element AND contains the clicked sentence text
+    if (targetEl && longNeedle.length >= 6) {
+      for (const needle of [longNeedle, midNeedle, shortNeedle]) {
+        const idx = chunks.findIndex((ch) => chunkMatchesEl(ch) && chunkMatchesText(ch, needle));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 2. Text match anywhere in chapter (crucial for 1-node chapters like novellunar.com)
+    if (longNeedle.length >= 6) {
+      for (const needle of [longNeedle, midNeedle, shortNeedle]) {
+        const idx = chunks.findIndex((ch) => chunkMatchesText(ch, needle));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 3. Fallback: element match only
+    if (targetEl) {
+      const idx = chunks.findIndex((ch) => chunkMatchesEl(ch));
+      if (idx >= 0) return idx;
+    }
+
+    return -1;
+  }
+
   function stopAudioOnly() {
     if (currentAudio) {
       try {
@@ -720,6 +778,23 @@
       lastChunkUrl = urlNow;
       playFromIndex(effectiveIdx);
       return true;
+    },
+
+    startFromTarget(paragraphItems = [], { element = null, textHint = '' } = {}, { preferLongChunks = false } = {}) {
+      const urlNow = window.location.href;
+      const nextQueue = buildSentenceQueue(paragraphItems, { maxChars: preferLongChunks ? 480 : 185 });
+      if (nextQueue.length === 0) {
+        return { ok: false, matched: false };
+      }
+      const matchedIdx = findChunkIndexForTarget(nextQueue, element, textHint);
+      if (matchedIdx < 0) {
+        return { ok: false, matched: false };
+      }
+      queue = nextQueue;
+      prefetchCache.clear();
+      lastChunkUrl = urlNow;
+      playFromIndex(matchedIdx);
+      return { ok: true, matched: true, index: matchedIdx, total: queue.length };
     },
 
     togglePause() {

@@ -18,6 +18,7 @@
     errorText: '',
     resumeInfo: null, // Phase 2 Member-only: { lastPageIndex, storyType } | null
     showTtsPanel: false,
+    ttsPicking: false,
     customTts: { enabled: false, voice: '' },
     bgm: { theme: 'off', volume: 18, customUrl: '' },
     tts: { playing: false, paused: false, loading: false, index: 0, total: 0, voice: 'vieneu:Ngọc Huyền', rate: 1.15, voiceVolume: 100, engineUsed: 'vieneu-gpu' }
@@ -479,6 +480,15 @@
           : '⏸ Tạm dừng';
       playBtn.addEventListener('click', () => callbacks.onTtsTogglePlay?.());
 
+      const pickTtsBtn = document.createElement('button');
+      pickTtsBtn.className = `nl-btn${state.ttsPicking ? ' active' : ''}`;
+      pickTtsBtn.style.flex = '0 0 auto';
+      pickTtsBtn.textContent = '🎯';
+      pickTtsBtn.title = state.ttsPicking
+        ? 'Đang chọn đoạn đọc — bấm vào câu bất kỳ trên trang (hoặc Esc để hủy)'
+        : 'Chọn đoạn/câu trên trang để bắt đầu đọc từ đó';
+      pickTtsBtn.addEventListener('click', () => callbacks.onTtsPickStart?.());
+
       const prevBtn = document.createElement('button');
       prevBtn.className = 'nl-btn';
       prevBtn.style.flex = '0 0 auto';
@@ -504,7 +514,7 @@
           : 'Dừng đọc';
       stopBtn.addEventListener('click', () => callbacks.onTtsStop?.());
 
-      ctrlRow.append(playBtn, prevBtn, nextBtn, stopBtn);
+      ctrlRow.append(playBtn, pickTtsBtn, prevBtn, nextBtn, stopBtn);
 
       const optRow = document.createElement('div');
       optRow.className = 'nl-btn-row';
