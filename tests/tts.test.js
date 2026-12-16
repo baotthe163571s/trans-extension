@@ -116,6 +116,8 @@ test('splitTextIntoTtsSentences breaks long single-node chapters into natural se
 test('Regression: tts-player adjusts playbackRate live without restarting and applies paused voice changes on resume', () => {
   const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
   assert.match(playerSrc, /currentAudio\.playbackRate\s*=\s*rate/);
+  assert.match(playerSrc, /currentAudio\.volume\s*=\s*voiceVolume\s*\/\s*100/);
+  assert.match(playerSrc, /firstChunkMaxChars\s*=\s*140/);
   assert.match(playerSrc, /voiceDirty\s*=\s*true/);
   assert.match(playerSrc, /if\s*\(\s*voiceDirty\s*\)/);
   assert.match(playerSrc, /NovelLensTtsBgm\?\.start\(\)/);

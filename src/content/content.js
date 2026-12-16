@@ -182,6 +182,9 @@
         const hasCustomTts = Boolean(settings.customTtsUrl && settings.customTtsUrl.trim());
         const player = window.NovelLensTtsPlayer;
         const bgm = window.NovelLensTtsBgm;
+        if (player && settings.ttsVoiceVolume !== undefined) {
+          player.setVoiceVolume(settings.ttsVoiceVolume);
+        }
         bgm?.configure({
           theme: settings.ttsBgmTheme || 'off',
           volume: settings.ttsBgmVolume ?? 18,
@@ -1115,6 +1118,12 @@
     onTtsStop: () => window.NovelLensTtsPlayer?.stop(),
     onTtsVoiceChange: (v) => window.NovelLensTtsPlayer?.setVoice(v),
     onTtsRateChange: (r) => window.NovelLensTtsPlayer?.setRate(r),
+    onTtsVoiceVolumeChange: (nextVol, persist = false) => {
+      window.NovelLensTtsPlayer?.setVoiceVolume(nextVol);
+      if (persist) {
+        sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsVoiceVolume: nextVol }).catch(() => {});
+      }
+    },
     onTtsBgmThemeChange: (nextTheme) => {
       const playerState = window.NovelLensTtsPlayer?.getState();
       const shouldPlay = Boolean(playerState?.playing && !playerState?.paused);

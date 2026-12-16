@@ -20,7 +20,7 @@
     showTtsPanel: false,
     customTts: { enabled: false, voice: '' },
     bgm: { theme: 'off', volume: 18, customUrl: '' },
-    tts: { playing: false, paused: false, index: 0, total: 0, voice: 'vi-VN-NamMinhNeural', rate: 1.15, engineUsed: 'edge' }
+    tts: { playing: false, paused: false, loading: false, index: 0, total: 0, voice: 'vi-VN-NamMinhNeural', rate: 1.15, voiceVolume: 100, engineUsed: 'edge' }
   };
 
   const TOOLBAR_CSS = `
@@ -584,6 +584,37 @@
 
       optRow.append(voiceSel, rateSel);
 
+      // Voice Volume Slider Row
+      const voiceVolRow = document.createElement('div');
+      voiceVolRow.className = 'nl-btn-row';
+      voiceVolRow.style.alignItems = 'center';
+
+      const voiceVolTitle = document.createElement('span');
+      voiceVolTitle.style.cssText = 'font-size:11px;color:#d6cbb8;white-space:nowrap;';
+      voiceVolTitle.textContent = '🔊 Giọng đọc';
+
+      const voiceVolSlider = document.createElement('input');
+      voiceVolSlider.type = 'range';
+      voiceVolSlider.min = '0';
+      voiceVolSlider.max = '100';
+      voiceVolSlider.value = String(state.tts?.voiceVolume ?? 100);
+      voiceVolSlider.title = 'Âm lượng giọng đọc';
+      voiceVolSlider.style.cssText = 'flex:1;accent-color:#f59e0b;cursor:pointer;';
+
+      const voiceVolLabel = document.createElement('span');
+      voiceVolLabel.style.cssText = 'font-size:10px;color:#d6cbb8;width:30px;text-align:right;';
+      voiceVolLabel.textContent = `${state.tts?.voiceVolume ?? 100}%`;
+
+      voiceVolSlider.addEventListener('input', () => {
+        voiceVolLabel.textContent = `${voiceVolSlider.value}%`;
+        callbacks.onTtsVoiceVolumeChange?.(Number(voiceVolSlider.value), false);
+      });
+      voiceVolSlider.addEventListener('change', () => {
+        callbacks.onTtsVoiceVolumeChange?.(Number(voiceVolSlider.value), true);
+      });
+
+      voiceVolRow.append(voiceVolTitle, voiceVolSlider, voiceVolLabel);
+
       // Compact Background Theme Music row
       const bgmRow = document.createElement('div');
       bgmRow.className = 'nl-btn-row';
@@ -630,7 +661,7 @@
       });
 
       bgmRow.append(bgmSel, bgmVol, bgmVolLabel);
-      ttsBox.append(ctrlRow, optRow, bgmRow);
+      ttsBox.append(ctrlRow, optRow, voiceVolRow, bgmRow);
 
       if (ttsActive && state.tts.total > 0) {
         const info = document.createElement('div');
@@ -647,7 +678,9 @@
                   : state.tts.engineUsed === 'edge'
                     ? 'Edge Neural'
                     : 'Trình duyệt';
-        info.textContent = `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} câu ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
+        info.textContent = state.tts.loading
+          ? `⏳ Đang tạo giọng đọc đoạn ${state.tts.index + 1}/${state.tts.total}...`
+          : `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} đoạn ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
         ttsBox.appendChild(info);
 
         if (state.tts.engineUsed === 'browser' && state.tts.voice !== 'browser') {

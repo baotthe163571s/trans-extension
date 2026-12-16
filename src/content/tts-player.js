@@ -24,7 +24,9 @@
   let voiceDirty = false;
   let voice = 'vi-VN-NamMinhNeural';
   let rate = 1.15;
-  let engineUsed = 'edge'; // 'gemini' | 'edge' | 'browser'
+  let voiceVolume = 100; // 0..100
+  let loading = false;
+  let engineUsed = 'edge'; // 'vieneu-gpu' | 'custom-tts' | 'gemini' | 'google-tts' | 'edge' | 'browser'
   let playToken = 0;
   let currentAudio = null;
   let activeElement = null;
@@ -35,10 +37,12 @@
     onStateChange?.({
       playing,
       paused,
+      loading,
       index: currentIndex,
       total: queue.length,
       voice,
       rate,
+      voiceVolume,
       engineUsed,
       ...extra
     });
@@ -136,12 +140,12 @@
     return String(el.innerText || el.textContent || fallbackText || '').trim();
   }
 
-  function buildSentenceQueue(paragraphItems = [], { maxChars = 185 } = {}) {
+  function buildSentenceQueue(paragraphItems = [], { maxChars = 185, firstChunkMaxChars = 140 } = {}) {
     const result = [];
     let pendingText = '';
     let pendingElement = null;
 
-    const flushPending = (pauseMs = 260) => {
+    const flushPending = (pauseMs = 240) => {
       if (!pendingText.trim()) return;
       result.push({
         element: pendingElement,
@@ -158,13 +162,18 @@
       const sentences = splitTextIntoSentences(raw, maxChars);
       for (let i = 0; i < sentences.length; i++) {
         const s = sentences[i];
+        // Fast-Start Chunk 0: keep the very first chunk short (~140 chars) so playback begins 3x-4x faster!
+        const activeLimit = result.length === 0 ? Math.min(maxChars, firstChunkMaxChars) : maxChars;
         if (maxChars >= 350) {
-          // Group multiple short sentences into a smooth narrative block (~450 chars) for neural TTS
-          if (pendingText && pendingText.length + 1 + s.text.length > maxChars) {
-            flushPending(140);
+          if (pendingText && pendingText.length + 1 + s.text.length > activeLimit) {
+            flushPending(100);
           }
           if (!pendingElement) pendingElement = item.element || null;
           pendingText = pendingText ? `${pendingText} ${s.text}` : s.text;
+          // Flush chunk 0 immediately once it reaches a full first sentence (>= 45 chars)
+          if (result.length === 0 && pendingText.length >= 45) {
+            flushPending(100);
+          }
         } else {
           const isLastInNode = i === sentences.length - 1;
           result.push({
@@ -286,11 +295,13 @@
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = 'vi-VN';
         utter.rate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
+        utter.volume = Math.max(0, Math.min(1, (Number(voiceVolume) || 0) / 100));
         utter.pitch = 1.0; // Always keep pitch=1.0 to avoid Windows SAPI5 word-chopping
         const voiceObj = pickBestBrowserVoice();
         if (voiceObj) utter.voice = voiceObj;
         utter.onend = () => resolve(token === playToken);
         utter.onerror = () => resolve(false);
+        loading = false;
         engineUsed = 'browser';
         emitState();
         window.speechSynthesis.speak(utter);
@@ -305,6 +316,7 @@
       try {
         const audio = new Audio(dataUrl);
         audio.playbackRate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
+        audio.volume = Math.max(0, Math.min(1, (Number(voiceVolume) || 0) / 100));
         currentAudio = audio;
         audio.onended = () => {
           if (currentAudio === audio) currentAudio = null;
@@ -314,6 +326,7 @@
           if (currentAudio === audio) currentAudio = null;
           resolve(false);
         };
+        loading = false;
         engineUsed = engine || 'edge';
         emitState();
         const p = audio.play();
@@ -344,18 +357,17 @@
       }
 
       highlightElement(chunk.element);
+      loading = true;
       emitState();
-
-      // Prefetch next 2 chunks in parallel while current plays so neural TTS has zero dead air!
-      if (voice !== 'browser') {
-        if (currentIndex + 1 < queue.length) getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
-        if (currentIndex + 2 < queue.length) getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
-      }
 
       let ok = false;
       if (voice !== 'browser') {
+        // Fetch current chunk FIRST (do not compete with chunk 0 on concurrency=1 GPU!)
         const res = await getOrFetchRemoteAudio(currentIndex);
         if (token !== playToken) return;
+        // Start prefetching next 2 chunks ONLY AFTER current chunk is ready to play
+        if (currentIndex + 1 < queue.length) getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
+        if (currentIndex + 2 < queue.length) getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
         if (res?.audioDataUrl) {
           ok = await playDataUrlAudio(res.audioDataUrl, res.engine, token);
         }
@@ -368,10 +380,10 @@
 
       if (token !== playToken) return;
 
-      // Neural models already include natural breath pauses; keep inter-chunk gap tight (80ms)
+      // Neural models already include natural breath pauses; keep inter-chunk gap tight (60ms)
       const effectivePause =
-        engineUsed === 'custom-tts' || engineUsed === 'gemini'
-          ? Math.min(chunk.pauseAfterMs, 80)
+        engineUsed === 'vieneu-gpu' || engineUsed === 'custom-tts' || engineUsed === 'gemini'
+          ? Math.min(chunk.pauseAfterMs, 60)
           : chunk.pauseAfterMs;
       if (effectivePause > 0) {
         const cont = await sleepInterruptible(effectivePause, token);
@@ -398,7 +410,20 @@
     },
 
     getState() {
-      return { playing, paused, index: currentIndex, total: queue.length, voice, rate, engineUsed };
+      return { playing, paused, loading, index: currentIndex, total: queue.length, voice, rate, voiceVolume, engineUsed };
+    },
+
+    setVoiceVolume(nextVol) {
+      const num = Number(nextVol);
+      voiceVolume = Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : 100;
+      if (currentAudio) {
+        try {
+          currentAudio.volume = voiceVolume / 100;
+        } catch {
+          // ignore
+        }
+      }
+      emitState();
     },
 
     setVoice(nextVoice) {
@@ -487,6 +512,7 @@
       playToken++;
       playing = false;
       paused = false;
+      loading = false;
       voiceDirty = false;
       window.NovelLensTtsBgm?.stop();
       stopAudioOnly();

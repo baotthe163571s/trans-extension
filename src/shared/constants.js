@@ -139,6 +139,7 @@ export const DEFAULT_SETTINGS = {
   customTtsModel: 'vieneu-tts',
   ttsBgmTheme: 'off', // 'off' | 'review-chill' | 'cinematic' | 'ancient' | 'custom'
   ttsBgmVolume: 18,
+  ttsVoiceVolume: 100,
   ttsCustomBgmUrl: ''
 };
 
