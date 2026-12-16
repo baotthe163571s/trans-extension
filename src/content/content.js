@@ -308,9 +308,7 @@
           volume: settings.ttsBgmVolume ?? 18,
           customUrl: settings.ttsCustomBgmUrl || ''
         });
-        if (hasCustomTts && player && !player.getState().playing && player.getState().voice === 'vieneu:Ngọc Huyền') {
-          player.setVoice('custom');
-        } else if (!hasCustomTts && player && player.getState().voice === 'custom') {
+        if (!hasCustomTts && player && player.getState().voice === 'custom') {
           player.setVoice('vieneu:Ngọc Huyền');
         }
         Toolbar.update({
@@ -1276,7 +1274,13 @@
   });
   refreshStateAndToolbar();
   window.NovelLensTtsPlayer?.setStateListener((ttsState) => {
-    Toolbar.update({ tts: ttsState });
+    const patch = { tts: ttsState };
+    if (ttsState?.errorText) {
+      patch.status = 'error';
+      patch.errorText = ttsState.errorText;
+      patch.expand = true;
+    }
+    Toolbar.update(patch);
   });
 
   if (chrome?.storage?.onChanged) {

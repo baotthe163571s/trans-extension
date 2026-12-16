@@ -3349,9 +3349,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         // 1. Custom TTS Endpoint (VieNeu Cloud / Local OpenAI-compatible /v1/audio/speech)
         const isVieNeuPrefixed = /^vieneu:/i.test(voice);
+        const isVieNeuSelected = isVieNeuPrefixed || voice === 'custom';
         const rawVieNeuName = isVieNeuPrefixed ? voice.slice('vieneu:'.length).trim() : '';
         const customUrl = String(
           payload.customTtsUrl !== undefined ? payload.customTtsUrl : settings.customTtsUrl || ''
+        ).trim();
+        const configuredVoice = String(
+          payload.customTtsVoice !== undefined ? payload.customTtsVoice : settings.customTtsVoice || ''
         ).trim();
         const shouldUseCustomTts = Boolean(payload.testOnly || voice === 'custom' || (isVieNeuPrefixed && customUrl));
         if (shouldUseCustomTts && /^https?:\/\/.+/i.test(customUrl)) {
@@ -3361,9 +3365,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const customModel = String(
             payload.customTtsModel !== undefined ? payload.customTtsModel : settings.customTtsModel || 'vieneu-tts'
           ).trim() || 'vieneu-tts';
-          const configuredVoice = String(
-            payload.customTtsVoice !== undefined ? payload.customTtsVoice : settings.customTtsVoice || ''
-          ).trim();
           const mappedVoice =
             rawVieNeuName || configuredVoice || (voice === 'vi-VN-HoaiMyNeural' ? 'Ngọc Huyền' : 'Hải Đăng');
 
@@ -3372,76 +3373,90 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             cHeaders.Authorization = `Bearer ${customKey}`;
             cHeaders['X-API-Key'] = customKey;
           }
-          const cController = new AbortController();
-          const cTimer = setTimeout(() => cController.abort(), 25000);
-          try {
-            const cResp = await fetch(customUrl, {
-              method: 'POST',
-              headers: cHeaders,
-              body: JSON.stringify({
-                model: customModel,
-                input: text.slice(0, 1200),
-                voice: mappedVoice,
-                response_format: 'mp3',
-                speed: 1.0
-              }),
-              signal: cController.signal
-            });
-            if (cResp.ok) {
-              const ct = (cResp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
-              const buf = await cResp.arrayBuffer();
-              if (buf.byteLength > 128) {
-                const mime = ct.startsWith('audio/') ? ct : 'audio/mpeg';
+          const maxCustomAttempts = payload.testOnly ? 1 : 2;
+          for (let cAttempt = 0; cAttempt < maxCustomAttempts; cAttempt++) {
+            const cController = new AbortController();
+            const cTimer = setTimeout(() => cController.abort(), 30000);
+            try {
+              const cResp = await fetch(customUrl, {
+                method: 'POST',
+                headers: cHeaders,
+                body: JSON.stringify({
+                  model: customModel,
+                  input: text.slice(0, 1200),
+                  voice: mappedVoice,
+                  response_format: 'mp3',
+                  speed: 1.0
+                }),
+                signal: cController.signal
+              });
+              if (cResp.ok) {
+                const ct = (cResp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+                const buf = await cResp.arrayBuffer();
+                if (buf.byteLength > 128) {
+                  const mime = ct.startsWith('audio/') ? ct : 'audio/mpeg';
+                  return {
+                    ok: true,
+                    data: {
+                      audioDataUrl: toBase64Audio(buf, mime),
+                      voice: mappedVoice,
+                      rate,
+                      baseRate: 1.0,
+                      engine: 'custom-tts'
+                    }
+                  };
+                }
+              }
+              if (payload.testOnly) {
+                const errTxt = await cResp.text().catch(() => '');
                 return {
-                  ok: true,
-                  data: {
-                    audioDataUrl: toBase64Audio(buf, mime),
-                    voice: mappedVoice,
-                    rate,
-                    baseRate: 1.0,
-                    engine: 'custom-tts'
-                  }
+                  ok: false,
+                  error: `Custom TTS HTTP ${cResp.status}${errTxt ? `: ${errTxt.slice(0, 140)}` : ''}`
                 };
               }
+              if (cResp.status === 401 || cResp.status === 403 || cResp.status === 400) {
+                break;
+              }
+            } catch (cErr) {
+              if (payload.testOnly) {
+                return {
+                  ok: false,
+                  error: `Không kết nối được Custom TTS (${customUrl}): ${cErr?.message || 'timeout'}`
+                };
+              }
+            } finally {
+              clearTimeout(cTimer);
             }
-            if (payload.testOnly) {
-              const errTxt = await cResp.text().catch(() => '');
-              return {
-                ok: false,
-                error: `Custom TTS HTTP ${cResp.status}${errTxt ? `: ${errTxt.slice(0, 140)}` : ''}`
-              };
+            if (cAttempt === 0 && maxCustomAttempts > 1) {
+              await new Promise((r) => setTimeout(r, 900));
             }
-          } catch (cErr) {
-            if (payload.testOnly) {
-              return {
-                ok: false,
-                error: `Không kết nối được Custom TTS (${customUrl}): ${cErr?.message || 'timeout'}`
-              };
-            }
-            // Fall through to Bridge Server / Gemini / Google TTS
-          } finally {
-            clearTimeout(cTimer);
           }
         } else if (payload.testOnly) {
           return { ok: false, error: 'URL Custom TTS phải bắt đầu bằng http:// hoặc https://' };
         }
 
         // 1b. Render / Local Bridge Server VieNeu GPU Proxy (passes Bearer token for VIENEU_REQUIRE_AUTH=true)
-        // Retries once on transient timeout/5xx so playback NEVER abruptly switches to Gemini mid-chapter!
-        if (isVieNeuPrefixed) {
+        // Retries on transient timeout/5xx and NEVER silently morphs into Gemini AI voice mid-chapter!
+        if (isVieNeuSelected) {
+          const bridgeVoice = isVieNeuPrefixed
+            ? voice
+            : configuredVoice
+              ? `vieneu:${configuredVoice}`
+              : 'vieneu:Ngọc Huyền';
           const memberCtx = await getActiveMemberContext(settings);
           const vHeaders = { 'Content-Type': 'application/json' };
           if (memberCtx.token) {
             vHeaders.Authorization = `Bearer ${memberCtx.token}`;
           }
-          for (let attempt = 0; attempt < 2; attempt++) {
+          let lastBridgeErr = '';
+          for (let attempt = 0; attempt < 3; attempt++) {
             const vController = new AbortController();
-            const vTimer = setTimeout(() => vController.abort(), 30000);
+            const vTimer = setTimeout(() => vController.abort(), 35000);
             try {
               const vResp = await fetch(`${apiBase}/api/tts/speak`, {
                 method: 'POST',
                 headers: vHeaders,
-                body: JSON.stringify({ text: text.slice(0, 1550), voice, rate: 1.0, pitch }),
+                body: JSON.stringify({ text: text.slice(0, 1550), voice: bridgeVoice, rate: 1.0, pitch }),
                 signal: vController.signal
               });
               if (vResp.ok) {
@@ -3452,22 +3467,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   const eng = vResp.headers.get('x-tts-engine') || 'vieneu-gpu';
                   return {
                     ok: true,
-                    data: { audioDataUrl: toBase64Audio(buf, mime), voice, rate, baseRate: 1.0, engine: eng }
+                    data: { audioDataUrl: toBase64Audio(buf, mime), voice: bridgeVoice, rate, baseRate: 1.0, engine: eng }
                   };
                 }
               }
+              lastBridgeErr = `HTTP ${vResp.status}`;
               if (vResp.status === 401 || vResp.status === 403 || vResp.status === 400) {
                 break; // Do not retry auth/validation errors
               }
-            } catch {
-              // Retry once after brief pause
+            } catch (vErr) {
+              lastBridgeErr = vErr?.message || 'timeout';
             } finally {
               clearTimeout(vTimer);
             }
-            if (attempt === 0) {
-              await new Promise((r) => setTimeout(r, 900));
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, (attempt + 1) * 1000));
             }
           }
+          // Strict Voice Lock: never abruptly switch a VieNeu voice to Gemini AI / Google / Browser mid-chapter!
+          return {
+            ok: false,
+            noFallback: true,
+            error: `Giọng VieNeu tạm không phản hồi (${lastBridgeErr || 'server bận/offline'}). Tạm dừng để giữ đúng giọng đọc — bấm Nghe đọc để tiếp tục!`
+          };
         }
 
         // 2. Official Gemini 2.5 Flash Expressive TTS (when user has Gemini API Key — genuine storytelling emotion, 0 403!)

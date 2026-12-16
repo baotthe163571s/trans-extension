@@ -499,7 +499,7 @@
 
       const voiceSel = document.createElement('select');
       voiceSel.style.cssText =
-        'flex:1;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 6px;font-size:11px;';
+        'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 6px;font-size:11px;';
       const voiceGroups = [
         ...(state.customTts?.enabled
           ? [
@@ -519,7 +519,7 @@
         {
           label: "★ VieNeu — Editor's pick",
           options: [
-            { id: 'vieneu:Ngọc Huyền', label: '🎙 Ngọc Huyền (Nữ • Bắc — Mặc định)' },
+            { id: 'vieneu:Ngọc Huyền', label: '🎙 Ngọc Huyền (Nữ • Bắc)' },
             { id: 'vieneu:Hải Đăng', label: '🎙 Hải Đăng (Nam • Bắc)' },
             { id: 'vieneu:Adam bựa', label: '🎙 Adam bựa (Nam • Bắc)' },
             { id: 'vieneu:Trúc Ly', label: '🎙 Trúc Ly (Nữ • Bắc)' },
@@ -555,7 +555,7 @@
           ]
         }
       ];
-      const activeVoice = state.tts?.voice || (state.customTts?.enabled ? 'custom' : 'vieneu:Ngọc Huyền');
+      const activeVoice = state.tts?.voice || 'vieneu:Ngọc Huyền';
       for (const grp of voiceGroups) {
         const og = document.createElement('optgroup');
         og.label = grp.label;

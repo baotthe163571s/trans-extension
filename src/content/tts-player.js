@@ -367,6 +367,10 @@
         },
         (res) => {
           if (chrome.runtime.lastError || !res?.ok || !res.data?.audioDataUrl) {
+            if (res?.noFallback) {
+              resolve({ noFallback: true, error: res.error || 'Không kết nối được máy chủ giọng đọc VieNeu.' });
+              return;
+            }
             resolve(null);
             return;
           }
@@ -513,9 +517,17 @@
         // Fetch current chunk FIRST (do not compete with chunk 0 on concurrency=1 GPU!)
         const res = await getOrFetchRemoteAudio(currentIndex);
         if (token !== playToken) return;
+        if (res?.noFallback) {
+          loading = false;
+          playing = false;
+          paused = false;
+          window.NovelLensTtsBgm?.stop();
+          emitState({ errorText: res.error || 'Giọng VieNeu tạm không phản hồi.' });
+          return;
+        }
         // Prefetch ONLY 1 chunk ahead for VieNeu GPU (concurrency=1) so queue never backs up or times out!
         if (currentIndex + 1 < queue.length) getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
-        if (!/^vieneu:/i.test(voice) && currentIndex + 2 < queue.length) {
+        if (!/^vieneu:/i.test(voice) && voice !== 'custom' && currentIndex + 2 < queue.length) {
           getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
         }
         if (res?.audioDataUrl) {
