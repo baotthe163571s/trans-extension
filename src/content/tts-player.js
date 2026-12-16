@@ -22,7 +22,7 @@
   let playing = false;
   let paused = false;
   let voiceDirty = false;
-  let voice = 'vi-VN-NamMinhNeural';
+  let voice = 'vieneu:Ngọc Huyền';
   let rate = 1.15;
   let voiceVolume = 100; // 0..100
   let loading = false;
@@ -100,16 +100,19 @@
     if (!norm) return null;
 
     const searchFrom = Math.max(0, Math.min(minOffset, norm.length));
+    const maxLookahead = 1200; // Never jump 20 paragraphs ahead on a generic short phrase!
     let idx = norm.indexOf(needle, searchFrom);
-    if (idx === -1 && searchFrom > 0) {
-      idx = norm.indexOf(needle, 0);
+    if (idx !== -1 && idx - searchFrom > maxLookahead) {
+      idx = -1;
     }
     if (idx === -1) {
-      // Try shorter prefix (first 36 chars) in case punctuation was slightly normalized
-      const shortNeedle = needle.slice(0, 36).trim();
-      if (shortNeedle.length >= 10) {
-        idx = norm.indexOf(shortNeedle, searchFrom);
-        if (idx === -1) idx = norm.indexOf(shortNeedle, 0);
+      // Try shorter prefix (first 28 chars) strictly FORWARD within lookahead window — NEVER search from 0!
+      const shortNeedle = needle.slice(0, 28).trim();
+      if (shortNeedle.length >= 8) {
+        const cand = norm.indexOf(shortNeedle, searchFrom);
+        if (cand !== -1 && cand - searchFrom <= maxLookahead) {
+          idx = cand;
+        }
       }
     }
     if (idx === -1) return null;
@@ -135,7 +138,7 @@
     if (canCssHighlight && sentenceText) {
       const prevCursor = elementCursors.get(el) || 0;
       const found = findTextRangeInElement(el, sentenceText, prevCursor);
-      if (found?.range) {
+      if (found?.range && found.endOffset >= prevCursor) {
         if (activeElement) {
           activeElement.classList.remove('nl-tts-speaking');
           activeElement = null;
@@ -152,9 +155,11 @@
           }
           return;
         } catch {
-          // fall through to element highlight
+          // fall through
         }
       }
+      // If sentence couldn't be matched forward, keep existing highlight steady (NEVER jump!)
+      if (prevCursor > 0) return;
     }
 
     // Fallback: highlight whole paragraph element
@@ -508,9 +513,11 @@
         // Fetch current chunk FIRST (do not compete with chunk 0 on concurrency=1 GPU!)
         const res = await getOrFetchRemoteAudio(currentIndex);
         if (token !== playToken) return;
-        // Start prefetching next 2 chunks ONLY AFTER current chunk is ready to play
+        // Prefetch ONLY 1 chunk ahead for VieNeu GPU (concurrency=1) so queue never backs up or times out!
         if (currentIndex + 1 < queue.length) getOrFetchRemoteAudio(currentIndex + 1).catch(() => {});
-        if (currentIndex + 2 < queue.length) getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
+        if (!/^vieneu:/i.test(voice) && currentIndex + 2 < queue.length) {
+          getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
+        }
         if (res?.audioDataUrl) {
           ok = await playDataUrlAudio(res.audioDataUrl, res.engine, token, chunk);
         }
@@ -572,7 +579,7 @@
     },
 
     setVoice(nextVoice) {
-      const normalized = String(nextVoice || 'vi-VN-NamMinhNeural');
+      const normalized = String(nextVoice || 'vieneu:Ngọc Huyền');
       if (normalized === voice) return;
       voice = normalized;
       prefetchCache.clear();

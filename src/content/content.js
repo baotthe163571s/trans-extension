@@ -190,10 +190,10 @@
           volume: settings.ttsBgmVolume ?? 18,
           customUrl: settings.ttsCustomBgmUrl || ''
         });
-        if (hasCustomTts && player && !player.getState().playing && player.getState().voice === 'vi-VN-NamMinhNeural') {
+        if (hasCustomTts && player && !player.getState().playing && player.getState().voice === 'vieneu:Ngọc Huyền') {
           player.setVoice('custom');
         } else if (!hasCustomTts && player && player.getState().voice === 'custom') {
-          player.setVoice('vi-VN-NamMinhNeural');
+          player.setVoice('vieneu:Ngọc Huyền');
         }
         Toolbar.update({
           novelTitle: activeNovel

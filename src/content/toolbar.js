@@ -20,7 +20,7 @@
     showTtsPanel: false,
     customTts: { enabled: false, voice: '' },
     bgm: { theme: 'off', volume: 18, customUrl: '' },
-    tts: { playing: false, paused: false, loading: false, index: 0, total: 0, voice: 'vi-VN-NamMinhNeural', rate: 1.15, voiceVolume: 100, engineUsed: 'edge' }
+    tts: { playing: false, paused: false, loading: false, index: 0, total: 0, voice: 'vieneu:Ngọc Huyền', rate: 1.15, voiceVolume: 100, engineUsed: 'vieneu-gpu' }
   };
 
   const TOOLBAR_CSS = `
@@ -519,6 +519,7 @@
         {
           label: "★ VieNeu — Editor's pick",
           options: [
+            { id: 'vieneu:Ngọc Huyền', label: '🎙 Ngọc Huyền (Nữ • Bắc — Mặc định)' },
             { id: 'vieneu:Hải Đăng', label: '🎙 Hải Đăng (Nam • Bắc)' },
             { id: 'vieneu:Adam bựa', label: '🎙 Adam bựa (Nam • Bắc)' },
             { id: 'vieneu:Trúc Ly', label: '🎙 Trúc Ly (Nữ • Bắc)' },
@@ -526,7 +527,6 @@
             { id: 'vieneu:Mai Anh 1', label: '🎙 Mai Anh 1 (Nữ • Bắc)' },
             { id: 'vieneu:Thùy Dung', label: '🎙 Thùy Dung (Nữ • Nam)' },
             { id: 'vieneu:Thiền Tâm Đức', label: '🎙 Thiền Tâm Đức (Nam • Bắc)' },
-            { id: 'vieneu:Ngọc Huyền', label: '🎙 Ngọc Huyền (Nữ • Bắc)' },
             { id: 'vieneu:Quang Sơn', label: '🎙 Quang Sơn (Nam • Trung)' },
             { id: 'vieneu:Ngọc Trân', label: '🎙 Ngọc Trân (Nữ • Trung)' }
           ]
@@ -555,7 +555,7 @@
           ]
         }
       ];
-      const activeVoice = state.tts?.voice || (state.customTts?.enabled ? 'custom' : 'vieneu:Hải Đăng');
+      const activeVoice = state.tts?.voice || (state.customTts?.enabled ? 'custom' : 'vieneu:Ngọc Huyền');
       for (const grp of voiceGroups) {
         const og = document.createElement('optgroup');
         og.label = grp.label;

@@ -3427,37 +3427,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         // 1b. Render / Local Bridge Server VieNeu GPU Proxy (passes Bearer token for VIENEU_REQUIRE_AUTH=true)
+        // Retries once on transient timeout/5xx so playback NEVER abruptly switches to Gemini mid-chapter!
         if (isVieNeuPrefixed) {
           const memberCtx = await getActiveMemberContext(settings);
           const vHeaders = { 'Content-Type': 'application/json' };
           if (memberCtx.token) {
             vHeaders.Authorization = `Bearer ${memberCtx.token}`;
           }
-          const vController = new AbortController();
-          const vTimer = setTimeout(() => vController.abort(), 22000);
-          try {
-            const vResp = await fetch(`${apiBase}/api/tts/speak`, {
-              method: 'POST',
-              headers: vHeaders,
-              body: JSON.stringify({ text: text.slice(0, 1550), voice, rate: 1.0, pitch }),
-              signal: vController.signal
-            });
-            if (vResp.ok) {
-              const ct = (vResp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
-              const buf = await vResp.arrayBuffer();
-              if (buf.byteLength > 128) {
-                const mime = ct.startsWith('audio/') ? ct : 'audio/mpeg';
-                const eng = vResp.headers.get('x-tts-engine') || 'vieneu-gpu';
-                return {
-                  ok: true,
-                  data: { audioDataUrl: toBase64Audio(buf, mime), voice, rate, baseRate: 1.0, engine: eng }
-                };
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const vController = new AbortController();
+            const vTimer = setTimeout(() => vController.abort(), 30000);
+            try {
+              const vResp = await fetch(`${apiBase}/api/tts/speak`, {
+                method: 'POST',
+                headers: vHeaders,
+                body: JSON.stringify({ text: text.slice(0, 1550), voice, rate: 1.0, pitch }),
+                signal: vController.signal
+              });
+              if (vResp.ok) {
+                const ct = (vResp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+                const buf = await vResp.arrayBuffer();
+                if (buf.byteLength > 128) {
+                  const mime = ct.startsWith('audio/') ? ct : 'audio/mpeg';
+                  const eng = vResp.headers.get('x-tts-engine') || 'vieneu-gpu';
+                  return {
+                    ok: true,
+                    data: { audioDataUrl: toBase64Audio(buf, mime), voice, rate, baseRate: 1.0, engine: eng }
+                  };
+                }
               }
+              if (vResp.status === 401 || vResp.status === 403 || vResp.status === 400) {
+                break; // Do not retry auth/validation errors
+              }
+            } catch {
+              // Retry once after brief pause
+            } finally {
+              clearTimeout(vTimer);
             }
-          } catch {
-            // Fall through to Gemini / Google TTS
-          } finally {
-            clearTimeout(vTimer);
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 900));
+            }
           }
         }
 
