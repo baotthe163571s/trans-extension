@@ -119,3 +119,41 @@ export function extractNormalizedDomain(rawUrl) {
     return '';
   }
 }
+
+const SECURITY_CHALLENGE_PATTERNS = [
+  /thực hiện xác minh bảo mật/i,
+  /xác minh bạn không phải là bot/i,
+  /xác minh bạn là con người/i,
+  /dịch vụ bảo mật để chống bot/i,
+  /kiểm tra bảo mật trước khi tiếp tục/i,
+  /verify you are human/i,
+  /performing security verification/i,
+  /checking (if the site connection is secure|your browser)/i,
+  /please complete the security check/i,
+  /enable javascript and cookies to continue/i,
+  /ddos protection by cloudflare/i,
+  /attention required!\s*\|\s*cloudflare/i,
+  /why have i been blocked/i,
+  /complete the captcha/i
+];
+
+const SECURITY_CHALLENGE_TITLE_RE =
+  /^(just a moment|attention required|checking your browser|security check|ddos-guard|đợi một chút|xác minh bảo mật)/i;
+
+/**
+ * Detects whether extracted chapter text or page title is a bot/security verification interstitial
+ * (e.g. Cloudflare Turnstile, reCAPTCHA, hCaptcha) rather than real story content.
+ * Only flags short pages (< 1200 chars) or explicit interstitial titles so real sci-fi chapters
+ * mentioning "robot" or "bot" are never falsely blocked.
+ */
+export function isSecurityChallengeText(text = '', pageTitle = '') {
+  const title = String(pageTitle || '').trim();
+  const body = String(text || '').replace(/\s+/g, ' ').trim();
+  if (title && SECURITY_CHALLENGE_TITLE_RE.test(title) && body.length < 1500) {
+    return true;
+  }
+  if (!body || body.length > 1200) {
+    return false;
+  }
+  return SECURITY_CHALLENGE_PATTERNS.some((re) => re.test(body));
+}

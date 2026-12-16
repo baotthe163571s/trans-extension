@@ -56,6 +56,124 @@
   let cachedState = null;
   let lastTranslationSource = ''; // '' | 'db' | 'cache' | 'ai'
   let lastUltraWasPartial = false;
+  let challengeWatchTimer = null;
+
+  const SECURITY_CHALLENGE_MESSAGE =
+    '🛡️ Trang web đang yêu cầu xác minh bảo mật (không phải bot). Hãy hoàn tất xác minh trên trang — tiện ích sẽ tự tiếp tục khi nội dung chương xuất hiện!';
+
+  const SECURITY_CHALLENGE_SELECTORS =
+    'iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], .cf-turnstile, #challenge-running, #challenge-form, #cf-challenge-running';
+
+  const SECURITY_CHALLENGE_PATTERNS = [
+    /thực hiện xác minh bảo mật/i,
+    /xác minh bạn không phải là bot/i,
+    /xác minh bạn là con người/i,
+    /dịch vụ bảo mật để chống bot/i,
+    /kiểm tra bảo mật trình duyệt/i,
+    /đang kiểm tra trình duyệt của bạn/i,
+    /verify you are human/i,
+    /verifying you are human/i,
+    /performing security verification/i,
+    /checking your browser before accessing/i,
+    /checking if the site connection is secure/i,
+    /this website uses a security service to protect/i,
+    /enable javascript and cookies to continue/i,
+    /ddos protection by cloudflare/i,
+    /attention required!\s*\|\s*cloudflare/i,
+    /please complete the security check/i,
+    /complete the captcha/i,
+    /i(?:'m| am) not a robot/i,
+    /ray id:\s*[a-f0-9]{10,}/i
+  ];
+
+  const SECURITY_CHALLENGE_TITLE_RE =
+    /^\s*(just a moment|attention required|verify you are human|security check|ddos-guard|checking your browser|xác minh bảo mật|vui lòng chờ)\b/i;
+
+  function detectSecurityChallengeOnPage(items = [], { hasEnoughMedia = false } = {}) {
+    if (hasEnoughMedia) return false;
+    const extractedText = Array.isArray(items)
+      ? items.map((it) => (it && it.text ? it.text : '')).join('\n').trim()
+      : '';
+    if (extractedText.length >= 1200) return false;
+
+    try {
+      if (document.querySelector(SECURITY_CHALLENGE_SELECTORS)) {
+        return true;
+      }
+    } catch {
+      // ignore selector errors
+    }
+
+    const title = String(document.title || '').trim();
+    if (title && SECURITY_CHALLENGE_TITLE_RE.test(title)) {
+      return true;
+    }
+
+    const sampleText =
+      extractedText.length >= 40
+        ? extractedText
+        : String(document.body?.innerText || '').slice(0, 1500);
+    const normalized = sampleText.replace(/\s+/g, ' ').trim();
+    if (!normalized || normalized.length >= 1500) return false;
+    return SECURITY_CHALLENGE_PATTERNS.some((re) => re.test(normalized));
+  }
+
+  function stopChallengeWatch() {
+    if (challengeWatchTimer) {
+      clearInterval(challengeWatchTimer);
+      challengeWatchTimer = null;
+    }
+  }
+
+  function watchForChallengeCleared(targetUrl) {
+    stopChallengeWatch();
+    let ticks = 0;
+    challengeWatchTimer = setInterval(() => {
+      ticks += 1;
+      if (window.location.href !== targetUrl || ticks > 80) {
+        stopChallengeWatch();
+        return;
+      }
+      const isManga = cachedState?.settings?.readerType === 'manga';
+      if (isManga) {
+        const imgs = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
+        if (imgs.length > 0 && !detectSecurityChallengeOnPage([], { hasEnoughMedia: true })) {
+          stopChallengeWatch();
+          lastError = '';
+          Toolbar.update({
+            status: 'idle',
+            errorText: '',
+            progressText: '✅ Đã hoàn tất xác minh — đang tự động xử lý chương...'
+          });
+          scheduleAutoTranslateIfEnabled(0);
+        }
+        return;
+      }
+
+      const { items } = Extractor.extractParagraphNodes(customContainer);
+      const totalChars = items.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+      if (!detectSecurityChallengeOnPage(items) && items.length > 0 && totalChars >= 180) {
+        stopChallengeWatch();
+        lastError = '';
+        Toolbar.update({
+          status: 'idle',
+          errorText: '',
+          progressText: '✅ Đã hoàn tất xác minh — đang tự động xử lý chương...'
+        });
+        scheduleAutoTranslateIfEnabled(0);
+      }
+    }, 1500);
+  }
+
+  function handleSecurityChallengeDetected(targetUrl = window.location.href) {
+    lastError = SECURITY_CHALLENGE_MESSAGE;
+    Toolbar.update({
+      status: 'error',
+      errorText: SECURITY_CHALLENGE_MESSAGE,
+      expand: true
+    });
+    watchForChallengeCleared(targetUrl);
+  }
 
   function sendBackgroundMessage(action, payload = {}) {
     return new Promise((resolve, reject) => {
@@ -352,6 +470,10 @@
     const items = onlyUntranslated
       ? extracted.items.filter((it) => !Renderer.isElementTranslated(it.element))
       : extracted.items;
+    if (!onlyUntranslated && detectSecurityChallengeOnPage(items)) {
+      handleSecurityChallengeDetected();
+      return;
+    }
     if (items.length === 0) {
       if (onlyUntranslated) return;
       const msg = 'Không tự tìm thấy nội dung chương truyện. Hãy bấm "Chọn vùng" để chọn trực tiếp!';
@@ -746,6 +868,10 @@
     const items = onlyUntranslated
       ? extracted.items.filter((it) => !Renderer.isElementTranslated(it.element))
       : extracted.items;
+    if (!onlyUntranslated && detectSecurityChallengeOnPage(items)) {
+      handleSecurityChallengeDetected();
+      return { ok: false, securityChallenge: true, error: SECURITY_CHALLENGE_MESSAGE };
+    }
     if (items.length === 0) {
       if (onlyUntranslated) return { ok: false, skipped: true };
       const msg = 'Không tự tìm thấy nội dung chương. Hãy bấm "Chọn vùng" rồi gửi lại!';
@@ -1101,6 +1227,10 @@
         return;
       }
       const extracted = Extractor.extractParagraphNodes(customContainer);
+      if (detectSecurityChallengeOnPage(extracted.items)) {
+        handleSecurityChallengeDetected();
+        return;
+      }
       if (!extracted.items || extracted.items.length === 0) {
         Toolbar.update({ status: 'error', errorText: 'Không tìm thấy đoạn văn để đọc. Hãy chọn vùng truyện!' });
         return;
@@ -1193,6 +1323,10 @@
 
           const imgs = MangaExtractor ? MangaExtractor.extractChapterImages() : [];
           if (imgs.length === 0) {
+            if (detectSecurityChallengeOnPage([])) {
+              handleSecurityChallengeDetected(currentUrl);
+              return;
+            }
             if (attempt < 5) scheduleAutoTranslateIfEnabled(attempt + 1);
             return;
           }
@@ -1208,6 +1342,10 @@
         if (!autoAi && !autoDb) return;
 
         const { items } = Extractor.extractParagraphNodes(customContainer);
+        if (detectSecurityChallengeOnPage(items)) {
+          handleSecurityChallengeDetected(currentUrl);
+          return;
+        }
         const totalChars = items.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
 
         // Retry a few times if SPA/Next.js chapter content is still fetching
@@ -1245,6 +1383,7 @@
       lastResumeCheckedUrl = '';
       lastTranslationSource = '';
       customContainer = null;
+      stopChallengeWatch();
       ReadingTracker?.stop();
       window.NovelLensTtsPlayer?.stop();
       Toolbar.update({ resumeInfo: null });

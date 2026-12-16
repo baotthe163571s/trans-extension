@@ -1,9 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   chunkParagraphs,
   extractNormalizedDomain,
   guessNovelTitleFromPageTitle,
+  isSecurityChallengeText,
   isTranslatableStoryText
 } from '../src/shared/dom-utils.js';
 import { computeSitePattern } from '../src/shared/storage.js';
@@ -51,4 +54,29 @@ test('computeSitePattern groups all chapters of the same novel under one pattern
   const p2 = computeSitePattern('https://novelfire.net/book/shadow-slave/chapter-1402');
   assert.equal(p1, 'novelfire.net/book/shadow-slave');
   assert.equal(p1, p2);
+});
+
+test('isSecurityChallengeText detects Vietnamese & English bot/security verification pages', () => {
+  const novellunarText =
+    'novellunar.com\nThực hiện xác minh bảo mật\nTrang web này sử dụng dịch vụ bảo mật để chống bot độc hại. Trang này hiển thị trong khi trang web xác minh bạn không phải là bot.';
+  assert.equal(isSecurityChallengeText(novellunarText), true);
+  assert.equal(isSecurityChallengeText('Performing security verification. Verify you are human.'), true);
+  assert.equal(isSecurityChallengeText('', 'Just a moment...'), true);
+  assert.equal(isSecurityChallengeText('Please complete the CAPTCHA to continue.'), true);
+});
+
+test('isSecurityChallengeText does not flag normal long novel chapters mentioning bots or security', () => {
+  const longSciFiChapter =
+    'Đội quân robot bảo mật tiến vào hành lang kim loại lạnh lẽo. '.repeat(30) +
+    'Hệ thống chống bot độc hại của trạm không gian đã bị vô hiệu hóa từ bên trong.';
+  assert.ok(longSciFiChapter.length > 1200);
+  assert.equal(isSecurityChallengeText(longSciFiChapter, 'Chapter 154 - Sci-Fi Novel'), false);
+  assert.equal(isSecurityChallengeText('The knight raised his blade against the shadow beast.'), false);
+});
+
+test('content.js guards translation & TTS entry points with security challenge detection', () => {
+  const src = fs.readFileSync(path.resolve('src/content/content.js'), 'utf8');
+  assert.match(src, /function detectSecurityChallengeOnPage\(/);
+  assert.match(src, /function watchForChallengeCleared\(/);
+  assert.match(src, /function handleSecurityChallengeDetected\(/);
 });
