@@ -281,6 +281,10 @@ async function loadAll(preferredId = null) {
 
   $('advBatchChars').value = state.settings.batchCharLimit || 1600;
   $('advCustomPrompt').value = state.settings.customInstructions || '';
+  if ($('optCustomTtsUrl')) $('optCustomTtsUrl').value = state.settings.customTtsUrl || '';
+  if ($('optCustomTtsVoice')) $('optCustomTtsVoice').value = state.settings.customTtsVoice || '';
+  if ($('optCustomTtsModel')) $('optCustomTtsModel').value = state.settings.customTtsModel || 'vieneu-tts';
+  if ($('optCustomTtsApiKey')) $('optCustomTtsApiKey').value = state.settings.customTtsApiKey || '';
 
   const targetId =
     preferredId ||
@@ -402,6 +406,58 @@ function wireEvents() {
     const customInstructions = $('advCustomPrompt').value.trim();
     await sendBg(ACTIONS.SAVE_SETTINGS, { batchCharLimit, customInstructions });
     setMsg($('advMsg'), '✓ Đã lưu cài đặt nâng cao.', 'ok');
+  });
+
+  $('btnOptSaveCustomTts')?.addEventListener('click', async () => {
+    try {
+      const url = $('optCustomTtsUrl')?.value.trim() || '';
+      if (url && !/^https?:\/\/.+/i.test(url)) {
+        setMsg($('optCustomTtsMsg'), 'URL phải bắt đầu bằng http:// hoặc https://', 'error');
+        return;
+      }
+      await sendBg(ACTIONS.SAVE_SETTINGS, {
+        customTtsUrl: url,
+        customTtsVoice: $('optCustomTtsVoice')?.value.trim() || '',
+        customTtsModel: $('optCustomTtsModel')?.value.trim() || 'vieneu-tts',
+        customTtsApiKey: $('optCustomTtsApiKey')?.value.trim() || ''
+      });
+      await loadAll();
+      setMsg(
+        $('optCustomTtsMsg'),
+        url ? '✓ Đã lưu cấu hình VieNeu / Custom TTS!' : '✓ Đã tắt Custom TTS — dùng server VieNeu mặc định.',
+        'ok'
+      );
+    } catch (err) {
+      setMsg($('optCustomTtsMsg'), err.message, 'error');
+    }
+  });
+
+  $('btnOptTestCustomTts')?.addEventListener('click', async () => {
+    const url = $('optCustomTtsUrl')?.value.trim() || '';
+    if (!/^https?:\/\/.+/i.test(url)) {
+      setMsg($('optCustomTtsMsg'), 'Hãy nhập URL Custom TTS (VD: http://127.0.0.1:8000/v1/audio/speech).', 'error');
+      return;
+    }
+    setMsg($('optCustomTtsMsg'), '⏳ Đang gọi Custom TTS tạo mẫu âm thanh...');
+    try {
+      const data = await sendBg(ACTIONS.TTS_SYNTHESIZE, {
+        text: 'Đôi tai dài và nhọn hoắt khẽ rung lên trong gió đêm, ánh mắt sắc lạnh nhìn thẳng về phía trước.',
+        customTtsUrl: url,
+        customTtsVoice: $('optCustomTtsVoice')?.value.trim() || '',
+        customTtsModel: $('optCustomTtsModel')?.value.trim() || 'vieneu-tts',
+        customTtsApiKey: $('optCustomTtsApiKey')?.value.trim() || '',
+        testOnly: true
+      });
+      if (!data?.audioDataUrl) {
+        setMsg($('optCustomTtsMsg'), 'Server không trả về dữ liệu âm thanh.', 'error');
+        return;
+      }
+      const audio = new Audio(data.audioDataUrl);
+      await audio.play();
+      setMsg($('optCustomTtsMsg'), `✓ Kết nối thành công (${data.voice || 'Custom TTS'})! Đang phát thử...`, 'ok');
+    } catch (err) {
+      setMsg($('optCustomTtsMsg'), err.message || 'Không kết nối được Custom TTS.', 'error');
+    }
   });
 
   $('btnExportJson').addEventListener('click', () => {

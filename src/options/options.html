@@ -194,6 +194,66 @@
             </div>
           </div>
         </section>
+
+        <section class="panel mt-16">
+          <div class="editor-head">
+            <div>
+              <h2>🎙️ Giọng đọc AI (VieNeu-TTS / Custom TTS)</h2>
+              <p class="muted">
+                Kết nối server <strong>VieNeu-TTS</strong> (chuẩn OpenAI <code>/v1/audio/speech</code>) chạy trên máy bạn hoặc cloud. Để trống URL để dùng trực tiếp server VieNeu mặc định của hệ thống.
+              </p>
+            </div>
+            <div class="row">
+              <button id="btnOptTestCustomTts" type="button" class="btn btn-ghost">🔊 Nghe thử giọng</button>
+              <button id="btnOptSaveCustomTts" type="button" class="btn btn-primary">Lưu giọng đọc</button>
+            </div>
+          </div>
+          <div id="optCustomTtsMsg" class="msg hidden"></div>
+
+          <div class="grid-2 mt-12">
+            <div class="field">
+              <label for="optCustomTtsUrl">Custom TTS Endpoint URL</label>
+              <input type="url" id="optCustomTtsUrl" placeholder="http://127.0.0.1:8000/v1/audio/speech (để trống để dùng server mặc định)" />
+            </div>
+            <div class="field">
+              <label for="optCustomTtsApiKey">API Key (tùy chọn — chạy Local thì để trống)</label>
+              <input type="password" id="optCustomTtsApiKey" placeholder="vn_sk_... (không bắt buộc)" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="grid-2 mt-12">
+            <div class="field">
+              <label for="optCustomTtsVoice">Tên giọng (Voice)</label>
+              <input type="text" id="optCustomTtsVoice" list="optCustomTtsVoicePresets" placeholder="VD: Ngọc Huyền / Hải Đăng" />
+              <datalist id="optCustomTtsVoicePresets">
+                <option value="Ngọc Huyền"></option>
+                <option value="Hải Đăng"></option>
+                <option value="Adam bựa"></option>
+                <option value="Trúc Ly"></option>
+                <option value="Thiện Minh"></option>
+                <option value="Mai Anh 1"></option>
+                <option value="Thùy Dung"></option>
+                <option value="Thiền Tâm Đức"></option>
+                <option value="Quang Sơn"></option>
+                <option value="Ngọc Trân"></option>
+                <option value="Adam"></option>
+                <option value="Đoan Trang"></option>
+                <option value="Đức Trí"></option>
+                <option value="Kim Thanh"></option>
+                <option value="Minh Đức"></option>
+                <option value="Minh Triết"></option>
+                <option value="Bình"></option>
+                <option value="Tuyên"></option>
+                <option value="Ngọc"></option>
+                <option value="Ly"></option>
+              </datalist>
+            </div>
+            <div class="field">
+              <label for="optCustomTtsModel">Model</label>
+              <input type="text" id="optCustomTtsModel" placeholder="vieneu-tts" />
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- ===================================================================
