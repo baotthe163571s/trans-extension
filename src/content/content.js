@@ -1236,10 +1236,12 @@
       const currentVoice = player.getState().voice || '';
       const preferLongChunks = Boolean(
         currentVoice.startsWith('vieneu:') ||
+          currentVoice === 'custom' ||
           cachedState?.settings?.customTtsUrl ||
           cachedState?.settings?.apiKey
       );
-      player.start(extracted.items, 0, { preferLongChunks });
+      // Pass null for startIdx so player automatically resumes from the stopped chunk (or 0 if new/finished)
+      player.start(extracted.items, null, { preferLongChunks });
     },
     onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
     onTtsNext: () => window.NovelLensTtsPlayer?.next(),
@@ -1389,7 +1391,7 @@
       customContainer = null;
       stopChallengeWatch();
       ReadingTracker?.stop();
-      window.NovelLensTtsPlayer?.stop();
+      window.NovelLensTtsPlayer?.stop({ resetPosition: true });
       Toolbar.update({ resumeInfo: null });
       Renderer.restoreOriginal({ clearMemory: true });
       if (mangaTranslating) {

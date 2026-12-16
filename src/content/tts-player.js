@@ -31,15 +31,63 @@
   let currentAudio = null;
   let activeElement = null;
   let onStateChange = null;
+  let lastChunkUrl = '';
   const prefetchCache = new Map(); // `${voice}|${index}` -> Promise<{ audioDataUrl, engine }|null>
 
+  function getPosStorageKey(url = window.location.href) {
+    return `nl_tts_pos:${String(url || '').split('#')[0]}`;
+  }
+
+  function saveChapterPosition(idx, total, url = window.location.href) {
+    try {
+      if (!url) return;
+      const key = getPosStorageKey(url);
+      if (idx > 0 && idx < total) {
+        sessionStorage.setItem(key, JSON.stringify({ index: idx, total }));
+      } else {
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function loadChapterPosition(url = window.location.href) {
+    try {
+      const raw = sessionStorage.getItem(getPosStorageKey(url));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const idx = Number(parsed?.index);
+      const total = Number(parsed?.total);
+      if (Number.isFinite(idx) && idx > 0) {
+        return { index: Math.floor(idx), total: Number.isFinite(total) ? Math.floor(total) : 0 };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
   function emitState(extra = {}) {
+    const saved = !playing && currentIndex <= 0 ? loadChapterPosition() : null;
+    const resumeIndex = !playing
+      ? currentIndex > 0 && lastChunkUrl === window.location.href
+        ? currentIndex
+        : saved?.index || 0
+      : 0;
+    const resumeTotal = !playing
+      ? queue.length > 0 && lastChunkUrl === window.location.href
+        ? queue.length
+        : saved?.total || 0
+      : queue.length;
     onStateChange?.({
       playing,
       paused,
       loading,
       index: currentIndex,
       total: queue.length,
+      resumeIndex,
+      resumeTotal,
       voice,
       rate,
       voiceVolume,
@@ -497,10 +545,13 @@
     paused = false;
     voiceDirty = false;
     currentIndex = Math.max(0, Math.min(startIdx, queue.length - 1));
+    lastChunkUrl = window.location.href;
+    saveChapterPosition(currentIndex, queue.length, lastChunkUrl);
     window.NovelLensTtsBgm?.start();
     emitState();
 
     while (token === playToken && currentIndex < queue.length) {
+      saveChapterPosition(currentIndex, queue.length, lastChunkUrl);
       const chunk = queue[currentIndex];
       if (!chunk?.text) {
         currentIndex++;
@@ -558,6 +609,8 @@
     if (token === playToken) {
       playing = false;
       paused = false;
+      currentIndex = 0;
+      saveChapterPosition(0, 0, lastChunkUrl);
       window.NovelLensTtsBgm?.stop();
       clearHighlight();
       emitState({ finished: true });
@@ -572,7 +625,30 @@
     },
 
     getState() {
-      return { playing, paused, loading, index: currentIndex, total: queue.length, voice, rate, voiceVolume, engineUsed };
+      const saved = !playing && currentIndex <= 0 ? loadChapterPosition() : null;
+      const resumeIndex = !playing
+        ? currentIndex > 0 && lastChunkUrl === window.location.href
+          ? currentIndex
+          : saved?.index || 0
+        : 0;
+      const resumeTotal = !playing
+        ? queue.length > 0 && lastChunkUrl === window.location.href
+          ? queue.length
+          : saved?.total || 0
+        : queue.length;
+      return {
+        playing,
+        paused,
+        loading,
+        index: currentIndex,
+        total: queue.length,
+        resumeIndex,
+        resumeTotal,
+        voice,
+        rate,
+        voiceVolume,
+        engineUsed
+      };
     },
 
     setVoiceVolume(nextVol, { silent = false } = {}) {
@@ -620,7 +696,8 @@
       emitState();
     },
 
-    start(paragraphItems = [], startIdx = 0, { preferLongChunks = false } = {}) {
+    start(paragraphItems = [], startIdx = null, { preferLongChunks = false } = {}) {
+      const urlNow = window.location.href;
       queue = buildSentenceQueue(paragraphItems, { maxChars: preferLongChunks ? 480 : 185 });
       prefetchCache.clear();
       if (queue.length === 0) {
@@ -629,7 +706,19 @@
         emitState();
         return false;
       }
-      playFromIndex(startIdx);
+      let effectiveIdx = 0;
+      if (typeof startIdx === 'number' && Number.isFinite(startIdx) && startIdx >= 0) {
+        effectiveIdx = startIdx;
+      } else if (lastChunkUrl === urlNow && currentIndex > 0 && currentIndex < queue.length) {
+        effectiveIdx = currentIndex;
+      } else {
+        const saved = loadChapterPosition(urlNow);
+        if (saved && saved.index > 0 && saved.index < queue.length) {
+          effectiveIdx = saved.index;
+        }
+      }
+      lastChunkUrl = urlNow;
+      playFromIndex(effectiveIdx);
       return true;
     },
 
@@ -672,7 +761,8 @@
       playFromIndex(Math.min(queue.length - 1, currentIndex + 1));
     },
 
-    stop() {
+    stop({ resetPosition = false } = {}) {
+      const wasPlaying = playing;
       playToken++;
       playing = false;
       paused = false;
@@ -682,6 +772,14 @@
       stopAudioOnly();
       clearHighlight();
       prefetchCache.clear();
+      if (resetPosition || !wasPlaying) {
+        // Explicit reset (chapter change) OR clicking Stop a second time while already stopped -> reset to sentence 1
+        currentIndex = 0;
+        saveChapterPosition(0, 0, lastChunkUrl || window.location.href);
+      } else {
+        // Keep currentIndex & persist to sessionStorage so clicking Play resumes right where user stopped!
+        saveChapterPosition(currentIndex, queue.length, lastChunkUrl || window.location.href);
+      }
       emitState();
     }
   };

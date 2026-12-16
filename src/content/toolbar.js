@@ -468,7 +468,15 @@
 
       const playBtn = document.createElement('button');
       playBtn.className = 'nl-btn nl-btn-primary';
-      playBtn.textContent = !ttsActive ? '▶ Nghe đọc' : state.tts.paused ? '▶ Tiếp tục' : '⏸ Tạm dừng';
+      const resumeIdx = Number(state.tts?.resumeIndex || 0);
+      const resumeTotal = Number(state.tts?.resumeTotal || 0);
+      playBtn.textContent = !ttsActive
+        ? resumeIdx > 0
+          ? `▶ Đọc tiếp (${resumeIdx + 1}${resumeTotal > 0 ? `/${resumeTotal}` : ''})`
+          : '▶ Nghe đọc'
+        : state.tts.paused
+          ? '▶ Tiếp tục'
+          : '⏸ Tạm dừng';
       playBtn.addEventListener('click', () => callbacks.onTtsTogglePlay?.());
 
       const prevBtn = document.createElement('button');
@@ -489,7 +497,11 @@
       stopBtn.className = 'nl-btn';
       stopBtn.style.flex = '0 0 auto';
       stopBtn.textContent = '⏹';
-      stopBtn.title = 'Dừng đọc';
+      stopBtn.title = ttsActive
+        ? 'Dừng đọc (giữ vị trí đang đọc)'
+        : resumeIdx > 0
+          ? 'Đặt lại về đoạn đầu tiên'
+          : 'Dừng đọc';
       stopBtn.addEventListener('click', () => callbacks.onTtsStop?.());
 
       ctrlRow.append(playBtn, prevBtn, nextBtn, stopBtn);
