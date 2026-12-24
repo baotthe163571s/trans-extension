@@ -791,10 +791,76 @@ async function wakeHiddenGeminiTabBriefly(geminiTabId) {
   }
 }
 
+const TTS_LOCK_STORAGE_KEY = 'novellens_active_tts_lock';
+let activeTtsLockCache = null; // { tabId, title, url, claimedAt } | null
+
+async function getActiveTtsLock() {
+  if (activeTtsLockCache) return activeTtsLockCache;
+  try {
+    const store = chrome.storage?.session || chrome.storage?.local;
+    const res = await store?.get?.(TTS_LOCK_STORAGE_KEY);
+    activeTtsLockCache = res?.[TTS_LOCK_STORAGE_KEY] || null;
+  } catch {
+    activeTtsLockCache = null;
+  }
+  return activeTtsLockCache;
+}
+
+async function setActiveTtsLock(nextLock) {
+  activeTtsLockCache = nextLock || null;
+  try {
+    const store = chrome.storage?.session || chrome.storage?.local;
+    if (nextLock) {
+      await store?.set?.({ [TTS_LOCK_STORAGE_KEY]: nextLock });
+    } else {
+      await store?.remove?.(TTS_LOCK_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function getLiveTtsLockOwner(requestingTabId) {
+  const lock = await getActiveTtsLock();
+  if (!lock || !lock.tabId || lock.tabId === requestingTabId) return null;
+  let ownerTab = null;
+  try {
+    ownerTab = await chrome.tabs.get(lock.tabId);
+  } catch {
+    ownerTab = null;
+  }
+  if (!ownerTab) {
+    await setActiveTtsLock(null);
+    return null;
+  }
+  try {
+    const status = await chrome.tabs.sendMessage(lock.tabId, { action: ACTIONS.CONTENT_GET_STATUS });
+    if (status?.ok && status.data && !status.data.ttsPlaying && !status.data.ttsAutoContinuing) {
+      await setActiveTtsLock(null);
+      return null;
+    }
+  } catch {
+    // Tab might be navigating to next chapter (briefly unresponsive) or discarded; expire stale lock after 45s
+    if (Date.now() - Number(lock.claimedAt || 0) > 45000) {
+      await setActiveTtsLock(null);
+      return null;
+    }
+  }
+  return {
+    ...lock,
+    title: ownerTab.title || lock.title || 'Tab khác',
+    url: ownerTab.url || lock.url || ''
+  };
+}
+
 // Clean up orphan streaming/manga jobs when source tab or Gemini tab is closed
 if (chrome?.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener(async (closedTabId) => {
     activeNovelStreamTokens.delete(closedTabId);
+    const ttsLock = await getActiveTtsLock();
+    if (ttsLock && ttsLock.tabId === closedTabId) {
+      await setActiveTtsLock(null);
+    }
     const job = activeMangaJobs.get(closedTabId);
     if (job) {
       job.abort = true;
@@ -3331,7 +3397,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: true, data: { cleared: true } };
       }
 
+      case ACTIONS.TTS_LOCK_CLAIM: {
+        const reqTabId = sender?.tab?.id || null;
+        if (!reqTabId) return { ok: true, data: { granted: true } };
+        const owner = await getLiveTtsLockOwner(reqTabId);
+        if (owner) {
+          const shortTitle = String(owner.title || 'Tab khác').slice(0, 46);
+          return {
+            ok: false,
+            lockedByOtherTab: true,
+            ownerTabId: owner.tabId,
+            error: `🔇 Giọng đọc đang phát ở tab khác ("${shortTitle}"). Hãy dừng ở tab kia trước khi bật đọc ở tab này!`
+          };
+        }
+        await setActiveTtsLock({
+          tabId: reqTabId,
+          title: sender?.tab?.title || payload?.title || '',
+          url: sender?.tab?.url || payload?.url || '',
+          claimedAt: Date.now()
+        });
+        return { ok: true, data: { granted: true, tabId: reqTabId } };
+      }
+
+      case ACTIONS.TTS_LOCK_RELEASE: {
+        const reqTabId = sender?.tab?.id || null;
+        const lock = await getActiveTtsLock();
+        if (lock && (!reqTabId || lock.tabId === reqTabId)) {
+          await setActiveTtsLock(null);
+        }
+        return { ok: true, data: { released: true } };
+      }
+
       case ACTIONS.TTS_SYNTHESIZE: {
+        if (!payload.testOnly && sender?.tab?.id) {
+          const owner = await getLiveTtsLockOwner(sender.tab.id);
+          if (owner) {
+            const shortTitle = String(owner.title || 'Tab khác').slice(0, 46);
+            return {
+              ok: false,
+              noFallback: true,
+              lockedByOtherTab: true,
+              error: `🔇 Giọng đọc đang phát ở tab khác ("${shortTitle}"). Hãy dừng ở tab kia trước khi bật đọc ở tab này!`
+            };
+          }
+        }
         const settings = await getSettings();
         const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
         const text = String(payload.text || '').replace(/\s+/g, ' ').trim();

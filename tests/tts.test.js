@@ -258,6 +258,10 @@ test('v2.4.1 Regression: Sleep Timer fade-out, Media Session API, and Auto-Next 
 
   const swSrc = fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8');
   assert.match(swSrc, /if\s*\(\s*!isMangaMode\s*&&\s*settings\.ttsAutoNextChapter\s*\)\s*return;/);
+  assert.match(swSrc, /case ACTIONS\.TTS_LOCK_CLAIM:/);
+  assert.match(swSrc, /case ACTIONS\.TTS_LOCK_RELEASE:/);
+  assert.match(swSrc, /function getLiveTtsLockOwner\(/);
+  assert.match(contentSrc, /async function claimTtsLockForCurrentTab\(/);
 
   const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
   assert.match(toolbarSrc, /Tự qua chương/);

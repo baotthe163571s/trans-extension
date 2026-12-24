@@ -24,6 +24,8 @@
     DB_SAVE_CHAPTER: 'DB_SAVE_CHAPTER',
     HISTORY_UPSERT: 'HISTORY_UPSERT',
     HISTORY_LOOKUP_CURRENT: 'HISTORY_LOOKUP_CURRENT',
+    TTS_LOCK_CLAIM: 'TTS_LOCK_CLAIM',
+    TTS_LOCK_RELEASE: 'TTS_LOCK_RELEASE',
     CONTENT_PING: 'CONTENT_PING',
     CONTENT_GET_STATUS: 'CONTENT_GET_STATUS',
     CONTENT_START_TRANSLATE: 'CONTENT_START_TRANSLATE',
@@ -58,6 +60,29 @@
   let lastUltraWasPartial = false;
   let ultraStreamingActive = false;
   let challengeWatchTimer = null;
+  let wasTtsPlaying = false;
+
+  async function claimTtsLockForCurrentTab() {
+    try {
+      await sendBackgroundMessage(ACTIONS.TTS_LOCK_CLAIM, {
+        title: document.title || '',
+        url: window.location.href
+      });
+      return true;
+    } catch (err) {
+      Toolbar.update({
+        status: 'error',
+        errorText:
+          err?.message || '🔇 Giọng đọc đang phát ở tab khác. Hãy dừng ở tab kia trước khi bật đọc ở tab này!',
+        expand: true
+      });
+      return false;
+    }
+  }
+
+  function releaseTtsLockForCurrentTab() {
+    sendBackgroundMessage(ACTIONS.TTS_LOCK_RELEASE, {}).catch(() => {});
+  }
   let ttsPickActive = false;
   let ttsPickHoveredEl = null;
   let ttsPickCleanup = null;
@@ -149,7 +174,7 @@
       ttsPickHoveredEl.style.cursor = 'pointer';
     };
 
-    const onClick = (e) => {
+    const onClick = async (e) => {
       if (!ttsPickActive) return;
       if (isToolbarEvent(e)) return;
       e.preventDefault();
@@ -160,6 +185,7 @@
 
       const player = window.NovelLensTtsPlayer;
       if (!player) return;
+      if (!(await claimTtsLockForCurrentTab())) return;
       const extracted = Extractor.extractParagraphNodes(customContainer);
       if (detectSecurityChallengeOnPage(extracted.items)) {
         handleSecurityChallengeDetected();
@@ -1384,13 +1410,14 @@
     },
     onToggleAutoPullBack: (enabled) => toggleAutoPullBack(enabled),
     onPullManual: () => pullFromGeminiUltraManual(),
-    onTtsTogglePlay: () => {
+    onTtsTogglePlay: async () => {
       const player = window.NovelLensTtsPlayer;
       if (!player) return;
       if (player.getState().playing) {
         player.togglePause();
         return;
       }
+      if (!(await claimTtsLockForCurrentTab())) return;
       const items = getReadableChapterItemsForTts();
       if (detectSecurityChallengeOnPage(items)) {
         handleSecurityChallengeDetected();
@@ -1632,9 +1659,10 @@
     return items;
   }
 
-  function startTtsAutoContinueNow() {
+  async function startTtsAutoContinueNow() {
     const player = window.NovelLensTtsPlayer;
     if (!player || player.getState().playing) return;
+    if (!(await claimTtsLockForCurrentTab())) return;
     const items = getReadableChapterItemsForTts();
     if (detectSecurityChallengeOnPage(items)) {
       handleSecurityChallengeDetected();
@@ -1770,13 +1798,25 @@
     }
     Toolbar.update(patch);
 
-    if (
+    const willAutoNext =
       ttsState?.finished &&
       !ttsState?.sleepStopped &&
       cachedState?.settings?.ttsAutoNextChapter &&
-      cachedState?.settings?.readerType !== 'manga'
-    ) {
+      cachedState?.settings?.readerType !== 'manga';
+
+    if (wasTtsPlaying && !ttsState?.playing && !willAutoNext) {
+      releaseTtsLockForCurrentTab();
+    }
+    wasTtsPlaying = Boolean(ttsState?.playing);
+
+    if (willAutoNext) {
       triggerAutoNextChapterForTts();
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (wasTtsPlaying && !hasPendingTtsAutoContinue()) {
+      releaseTtsLockForCurrentTab();
     }
   });
 
@@ -2066,6 +2106,8 @@
             ...stats,
             progress: lastProgress,
             lastError,
+            ttsPlaying: Boolean(window.NovelLensTtsPlayer?.getState()?.playing),
+            ttsAutoContinuing: hasPendingTtsAutoContinue(),
             lastTranslationSource,
             guessedTitle: Extractor.guessPageNovelTitle(),
             pageUrl: window.location.href
