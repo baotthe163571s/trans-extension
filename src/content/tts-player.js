@@ -34,6 +34,164 @@
   let lastChunkUrl = '';
   const prefetchCache = new Map(); // `${voice}|${index}` -> Promise<{ audioDataUrl, engine }|null>
 
+  // v2.4.1 Hands-Free Audiobook: Sleep Timer (with 5s fade-out) & Media Session API
+  const SLEEP_STORAGE_KEY = 'nl_tts_sleep_timer';
+  const SLEEP_FADE_MS = 5000;
+  let sleepMode = 'off'; // 'off' | '15' | '30' | '60' | 'end-of-chapter'
+  let sleepEndAt = 0;
+  let sleepTickInterval = null;
+  let sleepFadeFactor = 1.0;
+  let mediaMeta = { title: '', artist: 'NovelLens AI' };
+  let mediaHandlersBound = false;
+
+  function formatSleepRemaining(ms) {
+    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function persistSleepTimer() {
+    try {
+      if (sleepMode === 'off') {
+        sessionStorage.removeItem(SLEEP_STORAGE_KEY);
+      } else {
+        sessionStorage.setItem(SLEEP_STORAGE_KEY, JSON.stringify({ mode: sleepMode, endAt: sleepEndAt }));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function getSleepTimerState() {
+    if (sleepMode === 'off') {
+      return { mode: 'off', remainingMs: 0, label: '' };
+    }
+    if (sleepMode === 'end-of-chapter') {
+      return { mode: 'end-of-chapter', remainingMs: 0, label: 'Hết chương' };
+    }
+    const remainingMs = Math.max(0, sleepEndAt - Date.now());
+    return {
+      mode: sleepMode,
+      remainingMs,
+      label: formatSleepRemaining(remainingMs)
+    };
+  }
+
+  function applyEffectiveAudioVolume() {
+    const base = Math.max(0, Math.min(1, (Number(voiceVolume) || 0) / 100));
+    const effective = Math.max(0, Math.min(1, base * sleepFadeFactor));
+    if (currentAudio) {
+      try {
+        currentAudio.volume = effective;
+      } catch {
+        // ignore
+      }
+    }
+    window.NovelLensTtsBgm?.setFadeMultiplier?.(sleepFadeFactor);
+  }
+
+  function clearSleepTimerInternal({ silent = false } = {}) {
+    if (sleepTickInterval) {
+      clearInterval(sleepTickInterval);
+      sleepTickInterval = null;
+    }
+    sleepMode = 'off';
+    sleepEndAt = 0;
+    sleepFadeFactor = 1.0;
+    persistSleepTimer();
+    applyEffectiveAudioVolume();
+    if (!silent) emitState();
+  }
+
+  function startSleepTicker() {
+    if (sleepTickInterval) clearInterval(sleepTickInterval);
+    sleepTickInterval = setInterval(() => {
+      if (sleepMode === 'off' || sleepMode === 'end-of-chapter') {
+        clearInterval(sleepTickInterval);
+        sleepTickInterval = null;
+        return;
+      }
+      const remaining = sleepEndAt - Date.now();
+      if (remaining <= 0) {
+        clearSleepTimerInternal({ silent: true });
+        if (playing) {
+          window.NovelLensTtsPlayer?.stop();
+        }
+        emitState({ sleepStopped: true, sleepMessage: '🌙 Đã tự động dừng đọc theo hẹn giờ.' });
+        return;
+      }
+      if (remaining <= SLEEP_FADE_MS && playing && !paused) {
+        sleepFadeFactor = Math.max(0.02, remaining / SLEEP_FADE_MS);
+        applyEffectiveAudioVolume();
+      } else if (sleepFadeFactor !== 1.0) {
+        sleepFadeFactor = 1.0;
+        applyEffectiveAudioVolume();
+      }
+      emitState();
+    }, 1000);
+  }
+
+  function restoreSleepTimerFromSession() {
+    try {
+      const raw = sessionStorage.getItem(SLEEP_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed?.mode === 'end-of-chapter') {
+        sleepMode = 'end-of-chapter';
+        sleepEndAt = 0;
+      } else if (parsed?.mode && Number(parsed.endAt) > Date.now()) {
+        sleepMode = String(parsed.mode);
+        sleepEndAt = Number(parsed.endAt);
+        startSleepTicker();
+      } else {
+        sessionStorage.removeItem(SLEEP_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  restoreSleepTimerFromSession();
+
+  function syncMediaSession() {
+    try {
+      const ms = navigator?.mediaSession;
+      if (!ms) return;
+      ms.playbackState = playing ? (paused ? 'paused' : 'playing') : 'none';
+      if (typeof MediaMetadata !== 'undefined') {
+        const pageTitle = (document.title || 'NovelLens AI').trim().slice(0, 90);
+        const artworkUrl = chrome?.runtime?.getURL ? chrome.runtime.getURL('assets/icon128.png') : '';
+        ms.metadata = new MediaMetadata({
+          title: mediaMeta.title || pageTitle,
+          artist: mediaMeta.artist || 'NovelLens AI',
+          album: queue.length > 0 ? `Đoạn ${Math.min(currentIndex + 1, queue.length)}/${queue.length}` : 'NovelLens AI',
+          ...(artworkUrl ? { artwork: [{ src: artworkUrl, sizes: '128x128', type: 'image/png' }] } : {})
+        });
+      }
+      if (!mediaHandlersBound) {
+        mediaHandlersBound = true;
+        const safeSet = (action, handler) => {
+          try {
+            ms.setActionHandler(action, handler);
+          } catch {
+            // Action unsupported in this browser version
+          }
+        };
+        safeSet('play', () => {
+          if (playing && paused) window.NovelLensTtsPlayer?.togglePause();
+        });
+        safeSet('pause', () => {
+          if (playing && !paused) window.NovelLensTtsPlayer?.togglePause();
+        });
+        safeSet('previoustrack', () => window.NovelLensTtsPlayer?.prev());
+        safeSet('nexttrack', () => window.NovelLensTtsPlayer?.next());
+        safeSet('stop', () => window.NovelLensTtsPlayer?.stop());
+      }
+    } catch {
+      // Ignore Media Session errors on restricted contexts
+    }
+  }
+
   function getPosStorageKey(url = window.location.href) {
     return `nl_tts_pos:${String(url || '').split('#')[0]}`;
   }
@@ -80,6 +238,7 @@
         ? queue.length
         : saved?.total || 0
       : queue.length;
+    syncMediaSession();
     onStateChange?.({
       playing,
       paused,
@@ -92,6 +251,7 @@
       rate,
       voiceVolume,
       engineUsed,
+      sleepTimer: getSleepTimerState(),
       ...extra
     });
   }
@@ -553,7 +713,7 @@
       try {
         const audio = new Audio(dataUrl);
         audio.playbackRate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.15));
-        audio.volume = Math.max(0, Math.min(1, (Number(voiceVolume) || 0) / 100));
+        audio.volume = Math.max(0, Math.min(1, ((Number(voiceVolume) || 0) / 100) * sleepFadeFactor));
         currentAudio = audio;
 
         const subs = Array.isArray(chunk?.subSentences) && chunk.subSentences.length > 0
@@ -587,7 +747,14 @@
         emitState();
         const p = audio.play();
         if (p && typeof p.catch === 'function') {
-          p.catch(() => resolve(false));
+          p.catch((err) => {
+            if (currentAudio === audio) currentAudio = null;
+            if (err?.name === 'NotAllowedError') {
+              resolve({ autoplayBlocked: true });
+            } else {
+              resolve(false);
+            }
+          });
         }
       } catch {
         resolve(false);
@@ -640,7 +807,17 @@
           getOrFetchRemoteAudio(currentIndex + 2).catch(() => {});
         }
         if (res?.audioDataUrl) {
-          ok = await playDataUrlAudio(res.audioDataUrl, res.engine, token, chunk);
+          const playRes = await playDataUrlAudio(res.audioDataUrl, res.engine, token, chunk);
+          if (playRes && typeof playRes === 'object' && playRes.autoplayBlocked) {
+            loading = false;
+            playing = false;
+            paused = false;
+            window.NovelLensTtsBgm?.stop();
+            saveChapterPosition(currentIndex, queue.length, lastChunkUrl);
+            emitState({ autoplayBlocked: true });
+            return;
+          }
+          ok = Boolean(playRes);
         }
       }
 
@@ -671,7 +848,16 @@
       saveChapterPosition(0, 0, lastChunkUrl);
       window.NovelLensTtsBgm?.stop();
       clearHighlight();
-      emitState({ finished: true });
+      if (sleepMode === 'end-of-chapter') {
+        clearSleepTimerInternal({ silent: true });
+        emitState({
+          finished: true,
+          sleepStopped: true,
+          sleepMessage: '🌙 Đã dừng đọc theo hẹn giờ (hết chương).'
+        });
+      } else {
+        emitState({ finished: true });
+      }
     }
   }
 
@@ -705,20 +891,57 @@
         voice,
         rate,
         voiceVolume,
-        engineUsed
+        engineUsed,
+        sleepTimer: getSleepTimerState()
       };
+    },
+
+    setMediaMetadata({ title = '', artist = 'NovelLens AI' } = {}) {
+      mediaMeta = {
+        title: String(title || '').trim(),
+        artist: String(artist || 'NovelLens AI').trim()
+      };
+      syncMediaSession();
+    },
+
+    setSleepTimer(mode = 'off') {
+      const m = String(mode || 'off').trim();
+      if (m === 'off') {
+        clearSleepTimerInternal();
+        return getSleepTimerState();
+      }
+      if (m === 'end-of-chapter') {
+        if (sleepTickInterval) {
+          clearInterval(sleepTickInterval);
+          sleepTickInterval = null;
+        }
+        sleepMode = 'end-of-chapter';
+        sleepEndAt = 0;
+        sleepFadeFactor = 1.0;
+        persistSleepTimer();
+        applyEffectiveAudioVolume();
+        emitState();
+        return getSleepTimerState();
+      }
+      const mins = Number(m);
+      if (!Number.isFinite(mins) || mins <= 0) {
+        clearSleepTimerInternal();
+        return getSleepTimerState();
+      }
+      sleepMode = String(Math.round(mins));
+      sleepEndAt = Date.now() + Math.round(mins) * 60 * 1000;
+      sleepFadeFactor = 1.0;
+      persistSleepTimer();
+      applyEffectiveAudioVolume();
+      startSleepTicker();
+      emitState();
+      return getSleepTimerState();
     },
 
     setVoiceVolume(nextVol, { silent = false } = {}) {
       const num = Number(nextVol);
       voiceVolume = Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : 100;
-      if (currentAudio) {
-        try {
-          currentAudio.volume = voiceVolume / 100;
-        } catch {
-          // ignore
-        }
-      }
+      applyEffectiveAudioVolume();
       if (!silent) {
         emitState();
       }

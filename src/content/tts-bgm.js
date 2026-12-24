@@ -22,12 +22,14 @@
 
   let theme = 'off'; // 'off' | 'review-chill' | 'cinematic' | 'ancient' | 'custom'
   let volume = 18; // 0..60 (default 18% sits gently under narrator)
+  let fadeMultiplier = 1.0; // 0..1 used by Sleep Timer smooth fade-out
   let customUrl = '';
   let isPlaying = false;
 
   function computeGain() {
     const pct = Math.max(0, Math.min(60, Number(volume) || 0)) / 100;
-    return Math.max(0.0001, pct * 1.15);
+    const mult = Math.max(0, Math.min(1, Number(fadeMultiplier)));
+    return Math.max(0.0001, pct * 1.15 * mult);
   }
 
   function ensureAudio() {
@@ -412,19 +414,40 @@
     setVolume(nextVol) {
       volume = Math.max(0, Math.min(60, Math.round(Number(nextVol) || 0)));
       if (customAudio) {
-        customAudio.volume = Math.max(0, Math.min(1, volume / 100));
+        customAudio.volume = Math.max(0, Math.min(1, (volume / 100) * fadeMultiplier));
       }
       if (ctx && masterGain && isPlaying) {
         masterGain.gain.setTargetAtTime(computeGain(), ctx.currentTime, 0.05);
       }
     },
 
+    setFadeMultiplier(factor = 1.0) {
+      const num = Number(factor);
+      fadeMultiplier = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 1.0;
+      if (customAudio) {
+        try {
+          customAudio.volume = Math.max(0, Math.min(1, (volume / 100) * fadeMultiplier));
+        } catch {
+          // ignore
+        }
+      }
+      if (ctx && masterGain && isPlaying) {
+        try {
+          masterGain.gain.setTargetAtTime(computeGain(), ctx.currentTime, 0.08);
+        } catch {
+          // ignore
+        }
+      }
+    },
+
     start() {
+      fadeMultiplier = 1.0;
       if (theme === 'off') return;
       startPlayback();
     },
 
     stop() {
+      fadeMultiplier = 1.0;
       stopPlayback();
     }
   };

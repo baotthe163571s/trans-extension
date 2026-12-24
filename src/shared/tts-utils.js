@@ -141,3 +141,101 @@ export function findActiveSubSentenceIndex(subSentences = [], progress = 0) {
   }
   return weights.length - 1;
 }
+
+/**
+ * Formats a remaining Sleep Timer duration (in milliseconds) as MM:SS.
+ */
+export function formatSleepCountdown(remainingMs) {
+  const totalSec = Math.max(0, Math.ceil((Number(remainingMs) || 0) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Scores a DOM link/button candidate as a "Next Chapter" navigation control across
+ * Vietnamese, English, Chinese, and Japanese web novel sites.
+ * Returns a numeric score (<= 0 means reject; >= 40 is a confident Next Chapter link).
+ */
+export function scoreNextChapterCandidate({
+  href = '',
+  text = '',
+  ariaLabel = '',
+  title = '',
+  rel = '',
+  id = '',
+  className = '',
+  disabled = false,
+  currentUrl = ''
+} = {}) {
+  if (disabled) return -100;
+  const cleanHref = String(href || '').trim();
+  const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+  const label = `${cleanText} ${ariaLabel || ''} ${title || ''}`.replace(/\s+/g, ' ').trim();
+  const lowerLabel = label.toLowerCase();
+  const attrs = `${id || ''} ${className || ''}`.toLowerCase();
+  const lowerRel = String(rel || '').toLowerCase();
+
+  // Reject javascript: / anchor-only links unless it's an interactive button with clear next text
+  if (cleanHref && (/^(javascript:|mailto:|tel:)/i.test(cleanHref) || cleanHref === '#')) {
+    if (!/(chương sau|chương tiếp|next chapter|下一章|次の話|次へ)/i.test(lowerLabel)) {
+      return -100;
+    }
+  }
+
+  // Reject same-URL self-links
+  if (cleanHref && currentUrl) {
+    try {
+      const a = new URL(cleanHref, currentUrl);
+      const b = new URL(currentUrl);
+      if (a.origin !== b.origin) return -80; // Avoid external ads / redirects
+      if (a.pathname === b.pathname && a.search === b.search) return -80;
+    } catch {
+      // ignore malformed URL
+    }
+  }
+
+  // Strongly reject Previous / TOC / Login / Comment / Bookmark / Home controls
+  if (
+    /(chương trước|trang trước|quay lại|mục lục|danh sách|trở về|prev|previous|back|index|toc|contents|上一章|上一页|目录|返回|前の話|前へ|目次|đăng nhập|login|comment|bình luận|report|báo lỗi)/i.test(
+      lowerLabel
+    ) ||
+    /(^|[\s_-])(prev|previous|back|toc|index|menu|catalog|disabled)([\s_-]|$)/i.test(attrs)
+  ) {
+    return -100;
+  }
+
+  // Reject overly long sentences (unlikely to be a navigation button)
+  if (cleanText.length > 48) return -50;
+
+  let score = 0;
+
+  // 1. Explicit HTML rel="next"
+  if (/\bnext\b/.test(lowerRel)) score += 60;
+
+  // 2. Strong multilingual "Next Chapter" phrases
+  if (/(chương sau|chương tiếp|chap sau|chap tiếp|tập sau|next chapter|next ep|next episode|下一章|下章|次の話|次の章)/i.test(lowerLabel)) {
+    score += 75;
+  } else if (/^(tiếp|tiếp theo|sau|next|next\s*[›»→>]|下一[页頁]|次へ|›|»|→)$/i.test(cleanText)) {
+    score += 48;
+  } else if (/(tiếp theo|下一[页頁]|次へ|\bnext\b)/i.test(lowerLabel)) {
+    score += 32;
+  }
+
+  // 3. Semantic id / class hints
+  if (/(next[-_]?chap|chap[-_]?next|next[-_]?chapter|chapter[-_]?next|btn[-_]?next|j_chapternext|chapter_next)/i.test(attrs)) {
+    score += 45;
+  } else if (/(^|[\s_-])next([\s_-]|$)/i.test(attrs)) {
+    score += 20;
+  }
+
+  // 4. Chapter-like URL bonus
+  if (
+    cleanHref &&
+    /(\/|^)(chapter|chap|ch|chuong|episode|ep|c|reader|read)[-_/\s]?\d+|\/txt\/\d+\/\d+|\/\d+\.html?($|\?)/i.test(cleanHref)
+  ) {
+    score += 18;
+  }
+
+  return score;
+}

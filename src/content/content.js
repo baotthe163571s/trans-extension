@@ -463,12 +463,17 @@
         if (!hasCustomTts && player && player.getState().voice === 'custom') {
           player.setVoice('vieneu:Ngọc Huyền');
         }
+        player?.setMediaMetadata?.({
+          title: document.title || 'NovelLens AI',
+          artist: activeNovel ? activeNovel.vietnameseTitle || activeNovel.canonicalTitle : 'NovelLens AI'
+        });
         Toolbar.update({
           novelTitle: activeNovel
             ? activeNovel.vietnameseTitle || activeNovel.canonicalTitle
             : '',
           displayMode: settings.displayMode || 'replace',
           autoPullBack: settings.geminiAutoPullBack !== false,
+          ttsAutoNextChapter: Boolean(settings.ttsAutoNextChapter),
           customTts: {
             enabled: hasCustomTts,
             voice: settings.customTtsVoice || ''
@@ -1421,6 +1426,33 @@
         sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsBgmVolume: nextVol }).catch(() => {});
       }
     },
+    onTtsAutoNextToggle: (enabled) => {
+      const nextVal = Boolean(enabled);
+      if (cachedState?.settings) cachedState.settings.ttsAutoNextChapter = nextVal;
+      Toolbar.update({
+        ttsAutoNextChapter: nextVal,
+        progressText: nextVal
+          ? '⏭ Đã BẬT tự động chuyển chương và đọc tiếp.'
+          : 'Đã TẮT tự động chuyển chương khi đọc.',
+        errorText: ''
+      });
+      sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsAutoNextChapter: nextVal }).catch(() => {});
+    },
+    onTtsSleepTimerChange: (mode) => {
+      const player = window.NovelLensTtsPlayer;
+      if (!player?.setSleepTimer) return;
+      const st = player.setSleepTimer(mode);
+      Toolbar.update({
+        tts: player.getState(),
+        progressText:
+          st.mode === 'off'
+            ? 'Đã tắt hẹn giờ dừng đọc.'
+            : st.mode === 'end-of-chapter'
+              ? '🌙 Hẹn giờ: dừng êm sau khi đọc hết chương này.'
+              : `🌙 Hẹn giờ: tự dừng đọc sau ${st.mode} phút (có fade-out).`,
+        errorText: ''
+      });
+    },
     onResumePosition: (info) => {
       if (ReadingTracker && info) {
         ReadingTracker.scrollToPosition(info.lastPageIndex, info.storyType, customContainer);
@@ -1428,14 +1460,244 @@
     }
   });
   refreshStateAndToolbar();
+
+  // ---------------------------------------------------------------------------
+  // v2.4.1 Hands-Free Audiobook: Auto-Next Chapter Detector & Cross-Page Handoff
+  // ---------------------------------------------------------------------------
+  const TTS_AUTO_CONTINUE_KEY = 'nl_tts_auto_continue';
+  const TTS_AUTO_CONTINUE_TTL_MS = 90 * 1000;
+  let autoNextNavTimer = null;
+  let autoContinuePollTimer = null;
+
+  function scoreNextChapterEl(el) {
+    if (!el || !el.isConnected) return -100;
+    if (el.closest?.('#novellens-toolbar-host')) return -100;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return -100;
+    }
+    const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || /\bdisabled\b/i.test(el.className || ''));
+    if (disabled) return -100;
+
+    const href = el.tagName === 'A' ? el.getAttribute('href') || '' : '';
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const label = `${text} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    const lowerLabel = label.toLowerCase();
+    const attrs = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
+    const lowerRel = String(el.getAttribute('rel') || '').toLowerCase();
+
+    if (href && (/^(javascript:|mailto:|tel:)/i.test(href) || href === '#')) {
+      if (!/(chương sau|chương tiếp|next chapter|下一章|次の話|次へ)/i.test(lowerLabel)) return -100;
+    }
+    if (href) {
+      try {
+        const a = new URL(href, window.location.href);
+        const b = new URL(window.location.href);
+        if (a.origin !== b.origin) return -80;
+        if (a.pathname === b.pathname && a.search === b.search) return -80;
+      } catch {
+        // ignore
+      }
+    }
+    if (
+      /(chương trước|trang trước|quay lại|mục lục|danh sách|trở về|prev|previous|back|index|toc|contents|上一章|上一页|目录|返回|前の話|前へ|目次|đăng nhập|login|comment|bình luận|report|báo lỗi)/i.test(
+        lowerLabel
+      ) ||
+      /(^|[\s_-])(prev|previous|back|toc|index|menu|catalog|disabled)([\s_-]|$)/i.test(attrs)
+    ) {
+      return -100;
+    }
+    if (text.length > 48) return -50;
+
+    let score = 0;
+    if (/\bnext\b/.test(lowerRel)) score += 60;
+    if (/(chương sau|chương tiếp|chap sau|chap tiếp|tập sau|next chapter|next ep|next episode|下一章|下章|次の話|次の章)/i.test(lowerLabel)) {
+      score += 75;
+    } else if (/^(tiếp|tiếp theo|sau|next|next\s*[›»→>]|下一[页頁]|次へ|›|»|→)$/i.test(text)) {
+      score += 48;
+    } else if (/(tiếp theo|下一[页頁]|次へ|\bnext\b)/i.test(lowerLabel)) {
+      score += 32;
+    }
+    if (/(next[-_]?chap|chap[-_]?next|next[-_]?chapter|chapter[-_]?next|btn[-_]?next|j_chapternext|chapter_next)/i.test(attrs)) {
+      score += 45;
+    } else if (/(^|[\s_-])next([\s_-]|$)/i.test(attrs)) {
+      score += 20;
+    }
+    if (
+      href &&
+      /(\/|^)(chapter|chap|ch|chuong|episode|ep|c|reader|read)[-_/\s]?\d+|\/txt\/\d+\/\d+|\/\d+\.html?($|\?)/i.test(href)
+    ) {
+      score += 18;
+    }
+    return score;
+  }
+
+  function findNextChapterElement() {
+    const candidates = Array.from(document.querySelectorAll('a[href], button, [role="button"]'));
+    let bestEl = null;
+    let bestScore = 39; // Require >= 40 confidence to avoid accidental clicks
+    for (const el of candidates) {
+      const sc = scoreNextChapterEl(el);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestEl = el;
+      }
+    }
+    return bestEl;
+  }
+
+  function triggerAutoNextChapterForTts() {
+    clearTimeout(autoNextNavTimer);
+    const nextEl = findNextChapterElement();
+    if (!nextEl) {
+      Toolbar.update({
+        progressText: '⏭ Đã đọc hết chương (không tìm thấy nút Chương sau).'
+      });
+      return;
+    }
+    try {
+      sessionStorage.setItem(
+        TTS_AUTO_CONTINUE_KEY,
+        JSON.stringify({ fromUrl: window.location.href, ts: Date.now() })
+      );
+    } catch {
+      // ignore
+    }
+    Toolbar.update({
+      progressText: '⏭ Đã hết chương — tự chuyển sang chương sau...',
+      errorText: ''
+    });
+    autoNextNavTimer = setTimeout(() => {
+      try {
+        nextEl.click();
+      } catch {
+        const href = nextEl.getAttribute?.('href');
+        if (href) window.location.href = new URL(href, window.location.href).href;
+      }
+    }, 1200);
+  }
+
+  function startTtsAutoContinueNow() {
+    const player = window.NovelLensTtsPlayer;
+    if (!player || player.getState().playing) return;
+    const extracted = Extractor.extractParagraphNodes(customContainer);
+    if (detectSecurityChallengeOnPage(extracted.items)) {
+      handleSecurityChallengeDetected();
+      return;
+    }
+    if (!extracted.items || extracted.items.length === 0) return;
+    const currentVoice = player.getState().voice || '';
+    const preferLongChunks = Boolean(
+      currentVoice.startsWith('vieneu:') ||
+        currentVoice === 'custom' ||
+        cachedState?.settings?.customTtsUrl ||
+        cachedState?.settings?.apiKey
+    );
+    Toolbar.update({
+      showTtsPanel: true,
+      progressText: '🔊 Tự động đọc tiếp chương mới...',
+      errorText: ''
+    });
+    player.start(extracted.items, 0, { preferLongChunks });
+  }
+
+  function scheduleAutoContinueTtsIfPending() {
+    clearInterval(autoContinuePollTimer);
+    let pending = null;
+    try {
+      const raw = sessionStorage.getItem(TTS_AUTO_CONTINUE_KEY);
+      if (!raw) return;
+      pending = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!pending || Date.now() - Number(pending.ts || 0) > TTS_AUTO_CONTINUE_TTL_MS) {
+      try {
+        sessionStorage.removeItem(TTS_AUTO_CONTINUE_KEY);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (pending.fromUrl === window.location.href) return;
+
+    const startedAt = Date.now();
+    autoContinuePollTimer = setInterval(() => {
+      if (Date.now() - startedAt > 45000) {
+        clearInterval(autoContinuePollTimer);
+        try {
+          sessionStorage.removeItem(TTS_AUTO_CONTINUE_KEY);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      const { items } = Extractor.extractParagraphNodes(customContainer);
+      if (detectSecurityChallengeOnPage(items)) {
+        clearInterval(autoContinuePollTimer);
+        try {
+          sessionStorage.removeItem(TTS_AUTO_CONTINUE_KEY);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (!items || items.length === 0) return;
+
+      const s = cachedState?.settings;
+      const expectsAutoTranslate =
+        s &&
+        !s.webNovelPaused &&
+        s.readerType !== 'manga' &&
+        s.autoDetectChapterNav !== false &&
+        (Boolean(s.autoTranslateGemini) || Boolean(s.autoTranslateApi));
+      const stats = Renderer.getStats();
+
+      // Wait for translation overlay if auto-translate is enabled, unless enough paragraphs are already overlaid or 6s passed with no translation active
+      const ready = expectsAutoTranslate
+        ? (!translating && !ultraSending && stats.translatedCount > 0) ||
+          (stats.translatedCount >= Math.min(3, items.length) && Date.now() - startedAt > 4500) ||
+          Date.now() - startedAt > 18000
+        : Date.now() - startedAt > 1200;
+
+      if (!ready) return;
+
+      clearInterval(autoContinuePollTimer);
+      try {
+        sessionStorage.removeItem(TTS_AUTO_CONTINUE_KEY);
+      } catch {
+        // ignore
+      }
+      startTtsAutoContinueNow();
+    }, 600);
+  }
+  scheduleAutoContinueTtsIfPending();
+
   window.NovelLensTtsPlayer?.setStateListener((ttsState) => {
     const patch = { tts: ttsState };
     if (ttsState?.errorText) {
       patch.status = 'error';
       patch.errorText = ttsState.errorText;
       patch.expand = true;
+    } else if (ttsState?.autoplayBlocked) {
+      patch.showTtsPanel = true;
+      patch.expand = true;
+      patch.progressText = '▶ Trình duyệt chặn tự phát — bấm "Nghe đọc" (hoặc nút tai nghe) để đọc tiếp chương mới.';
+    } else if (ttsState?.sleepStopped && ttsState?.sleepMessage) {
+      patch.progressText = ttsState.sleepMessage;
     }
     Toolbar.update(patch);
+
+    if (
+      ttsState?.finished &&
+      !ttsState?.sleepStopped &&
+      cachedState?.settings?.ttsAutoNextChapter &&
+      cachedState?.settings?.readerType !== 'manga'
+    ) {
+      triggerAutoNextChapterForTts();
+    }
   });
 
   if (chrome?.storage?.onChanged) {
@@ -1557,6 +1819,7 @@
       MangaRenderer?.clearAll();
       refreshStateAndToolbar();
       scheduleAutoTranslateIfEnabled(0);
+      scheduleAutoContinueTtsIfPending();
     }
   };
   window.addEventListener('popstate', checkUrlChange);

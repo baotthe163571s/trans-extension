@@ -19,9 +19,21 @@
     resumeInfo: null, // Phase 2 Member-only: { lastPageIndex, storyType } | null
     showTtsPanel: false,
     ttsPicking: false,
+    ttsAutoNextChapter: false,
     customTts: { enabled: false, voice: '' },
     bgm: { theme: 'off', volume: 18, customUrl: '' },
-    tts: { playing: false, paused: false, loading: false, index: 0, total: 0, voice: 'vieneu:Ngọc Huyền', rate: 1.15, voiceVolume: 100, engineUsed: 'vieneu-gpu' }
+    tts: {
+      playing: false,
+      paused: false,
+      loading: false,
+      index: 0,
+      total: 0,
+      voice: 'vieneu:Ngọc Huyền',
+      rate: 1.15,
+      voiceVolume: 100,
+      engineUsed: 'vieneu-gpu',
+      sleepTimer: { mode: 'off', remainingMs: 0, label: '' }
+    }
   };
 
   const TOOLBAR_CSS = `
@@ -683,8 +695,46 @@
       });
 
       bgmRow.append(bgmSel, bgmVol, bgmVolLabel);
-      ttsBox.append(ctrlRow, optRow, voiceVolRow, bgmRow);
 
+      // Hands-Free Audiobook row (v2.4.1): Auto-Next Chapter toggle + Sleep Timer
+      const handsFreeRow = document.createElement('div');
+      handsFreeRow.className = 'nl-btn-row';
+      handsFreeRow.style.alignItems = 'center';
+
+      const autoNextBtn = document.createElement('button');
+      autoNextBtn.className = `nl-btn${state.ttsAutoNextChapter ? ' active' : ''}`;
+      autoNextBtn.style.cssText = 'flex:1;font-size:11px;padding:4px 6px;';
+      autoNextBtn.textContent = state.ttsAutoNextChapter ? '⏭ Tự qua chương: BẬT' : '⏭ Tự qua chương';
+      autoNextBtn.title = 'Tự động bấm Chương sau, chờ đắp dịch và đọc nối tiếp khi hết chương';
+      autoNextBtn.addEventListener('click', () =>
+        callbacks.onTtsAutoNextToggle?.(!state.ttsAutoNextChapter)
+      );
+
+      const sleepSel = document.createElement('select');
+      sleepSel.style.cssText =
+        'width:96px;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 5px;font-size:11px;';
+      sleepSel.title = 'Hẹn giờ tự động giảm âm lượng và dừng đọc';
+      const activeSleep = state.tts?.sleepTimer?.mode || 'off';
+      const sleepOpts = [
+        { id: 'off', label: '🌙 Hẹn giờ' },
+        { id: '15', label: '🌙 15 phút' },
+        { id: '30', label: '🌙 30 phút' },
+        { id: '60', label: '🌙 60 phút' },
+        { id: 'end-of-chapter', label: '🌙 Hết chương' }
+      ];
+      for (const sOpt of sleepOpts) {
+        const o = document.createElement('option');
+        o.value = sOpt.id;
+        o.textContent = sOpt.label;
+        if (activeSleep === sOpt.id) o.selected = true;
+        sleepSel.appendChild(o);
+      }
+      sleepSel.addEventListener('change', () => callbacks.onTtsSleepTimerChange?.(sleepSel.value));
+
+      handsFreeRow.append(autoNextBtn, sleepSel);
+      ttsBox.append(ctrlRow, optRow, voiceVolRow, bgmRow, handsFreeRow);
+
+      const sleepLabel = state.tts?.sleepTimer?.label || '';
       if (ttsActive && state.tts.total > 0) {
         const info = document.createElement('div');
         info.style.cssText = 'font-size:11px;color:#fcd34d;';
@@ -700,9 +750,10 @@
                   : state.tts.engineUsed === 'edge'
                     ? 'Edge Neural'
                     : 'Trình duyệt';
+        const sleepSuffix = sleepLabel ? ` • 🌙 ${sleepLabel}` : '';
         info.textContent = state.tts.loading
-          ? `⏳ Đang tạo giọng đọc đoạn ${state.tts.index + 1}/${state.tts.total}...`
-          : `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} đoạn ${state.tts.index + 1}/${state.tts.total} • ${eng}`;
+          ? `⏳ Đang tạo giọng đọc đoạn ${state.tts.index + 1}/${state.tts.total}...${sleepSuffix}`
+          : `${state.tts.paused ? '⏸ Tạm dừng' : '🔊 Đang đọc'} đoạn ${state.tts.index + 1}/${state.tts.total} • ${eng}${sleepSuffix}`;
         ttsBox.appendChild(info);
 
         if (state.tts.engineUsed === 'browser' && state.tts.voice !== 'browser') {
@@ -711,6 +762,11 @@
           tip.textContent = 'Mẹo: Gắn Gemini API Key (miễn phí) trong Cài đặt để bật giọng kể chuyện cảm xúc Nam/Nữ!';
           ttsBox.appendChild(tip);
         }
+      } else if (sleepLabel) {
+        const sleepInfo = document.createElement('div');
+        sleepInfo.style.cssText = 'font-size:11px;color:#fcd34d;';
+        sleepInfo.textContent = `🌙 Hẹn giờ tắt đang bật: ${sleepLabel}`;
+        ttsBox.appendChild(sleepInfo);
       }
 
       panel.appendChild(ttsBox);

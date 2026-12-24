@@ -16,7 +16,9 @@ import { createAppServer } from '../server/src/app.js';
 import { createInMemoryRepo } from './helpers/in-memory-repo.js';
 import {
   findActiveSubSentenceIndex,
+  formatSleepCountdown,
   pcm16Base64ToWavDataUrl,
+  scoreNextChapterCandidate,
   splitTextIntoTtsSentences
 } from '../src/shared/tts-utils.js';
 
@@ -120,7 +122,7 @@ test('splitTextIntoTtsSentences breaks long single-node chapters into natural se
 test('Regression: tts-player adjusts playbackRate live without restarting and applies paused voice changes on resume', () => {
   const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
   assert.match(playerSrc, /currentAudio\.playbackRate\s*=\s*rate/);
-  assert.match(playerSrc, /currentAudio\.volume\s*=\s*voiceVolume\s*\/\s*100/);
+  assert.match(playerSrc, /applyEffectiveAudioVolume\(\)|currentAudio\.volume\s*=/);
   assert.match(playerSrc, /firstChunkMaxChars\s*=\s*140/);
   assert.match(playerSrc, /voiceDirty\s*=\s*true/);
   assert.match(playerSrc, /if\s*\(\s*voiceDirty\s*\)/);
@@ -169,4 +171,79 @@ test('Regression: tts-player supports stop-position persistence and startFromTar
   const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
   assert.match(toolbarSrc, /onTtsPickStart/);
   assert.match(toolbarSrc, /Đọc tiếp/);
+});
+
+test('v2.4.1 scoreNextChapterCandidate & formatSleepCountdown handle VI/EN/ZH/JA links and reject prev/ads', () => {
+  const cur = 'https://www.qidian.com/chapter/1039398211/786421931/';
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://www.qidian.com/chapter/1039398211/786421932/',
+      text: '下一章',
+      id: 'j_chapterNext',
+      currentUrl: cur
+    }) >= 100
+  );
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://truyen.vn/truyen-a/chuong-12',
+      text: 'Chương sau',
+      rel: 'next',
+      currentUrl: 'https://truyen.vn/truyen-a/chuong-11'
+    }) >= 100
+  );
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://ncode.syosetu.com/n1234ab/2/',
+      text: '次の話',
+      currentUrl: 'https://ncode.syosetu.com/n1234ab/1/'
+    }) >= 70
+  );
+  // Reject previous chapter, TOC, disabled, and external ad links
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://truyen.vn/truyen-a/chuong-10',
+      text: 'Chương trước',
+      currentUrl: 'https://truyen.vn/truyen-a/chuong-11'
+    }) < 0
+  );
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://ads.example.com/click',
+      text: 'Next chapter',
+      currentUrl: cur
+    }) < 0
+  );
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://truyen.vn/truyen-a/chuong-12',
+      text: 'Chương sau',
+      disabled: true,
+      currentUrl: 'https://truyen.vn/truyen-a/chuong-11'
+    }) < 0
+  );
+
+  assert.equal(formatSleepCountdown(0), '00:00');
+  assert.equal(formatSleepCountdown(65000), '01:05');
+  assert.equal(formatSleepCountdown(15 * 60 * 1000), '15:00');
+});
+
+test('v2.4.1 Regression: Sleep Timer fade-out, Media Session API, and Auto-Next Chapter TTS wiring', () => {
+  const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
+  assert.match(playerSrc, /navigator\?\.mediaSession/);
+  assert.match(playerSrc, /setSleepTimer\(/);
+  assert.match(playerSrc, /end-of-chapter/);
+  assert.match(playerSrc, /NotAllowedError/);
+
+  const bgmSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-bgm.js'), 'utf8');
+  assert.match(bgmSrc, /setFadeMultiplier\(/);
+
+  const contentSrc = fs.readFileSync(path.join(ROOT, 'src/content/content.js'), 'utf8');
+  assert.match(contentSrc, /function triggerAutoNextChapterForTts\(/);
+  assert.match(contentSrc, /function scheduleAutoContinueTtsIfPending\(/);
+  assert.match(contentSrc, /onTtsAutoNextToggle/);
+  assert.match(contentSrc, /onTtsSleepTimerChange/);
+
+  const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
+  assert.match(toolbarSrc, /Tự qua chương/);
+  assert.match(toolbarSrc, /Hẹn giờ/);
 });

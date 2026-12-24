@@ -140,7 +140,8 @@ export const DEFAULT_SETTINGS = {
   ttsBgmTheme: 'off', // 'off' | 'review-chill' | 'cinematic' | 'ancient' | 'custom'
   ttsBgmVolume: 18,
   ttsVoiceVolume: 100,
-  ttsCustomBgmUrl: ''
+  ttsCustomBgmUrl: '',
+  ttsAutoNextChapter: false
 };
 
 export const STORAGE_KEYS = {
