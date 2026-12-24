@@ -139,3 +139,37 @@ export async function checkR2Health(config) {
     latencyMs
   };
 }
+
+export function buildR2AudioObjectKey(userId, chapterKey, chunkIndex) {
+  const chapHash = sha256Hex(String(chapterKey || ''));
+  return `audio/u_${Number(userId) || 0}/${chapHash}/${Number(chunkIndex) || 0}.bin`;
+}
+
+export async function putR2Object({ key, buffer, contentType = 'audio/mpeg', config }) {
+  const cfg = config?.host ? config : getR2Config(config);
+  if (!cfg.enabled) return { ok: false, error: 'R2 disabled' };
+  const safeKey = String(key || '').replace(/^\/+/, '');
+  const resp = await signedR2Request({
+    method: 'PUT',
+    path: `/${cfg.bucket}/${safeKey}`,
+    body: buffer,
+    contentType,
+    config: cfg
+  });
+  return { ok: resp.ok, httpStatus: resp.status };
+}
+
+export async function getR2Object({ key, config }) {
+  const cfg = config?.host ? config : getR2Config(config);
+  if (!cfg.enabled) return { ok: false, error: 'R2 disabled' };
+  const safeKey = String(key || '').replace(/^\/+/, '');
+  const resp = await signedR2Request({
+    method: 'GET',
+    path: `/${cfg.bucket}/${safeKey}`,
+    config: cfg
+  });
+  if (!resp.ok) return { ok: false, httpStatus: resp.status };
+  const buf = Buffer.from(await resp.arrayBuffer());
+  const contentType = (resp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+  return { ok: true, buffer: buf, contentType };
+}

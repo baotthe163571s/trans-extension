@@ -90,21 +90,46 @@
     });
   }
 
+  function sendBgAsync(action, payload) {
+    return new Promise((resolve) => {
+      if (!chrome?.runtime?.sendMessage) {
+        resolve(null);
+        return;
+      }
+      chrome.runtime.sendMessage({ action, payload }, (res) => {
+        if (chrome.runtime.lastError || !res?.ok) {
+          resolve(null);
+        } else {
+          resolve(res.data || null);
+        }
+      });
+    });
+  }
+
   async function getChunk(chapterKey, chunkIndex) {
     try {
       const db = await openDb();
-      return await new Promise((resolve) => {
+      const localHit = await new Promise((resolve) => {
         const tx = db.transaction(STORE_CHUNKS, 'readonly');
         const req = tx.objectStore(STORE_CHUNKS).get(`${chapterKey}#${chunkIndex}`);
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => resolve(null);
       });
+      if (localHit?.audioDataUrl) return localHit;
     } catch {
-      return null;
+      // fall through to R2
     }
+    if (chapterKey && !chapterKey.startsWith('guest::')) {
+      const r2Hit = await sendBgAsync('R2_GET_AUDIO_CHUNK', { chapterKey, chunkIndex });
+      if (r2Hit?.audioDataUrl) {
+        putChunk(chapterKey, chunkIndex, r2Hit.audioDataUrl, { skipR2Upload: true }).catch(() => {});
+        return { audioDataUrl: r2Hit.audioDataUrl, engine: 'r2-cloud' };
+      }
+    }
+    return null;
   }
 
-  async function putChunk(chapterKey, chunkIndex, audioDataUrl, { title = '', engine = 'vieneu-gpu' } = {}) {
+  async function putChunk(chapterKey, chunkIndex, audioDataUrl, { title = '', engine = 'vieneu-gpu', skipR2Upload = false } = {}) {
     if (!chapterKey || !audioDataUrl) return false;
     try {
       const db = await openDb();
@@ -128,6 +153,9 @@
         tx.onerror = () => resolve(false);
       });
       pruneOldChaptersIfNeeded(db).catch(() => {});
+      if (!skipR2Upload && !chapterKey.startsWith('guest::')) {
+        sendBgAsync('R2_PUT_AUDIO_CHUNK', { chapterKey, chunkIndex, audioDataUrl }).catch(() => {});
+      }
       return true;
     } catch {
       return false;

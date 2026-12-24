@@ -3397,6 +3397,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: true, data: { cleared: true } };
       }
 
+      case ACTIONS.R2_GET_AUDIO_CHUNK: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const token = await getAuthTokenForOrigin(apiBase);
+        if (!token) return { ok: false, error: 'Chưa đăng nhập' };
+        const q = new URLSearchParams({
+          chapterKey: String(payload.chapterKey || ''),
+          chunkIndex: String(payload.chunkIndex ?? 0)
+        });
+        const resp = await fetch(`${apiBase}/api/audio/chunk?${q.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+        const json = await resp.json().catch(() => null);
+        return json?.ok && json.audioDataUrl
+          ? { ok: true, data: { audioDataUrl: json.audioDataUrl } }
+          : { ok: false, error: 'Not found' };
+      }
+
+      case ACTIONS.R2_PUT_AUDIO_CHUNK: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const token = await getAuthTokenForOrigin(apiBase);
+        if (!token) return { ok: false, error: 'Chưa đăng nhập' };
+        const resp = await fetch(`${apiBase}/api/audio/chunk`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            chapterKey: payload.chapterKey,
+            chunkIndex: payload.chunkIndex,
+            audioDataUrl: payload.audioDataUrl
+          })
+        });
+        return { ok: resp.ok, data: { synced: resp.ok } };
+      }
+
       case ACTIONS.TTS_LOCK_CLAIM: {
         const reqTabId = sender?.tab?.id || null;
         if (!reqTabId) return { ok: true, data: { granted: true } };

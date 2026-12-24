@@ -35,7 +35,7 @@ import {
   isVieNeuVoice,
   synthesizeVieNeuTts
 } from './tts-vieneu.js';
-import { checkR2Health } from './r2-storage.js';
+import { buildR2AudioObjectKey, checkR2Health, getR2Object, putR2Object } from './r2-storage.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -301,6 +301,51 @@ export function createAppServer(repo, rawConfig = {}) {
         })
       ) {
         return;
+      }
+
+      // -----------------------------------------------------------------------
+      // GET / PUT /api/audio/chunk — Account-scoped Cloudflare R2 audio sync
+      // -----------------------------------------------------------------------
+      if (pathname === '/api/audio/chunk' && (req.method === 'GET' || req.method === 'PUT')) {
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để đồng bộ âm thanh qua R2.' });
+        }
+
+        if (req.method === 'GET') {
+          const chapterKey = String(urlObj.searchParams.get('chapterKey') || '').trim();
+          const chunkIndex = Number(urlObj.searchParams.get('chunkIndex'));
+          if (!chapterKey || !Number.isFinite(chunkIndex) || chunkIndex < 0) {
+            return sendJson(res, 400, { ok: false, error: 'Thiếu chapterKey hoặc chunkIndex.' });
+          }
+          const objKey = buildR2AudioObjectKey(authCtx.user.id, chapterKey, chunkIndex);
+          const r2Obj = await getR2Object({ key: objKey, config });
+          if (!r2Obj.ok || !r2Obj.buffer?.length) {
+            return sendJson(res, 404, { ok: false, error: 'Chưa có trên R2.' });
+          }
+          const b64 = r2Obj.buffer.toString('base64');
+          return sendJson(res, 200, {
+            ok: true,
+            audioDataUrl: `data:${r2Obj.contentType || 'audio/mpeg'};base64,${b64}`
+          });
+        }
+
+        const body = await readJsonBody(req);
+        const chapterKey = String(body.chapterKey || '').trim();
+        const chunkIndex = Number(body.chunkIndex);
+        const audioDataUrl = String(body.audioDataUrl || '');
+        const match = audioDataUrl.match(/^data:(audio\/[a-z0-9.+-]+);base64,(.+)$/i);
+        if (!chapterKey || !Number.isFinite(chunkIndex) || chunkIndex < 0 || !match) {
+          return sendJson(res, 400, { ok: false, error: 'Dữ liệu audio chunk không hợp lệ.' });
+        }
+        const contentType = match[1];
+        const buffer = Buffer.from(match[2], 'base64');
+        if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+          return sendJson(res, 400, { ok: false, error: 'Kích thước chunk vượt quá giới hạn.' });
+        }
+        const objKey = buildR2AudioObjectKey(authCtx.user.id, chapterKey, chunkIndex);
+        const putRes = await putR2Object({ key: objKey, buffer, contentType, config });
+        return sendJson(res, putRes.ok ? 200 : 502, { ok: Boolean(putRes.ok), key: objKey });
       }
 
       // -----------------------------------------------------------------------
