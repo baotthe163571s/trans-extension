@@ -35,6 +35,7 @@ import {
   isVieNeuVoice,
   synthesizeVieNeuTts
 } from './tts-vieneu.js';
+import { checkR2Health } from './r2-storage.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -300,6 +301,22 @@ export function createAppServer(repo, rawConfig = {}) {
         })
       ) {
         return;
+      }
+
+      // -----------------------------------------------------------------------
+      // GET /api/r2/health — Verify Cloudflare R2 S3 connection (0-SQL)
+      // -----------------------------------------------------------------------
+      if (req.method === 'GET' && pathname === '/api/r2/health') {
+        try {
+          const r2Res = await checkR2Health(config);
+          return sendJson(res, r2Res.ok || !r2Res.configured ? 200 : 502, r2Res);
+        } catch (err) {
+          return sendJson(res, 502, {
+            ok: false,
+            configured: true,
+            error: err?.message || 'Không kết nối được Cloudflare R2.'
+          });
+        }
       }
 
       // -----------------------------------------------------------------------
