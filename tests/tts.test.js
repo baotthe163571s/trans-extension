@@ -19,6 +19,7 @@ import {
   formatSleepCountdown,
   pcm16Base64ToWavDataUrl,
   scoreNextChapterCandidate,
+  splitDialogueSegments,
   splitTextIntoTtsSentences
 } from '../src/shared/tts-utils.js';
 
@@ -246,4 +247,39 @@ test('v2.4.1 Regression: Sleep Timer fade-out, Media Session API, and Auto-Next 
   const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
   assert.match(toolbarSrc, /Tự qua chương/);
   assert.match(toolbarSrc, /Hẹn giờ/);
+});
+
+test('v2.4.2 splitDialogueSegments separates narration and quoted dialogue cleanly', () => {
+  const segs = splitDialogueSegments(
+    'Đường Vũ Lân ngẩng đầu nói: “Em đừng sợ, anh sẽ bảo vệ em!” Cô bé khẽ gật đầu.'
+  );
+  assert.equal(segs.length, 3);
+  assert.equal(segs[0].role, 'narration');
+  assert.match(segs[0].text, /Đường Vũ Lân/);
+  assert.equal(segs[1].role, 'dialogue');
+  assert.equal(segs[1].text, '“Em đừng sợ, anh sẽ bảo vệ em!”');
+  assert.equal(segs[2].role, 'narration');
+  assert.equal(segs[2].text, 'Cô bé khẽ gật đầu.');
+
+  const plain = splitDialogueSegments('Một đoạn dẫn chuyện thuần túy không có lời thoại.');
+  assert.equal(plain.length, 1);
+  assert.equal(plain[0].role, 'narration');
+});
+
+test('v2.4.2 Regression: 1-role / multi-role TTS mode and 3-layer System Health Check wiring', () => {
+  const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
+  assert.match(playerSrc, /setRoleMode\(/);
+  assert.match(playerSrc, /setDialogueVoice\(/);
+  assert.match(playerSrc, /resolveEffectiveVoiceForChunk\(/);
+
+  const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
+  assert.match(toolbarSrc, /🎙 1 vai/);
+  assert.match(toolbarSrc, /🎭 Phân vai/);
+
+  const appSrc = fs.readFileSync(path.join(ROOT, 'server/src/app.js'), 'utf8');
+  assert.match(appSrc, /pathname === '\/api\/tts\/health'/);
+
+  const optionsHtml = fs.readFileSync(path.join(ROOT, 'src/options/options.html'), 'utf8');
+  assert.match(optionsHtml, /id="btnCheckSystemHealth"/);
+  assert.match(optionsHtml, /id="systemHealthBody"/);
 });

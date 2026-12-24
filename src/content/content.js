@@ -455,6 +455,12 @@
         if (player && settings.ttsVoiceVolume !== undefined) {
           player.setVoiceVolume(settings.ttsVoiceVolume);
         }
+        if (player && settings.ttsRoleMode) {
+          player.setRoleMode?.(settings.ttsRoleMode);
+        }
+        if (player && settings.ttsDialogueVoice) {
+          player.setDialogueVoice?.(settings.ttsDialogueVoice);
+        }
         bgm?.configure({
           theme: settings.ttsBgmTheme || 'off',
           volume: settings.ttsBgmVolume ?? 18,
@@ -1405,6 +1411,25 @@
     onTtsNext: () => window.NovelLensTtsPlayer?.next(),
     onTtsStop: () => window.NovelLensTtsPlayer?.stop(),
     onTtsVoiceChange: (v) => window.NovelLensTtsPlayer?.setVoice(v),
+    onTtsRoleModeChange: (mode) => {
+      const nextMode = mode === 'dialogue' ? 'dialogue' : 'single';
+      window.NovelLensTtsPlayer?.setRoleMode?.(nextMode);
+      if (cachedState?.settings) cachedState.settings.ttsRoleMode = nextMode;
+      Toolbar.update({
+        tts: window.NovelLensTtsPlayer?.getState(),
+        progressText:
+          nextMode === 'dialogue'
+            ? '🎭 Đã bật chế độ Phân vai (dẫn chuyện + lời thoại riêng).'
+            : '🎙 Đã chuyển về chế độ đọc 1 vai.'
+      });
+      sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsRoleMode: nextMode }).catch(() => {});
+    },
+    onTtsDialogueVoiceChange: (v) => {
+      window.NovelLensTtsPlayer?.setDialogueVoice?.(v);
+      if (cachedState?.settings) cachedState.settings.ttsDialogueVoice = v;
+      Toolbar.update({ tts: window.NovelLensTtsPlayer?.getState() });
+      sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, { ttsDialogueVoice: v }).catch(() => {});
+    },
     onTtsRateChange: (r) => window.NovelLensTtsPlayer?.setRate(r),
     onTtsVoiceVolumeChange: (nextVol, persist = false) => {
       window.NovelLensTtsPlayer?.setVoiceVolume(nextVol, { silent: !persist });

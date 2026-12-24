@@ -460,6 +460,116 @@ function wireEvents() {
     }
   });
 
+  $('btnCheckSystemHealth')?.addEventListener('click', async () => {
+    const tbody = $('systemHealthBody');
+    const btn = $('btnCheckSystemHealth');
+    if (!tbody) return;
+    const baseUrl = ($('optDbApiUrl')?.value || state.settings?.dbApiUrl || 'https://novellens-bridge-api.onrender.com')
+      .trim()
+      .replace(/\/+$/, '');
+
+    const renderRows = (rows) => {
+      tbody.textContent = '';
+      for (const r of rows) {
+        const tr = document.createElement('tr');
+        const tdEp = document.createElement('td');
+        tdEp.innerHTML = `<strong>${r.name}</strong><div class="muted small"><code>${r.endpoint}</code></div>`;
+        const tdSt = document.createElement('td');
+        tdSt.textContent = r.status;
+        const tdMs = document.createElement('td');
+        tdMs.innerHTML = r.ms !== null ? `<code>${r.ms} ms</code>` : '—';
+        const tdDet = document.createElement('td');
+        tdDet.className = 'small';
+        tdDet.textContent = r.detail;
+        tr.append(tdEp, tdSt, tdMs, tdDet);
+        tbody.appendChild(tr);
+      }
+    };
+
+    const probe = async (url, timeoutMs = 15000) => {
+      const t0 = performance.now();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, { signal: ctrl.signal });
+        const ms = Math.round(performance.now() - t0);
+        const data = await resp.json().catch(() => null);
+        return { ok: resp.ok, httpStatus: resp.status, ms, data };
+      } catch (err) {
+        return {
+          ok: false,
+          httpStatus: 0,
+          ms: Math.round(performance.now() - t0),
+          error: err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Offline'
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    if (btn) btn.disabled = true;
+    renderRows([
+      { name: 'Render Bridge API', endpoint: '/ping', status: '⏳ Đang đo...', ms: null, detail: 'Đang gửi yêu cầu...' },
+      { name: 'Render Bridge API', endpoint: '/api/health', status: '⏳ Đang đo...', ms: null, detail: 'Đang kiểm tra Cloud DB & Auth...' },
+      { name: 'VieNeu GPU TTS', endpoint: '/api/tts/health', status: '⏳ Đang đo...', ms: null, detail: 'Đang kiểm tra RTX GPU Node...' }
+    ]);
+
+    try {
+      const [pingRes, apiRes, gpuRes] = await Promise.all([
+        probe(`${baseUrl}/ping`, 20000),
+        probe(`${baseUrl}/api/health`, 20000),
+        probe(`${baseUrl}/api/tts/health`, 12000)
+      ]);
+
+      const pingDetail = pingRes.ok && pingRes.data
+        ? `serverMode: ${pingRes.data.serverMode || 'cloud'}, apiVersion: ${pingRes.data.apiVersion || '2.0'}`
+        : pingRes.error || `HTTP ${pingRes.httpStatus}`;
+
+      const apiDetail = apiRes.ok && apiRes.data?.ok
+        ? 'Cloud DB & Auth hoạt động ổn định'
+        : apiRes.data?.error || apiRes.error || `HTTP ${apiRes.httpStatus}`;
+
+      let gpuDetail = gpuRes.data?.error || gpuRes.error || `HTTP ${gpuRes.httpStatus}`;
+      if (gpuRes.ok && gpuRes.data?.ok) {
+        const g = gpuRes.data.gpu || {};
+        const c = gpuRes.data.concurrency || {};
+        const upMins = Math.round((Number(gpuRes.data.uptime_sec) || 0) / 60);
+        gpuDetail =
+          `${g.name || 'GPU'} (CUDA: ${g.cuda ? 'true' : 'false'}), ` +
+          `VRAM ${g.vram_allocated_mb ?? '?'} / ${g.vram_total_mb ?? '?'} MB, ` +
+          `ffmpeg: ${gpuRes.data.ffmpeg ? 'true' : 'false'}, ` +
+          `${gpuRes.data.voices_count ?? '?'} giọng, ` +
+          `hàng đợi (${c.active ?? 0}/${c.max ?? 1}), uptime ~${upMins} phút`;
+      }
+
+      renderRows([
+        {
+          name: 'Render Bridge API',
+          endpoint: '/ping',
+          status: pingRes.ok ? `🟢 OK (${pingRes.httpStatus})` : `🔴 Lỗi (${pingRes.httpStatus || 'ERR'})`,
+          ms: pingRes.ms,
+          detail: pingDetail
+        },
+        {
+          name: 'Render Bridge API',
+          endpoint: '/api/health',
+          status: apiRes.ok && apiRes.data?.ok ? `🟢 OK (${apiRes.httpStatus})` : `🔴 Lỗi (${apiRes.httpStatus || 'ERR'})`,
+          ms: apiRes.ms,
+          detail: apiDetail
+        },
+        {
+          name: 'VieNeu GPU TTS',
+          endpoint: gpuRes.data?.url ? gpuRes.data.url.replace(/^https?:\/\//i, '') : '/api/tts/health',
+          status: gpuRes.ok && gpuRes.data?.ok ? `🟢 OK (${gpuRes.httpStatus})` : `🔴 Offline (${gpuRes.httpStatus || 'ERR'})`,
+          ms: gpuRes.data?.latencyMs ?? gpuRes.ms,
+          detail: gpuDetail
+        }
+      ]);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   $('btnExportJson').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify({ novels: state.novels }, null, 2)], {
       type: 'application/json'

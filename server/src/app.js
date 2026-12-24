@@ -303,6 +303,47 @@ export function createAppServer(repo, rawConfig = {}) {
       }
 
       // -----------------------------------------------------------------------
+      // GET /api/tts/health — Live VieNeu GPU Worker health proxy (0-SQL)
+      // -----------------------------------------------------------------------
+      if (req.method === 'GET' && pathname === '/api/tts/health') {
+        const vieneuCfg = getVieNeuConfig(config);
+        if (!vieneuCfg.enabled) {
+          return sendJson(res, 200, {
+            ok: false,
+            configured: false,
+            error: 'VIENEU_GPU_URL chưa được cấu hình.'
+          });
+        }
+        const healthUrl = vieneuCfg.baseUrl.replace(/\/v1\/audio\/speech$/i, '') + '/health';
+        const started = Date.now();
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 6000);
+        try {
+          const resp = await fetch(healthUrl, { signal: ctrl.signal });
+          const latencyMs = Date.now() - started;
+          const data = await resp.json().catch(() => null);
+          return sendJson(res, resp.ok ? 200 : 502, {
+            ok: Boolean(resp.ok && data?.ok),
+            configured: true,
+            url: healthUrl,
+            httpStatus: resp.status,
+            latencyMs,
+            ...(data && typeof data === 'object' ? data : {})
+          });
+        } catch (err) {
+          return sendJson(res, 502, {
+            ok: false,
+            configured: true,
+            url: healthUrl,
+            latencyMs: Date.now() - started,
+            error: err?.name === 'AbortError' ? 'Timeout (6s)' : err?.message || 'Offline'
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      // -----------------------------------------------------------------------
       // GET /api/tts/voices & POST /api/tts/speak — Edge Neural + VieNeu GPU proxy
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/tts/voices') {

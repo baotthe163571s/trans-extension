@@ -23,6 +23,8 @@
   let paused = false;
   let voiceDirty = false;
   let voice = 'vieneu:Ngọc Huyền';
+  let roleMode = 'single'; // 'single' (1 vai) | 'dialogue' (Phân vai: dẫn chuyện + lời thoại)
+  let dialogueVoice = 'vieneu:Hải Đăng';
   let rate = 1.15;
   let voiceVolume = 100; // 0..100
   let loading = false;
@@ -248,6 +250,8 @@
       resumeIndex,
       resumeTotal,
       voice,
+      roleMode,
+      dialogueVoice,
       rate,
       voiceVolume,
       engineUsed,
@@ -469,11 +473,35 @@
     return String(el.innerText || el.textContent || fallbackText || '').trim();
   }
 
+  function splitDialogueParts(rawText) {
+    const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+    if (!text) return [];
+    const quoteRe = /(“[^”\n]{2,}”|"[^"\n]{2,}"|「[^」\n]{2,}」|『[^』\n]{2,}』)/g;
+    const parts = [];
+    let lastIdx = 0;
+    let m;
+    while ((m = quoteRe.exec(text)) !== null) {
+      if (m.index > lastIdx) {
+        const narr = text.slice(lastIdx, m.index).replace(/\s+/g, ' ').trim();
+        if (narr) parts.push({ text: narr, role: 'narration' });
+      }
+      const speech = m[0].replace(/\s+/g, ' ').trim();
+      if (speech) parts.push({ text: speech, role: 'dialogue' });
+      lastIdx = m.index + m[0].length;
+    }
+    if (lastIdx < text.length) {
+      const tail = text.slice(lastIdx).replace(/\s+/g, ' ').trim();
+      if (tail) parts.push({ text: tail, role: 'narration' });
+    }
+    return parts.length > 0 ? parts : [{ text: text.replace(/\s+/g, ' ').trim(), role: 'narration' }];
+  }
+
   function buildSentenceQueue(paragraphItems = [], { maxChars = 185, firstChunkMaxChars = 140 } = {}) {
     const result = [];
     let pendingText = '';
     let pendingElement = null;
     let pendingSubs = [];
+    let pendingRole = 'narration';
 
     const flushPending = (pauseMs = 240) => {
       if (!pendingText.trim()) return;
@@ -481,6 +509,7 @@
         element: pendingElement,
         text: pendingText.trim(),
         subSentences: pendingSubs.slice(),
+        role: pendingRole,
         pauseAfterMs: pauseMs
       });
       pendingText = '';
@@ -491,31 +520,33 @@
     for (const item of paragraphItems) {
       if (!item || (!item.element && !item.text)) continue;
       const raw = extractParagraphText(item.element, item.text);
-      // Always split into individual readable sentences (~150 chars max) for accurate live tracking
-      const sentences = splitTextIntoSentences(raw, maxChars >= 350 ? 150 : maxChars);
-      for (let i = 0; i < sentences.length; i++) {
-        const s = sentences[i];
-        // Fast-Start Chunk 0: keep the very first chunk short (~140 chars) so playback begins 3x-4x faster!
-        const activeLimit = result.length === 0 ? Math.min(maxChars, firstChunkMaxChars) : maxChars;
-        if (maxChars >= 350) {
-          if (pendingText && pendingText.length + 1 + s.text.length > activeLimit) {
-            flushPending(100);
+      const roleSegments = roleMode === 'dialogue' ? splitDialogueParts(raw) : [{ text: raw, role: 'narration' }];
+      for (const seg of roleSegments) {
+        const sentences = splitTextIntoSentences(seg.text, maxChars >= 350 ? 150 : maxChars);
+        for (let i = 0; i < sentences.length; i++) {
+          const s = sentences[i];
+          const activeLimit = result.length === 0 ? Math.min(maxChars, firstChunkMaxChars) : maxChars;
+          if (maxChars >= 350) {
+            if (pendingText && (pendingRole !== seg.role || pendingText.length + 1 + s.text.length > activeLimit)) {
+              flushPending(100);
+            }
+            if (!pendingElement) pendingElement = item.element || null;
+            pendingRole = seg.role;
+            pendingText = pendingText ? `${pendingText} ${s.text}` : s.text;
+            pendingSubs.push({ element: item.element || null, text: s.text });
+            if (result.length === 0 && pendingText.length >= 45) {
+              flushPending(100);
+            }
+          } else {
+            const isLastInNode = i === sentences.length - 1;
+            result.push({
+              element: item.element || null,
+              text: s.text,
+              subSentences: [{ element: item.element || null, text: s.text }],
+              role: seg.role,
+              pauseAfterMs: isLastInNode ? Math.max(s.pauseAfterMs, 240) : s.pauseAfterMs
+            });
           }
-          if (!pendingElement) pendingElement = item.element || null;
-          pendingText = pendingText ? `${pendingText} ${s.text}` : s.text;
-          pendingSubs.push({ element: item.element || null, text: s.text });
-          // Flush chunk 0 immediately once it reaches a full first sentence (>= 45 chars)
-          if (result.length === 0 && pendingText.length >= 45) {
-            flushPending(100);
-          }
-        } else {
-          const isLastInNode = i === sentences.length - 1;
-          result.push({
-            element: item.element || null,
-            text: s.text,
-            subSentences: [{ element: item.element || null, text: s.text }],
-            pauseAfterMs: isLastInNode ? Math.max(s.pauseAfterMs, 240) : s.pauseAfterMs
-          });
         }
       }
     }
@@ -620,7 +651,14 @@
     });
   }
 
-  function requestRemoteAudio(text) {
+  function resolveEffectiveVoiceForChunk(chunk) {
+    if (roleMode === 'dialogue' && chunk?.role === 'dialogue' && dialogueVoice) {
+      return dialogueVoice;
+    }
+    return voice;
+  }
+
+  function requestRemoteAudio(text, effectiveVoice = voice) {
     return new Promise((resolve) => {
       if (!chrome?.runtime?.sendMessage) {
         resolve(null);
@@ -629,7 +667,7 @@
       chrome.runtime.sendMessage(
         {
           action: 'TTS_SYNTHESIZE',
-          payload: { text, voice, rate: 1.0, pitch: voice === 'vi-VN-NamMinhNeural' ? -2 : 0 }
+          payload: { text, voice: effectiveVoice, rate: 1.0, pitch: effectiveVoice === 'vi-VN-NamMinhNeural' ? -2 : 0 }
         },
         (res) => {
           if (chrome.runtime.lastError || !res?.ok || !res.data?.audioDataUrl) {
@@ -647,16 +685,19 @@
   }
 
   function getOrFetchRemoteAudio(index) {
-    if (voice === 'browser' || index < 0 || index >= queue.length) return Promise.resolve(null);
-    const text = queue[index]?.text || '';
+    if (index < 0 || index >= queue.length) return Promise.resolve(null);
+    const chunk = queue[index];
+    const effectiveVoice = resolveEffectiveVoiceForChunk(chunk);
+    if (effectiveVoice === 'browser') return Promise.resolve(null);
+    const text = chunk?.text || '';
     if (!text) return Promise.resolve(null);
-    const key = `${voice}|${index}`;
+    const key = `${effectiveVoice}|${index}`;
     if (!prefetchCache.has(key)) {
       if (prefetchCache.size > 14) {
         const firstKey = prefetchCache.keys().next().value;
         prefetchCache.delete(firstKey);
       }
-      prefetchCache.set(key, requestRemoteAudio(text));
+      prefetchCache.set(key, requestRemoteAudio(text, effectiveVoice));
     }
     return prefetchCache.get(key);
   }
@@ -957,6 +998,26 @@
       } else if (playing && paused) {
         voiceDirty = true;
         emitState();
+      } else {
+        emitState();
+      }
+    },
+
+    setRoleMode(nextMode) {
+      const normalized = nextMode === 'dialogue' ? 'dialogue' : 'single';
+      if (normalized === roleMode) return;
+      roleMode = normalized;
+      prefetchCache.clear();
+      emitState();
+    },
+
+    setDialogueVoice(nextVoice) {
+      const normalized = String(nextVoice || 'vieneu:Hải Đăng');
+      if (normalized === dialogueVoice) return;
+      dialogueVoice = normalized;
+      prefetchCache.clear();
+      if (playing && !paused && roleMode === 'dialogue') {
+        playFromIndex(currentIndex);
       } else {
         emitState();
       }

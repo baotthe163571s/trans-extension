@@ -239,3 +239,36 @@ export function scoreNextChapterCandidate({
 
   return score;
 }
+
+/**
+ * Splits a paragraph into ordered narration and quoted dialogue segments
+ * so Multi-Voice Dialogue TTS can read narration with the primary voice
+ * and quoted speech ("...", “...”, 「...」) with a separate dialogue voice.
+ */
+export function splitDialogueSegments(rawText) {
+  const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return [];
+
+  // Match double-quoted speech across Vietnamese/English/CJK quotation marks
+  const quoteRe = /(“[^”\n]{2,}”|"[^"\n]{2,}"|「[^」\n]{2,}」|『[^』\n]{2,}』)/g;
+  const segments = [];
+  let lastIdx = 0;
+  let match;
+
+  while ((match = quoteRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      const narr = text.slice(lastIdx, match.index).replace(/\s+/g, ' ').trim();
+      if (narr) segments.push({ text: narr, role: 'narration' });
+    }
+    const speech = match[0].replace(/\s+/g, ' ').trim();
+    if (speech) segments.push({ text: speech, role: 'dialogue' });
+    lastIdx = match.index + match[0].length;
+  }
+
+  if (lastIdx < text.length) {
+    const tail = text.slice(lastIdx).replace(/\s+/g, ' ').trim();
+    if (tail) segments.push({ text: tail, role: 'narration' });
+  }
+
+  return segments.length > 0 ? segments : [{ text: text.replace(/\s+/g, ' ').trim(), role: 'narration' }];
+}

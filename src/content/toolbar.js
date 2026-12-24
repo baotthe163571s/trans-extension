@@ -29,6 +29,8 @@
       index: 0,
       total: 0,
       voice: 'vieneu:Ngọc Huyền',
+      roleMode: 'single',
+      dialogueVoice: 'vieneu:Hải Đăng',
       rate: 1.15,
       voiceVolume: 100,
       engineUsed: 'vieneu-gpu',
@@ -618,6 +620,57 @@
 
       optRow.append(voiceSel, rateSel);
 
+      // Role Mode row (v2.4.2): 1 vai (Single) vs Phân vai (Narration + Dialogue)
+      const roleRow = document.createElement('div');
+      roleRow.className = 'nl-btn-row';
+      roleRow.style.alignItems = 'center';
+
+      const activeRoleMode = state.tts?.roleMode === 'dialogue' ? 'dialogue' : 'single';
+      const singleRoleBtn = document.createElement('button');
+      singleRoleBtn.className = `nl-btn${activeRoleMode === 'single' ? ' active' : ''}`;
+      singleRoleBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 7px;';
+      singleRoleBtn.textContent = '🎙 1 vai';
+      singleRoleBtn.title = 'Đọc toàn bộ chương bằng 1 giọng duy nhất';
+      singleRoleBtn.addEventListener('click', () => callbacks.onTtsRoleModeChange?.('single'));
+
+      const dialogueRoleBtn = document.createElement('button');
+      dialogueRoleBtn.className = `nl-btn${activeRoleMode === 'dialogue' ? ' active' : ''}`;
+      dialogueRoleBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 7px;';
+      dialogueRoleBtn.textContent = '🎭 Phân vai';
+      dialogueRoleBtn.title = 'Tự tách lời dẫn chuyện và lời thoại trong ngoặc kép để đọc bằng 2 giọng khác nhau';
+      dialogueRoleBtn.addEventListener('click', () => callbacks.onTtsRoleModeChange?.('dialogue'));
+
+      roleRow.append(singleRoleBtn, dialogueRoleBtn);
+
+      if (activeRoleMode === 'dialogue') {
+        const dlgVoiceSel = document.createElement('select');
+        dlgVoiceSel.style.cssText =
+          'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;background:#1e1b18;color:#f5ede0;border:1px solid rgba(245,158,11,0.38);border-radius:6px;padding:4px 5px;font-size:11px;';
+        dlgVoiceSel.title = 'Giọng đọc riêng cho lời thoại nhân vật ("...")';
+        const activeDlgVoice = state.tts?.dialogueVoice || 'vieneu:Hải Đăng';
+        const dlgVoices = [
+          { id: 'vieneu:Hải Đăng', label: '💬 Thoại: Hải Đăng (Nam)' },
+          { id: 'vieneu:Bình', label: '💬 Thoại: Bình (GPU Nam)' },
+          { id: 'vieneu:Tuyên', label: '💬 Thoại: Tuyên (GPU Trầm)' },
+          { id: 'vieneu:Thiện Minh', label: '💬 Thoại: Thiện Minh (Nam)' },
+          { id: 'vieneu:Ngọc Huyền', label: '💬 Thoại: Ngọc Huyền (Nữ)' },
+          { id: 'vieneu:Ngọc', label: '💬 Thoại: Ngọc (GPU Nữ)' },
+          { id: 'vieneu:Trúc Ly', label: '💬 Thoại: Trúc Ly (Nữ)' },
+          { id: 'vieneu:Ly', label: '💬 Thoại: Ly (GPU Nam Bộ)' },
+          { id: 'vi-VN-NamMinhNeural', label: '💬 Thoại: Nam Minh (Edge)' },
+          { id: 'vi-VN-HoaiMyNeural', label: '💬 Thoại: Hoài My (Edge)' }
+        ];
+        for (const dv of dlgVoices) {
+          const o = document.createElement('option');
+          o.value = dv.id;
+          o.textContent = dv.label;
+          if (activeDlgVoice === dv.id) o.selected = true;
+          dlgVoiceSel.appendChild(o);
+        }
+        dlgVoiceSel.addEventListener('change', () => callbacks.onTtsDialogueVoiceChange?.(dlgVoiceSel.value));
+        roleRow.appendChild(dlgVoiceSel);
+      }
+
       // Voice Volume Slider Row
       const voiceVolRow = document.createElement('div');
       voiceVolRow.className = 'nl-btn-row';
@@ -732,7 +785,7 @@
       sleepSel.addEventListener('change', () => callbacks.onTtsSleepTimerChange?.(sleepSel.value));
 
       handsFreeRow.append(autoNextBtn, sleepSel);
-      ttsBox.append(ctrlRow, optRow, voiceVolRow, bgmRow, handsFreeRow);
+      ttsBox.append(ctrlRow, optRow, roleRow, voiceVolRow, bgmRow, handsFreeRow);
 
       const sleepLabel = state.tts?.sleepTimer?.label || '';
       if (ttsActive && state.tts.total > 0) {

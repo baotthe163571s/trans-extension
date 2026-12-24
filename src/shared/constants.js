@@ -141,7 +141,9 @@ export const DEFAULT_SETTINGS = {
   ttsBgmVolume: 18,
   ttsVoiceVolume: 100,
   ttsCustomBgmUrl: '',
-  ttsAutoNextChapter: false
+  ttsAutoNextChapter: false,
+  ttsRoleMode: 'single', // 'single' (1 vai) | 'dialogue' (Phân vai: dẫn chuyện + lời thoại)
+  ttsDialogueVoice: 'vieneu:Hải Đăng'
 };
 
 export const STORAGE_KEYS = {

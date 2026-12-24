@@ -597,6 +597,33 @@
                 <input type="text" id="optDbApiUrl" placeholder="https://novellens-bridge-api.onrender.com hoặc http://localhost:3845" />
               </div>
             </div>
+
+            <div class="mt-16" style="border-top: 1px solid var(--border); padding-top: 14px;">
+              <div class="editor-head">
+                <div>
+                  <h3>🩺 Kiểm tra Trạng thái Hệ thống (Ping / API Health / VieNeu GPU)</h3>
+                  <p class="muted small">Đo trực tiếp độ trễ và trạng thái hoạt động của Render Bridge API, Cloud DB &amp; Card đồ họa RTX 3050.</p>
+                </div>
+                <button id="btnCheckSystemHealth" type="button" class="btn btn-accent">🩺 Kiểm tra ngay</button>
+              </div>
+              <div class="table-wrap mt-8">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 240px;">Server / Endpoint</th>
+                      <th style="width: 120px;">Trạng thái</th>
+                      <th style="width: 95px;">Phản hồi</th>
+                      <th>Chi tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody id="systemHealthBody">
+                    <tr>
+                      <td colspan="4" class="muted small">Bấm <strong>🩺 Kiểm tra ngay</strong> để đo Ping, API Health và VieNeu GPU Health.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </section>
 
           <section class="panel mt-16">
