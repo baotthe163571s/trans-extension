@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "NovelLens AI",
   "short_name": "NovelLens AI",
-  "version": "2.4.2",
+  "version": "2.4.3",
   "description": "Dịch truyện chữ (Light Novel) và Truyện tranh (Manga/Manhwa/Webtoon) mượt mà theo ngữ cảnh bằng Google Gemini (0 tốn API).",
   "icons": {
     "16": "assets/icon16.png",
@@ -48,7 +48,9 @@
         "src/content/toolbar.js",
         "src/content/reading-tracker.js",
         "src/content/tts-bgm.js",
+        "src/content/tts-audio-store.js",
         "src/content/tts-player.js",
+        "src/content/zen-reader.js",
         "src/content/content.js"
       ],
       "css": ["src/content/content.css"],

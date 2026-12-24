@@ -1,0 +1,197 @@
+/**
+ * NovelLens AI — IndexedDB Chapter Audio Cache & MP3 Exporter (v2.4.3).
+ * Stores synthesized TTS chunks per (accountScope, chapterUrl, voice, roleMode)
+ * so users can replay chapters offline (0ms, no RTX GPU needed) and download
+ * the full chapter as a single .mp3 file.
+ */
+(() => {
+  if (window.NovelLensTtsAudioStore) return;
+
+  const DB_NAME = 'novellens_tts_audio_v1';
+  const DB_VERSION = 1;
+  const STORE_CHUNKS = 'chunks';
+  const STORE_CHAPTERS = 'chapters';
+  const MAX_CACHED_CHAPTERS = 25;
+
+  let dbPromise = null;
+
+  function openDb() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_CHUNKS)) {
+          const cs = db.createObjectStore(STORE_CHUNKS, { keyPath: 'id' });
+          cs.createIndex('by_chapter', 'chapterKey', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_CHAPTERS)) {
+          db.createObjectStore(STORE_CHAPTERS, { keyPath: 'chapterKey' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Failed to open audio DB'));
+    });
+    return dbPromise;
+  }
+
+  function dataUrlToUint8Array(dataUrl) {
+    const str = String(dataUrl || '');
+    const comma = str.indexOf(',');
+    if (comma < 0) return new Uint8Array(0);
+    const b64 = str.slice(comma + 1);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function buildChapterKey({ accountScope = 'guest', url = window.location.href, voice = '', roleMode = 'single', dialogueVoice = '' } = {}) {
+    const cleanUrl = String(url || '').split('#')[0];
+    const voiceKey = roleMode === 'dialogue' ? `${voice}|dlg:${dialogueVoice}` : voice;
+    return `${accountScope || 'guest'}::${cleanUrl}::${voiceKey}`;
+  }
+
+  async function pruneOldChaptersIfNeeded(db) {
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction([STORE_CHAPTERS, STORE_CHUNKS], 'readwrite');
+        const chapStore = tx.objectStore(STORE_CHAPTERS);
+        const chunkStore = tx.objectStore(STORE_CHUNKS);
+        const getAllReq = chapStore.getAll();
+        getAllReq.onsuccess = () => {
+          const all = Array.isArray(getAllReq.result) ? getAllReq.result : [];
+          if (all.length <= MAX_CACHED_CHAPTERS) return;
+          all.sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+          const toDelete = all.slice(0, all.length - MAX_CACHED_CHAPTERS);
+          const idx = chunkStore.index('by_chapter');
+          for (const ch of toDelete) {
+            chapStore.delete(ch.chapterKey);
+            const keyRange = IDBKeyRange.only(ch.chapterKey);
+            const curReq = idx.openCursor(keyRange);
+            curReq.onsuccess = () => {
+              const cursor = curReq.result;
+              if (cursor) {
+                cursor.delete();
+                cursor.continue();
+              }
+            };
+          }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function getChunk(chapterKey, chunkIndex) {
+    try {
+      const db = await openDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(STORE_CHUNKS, 'readonly');
+        const req = tx.objectStore(STORE_CHUNKS).get(`${chapterKey}#${chunkIndex}`);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function putChunk(chapterKey, chunkIndex, audioDataUrl, { title = '', engine = 'vieneu-gpu' } = {}) {
+    if (!chapterKey || !audioDataUrl) return false;
+    try {
+      const db = await openDb();
+      const now = Date.now();
+      await new Promise((resolve) => {
+        const tx = db.transaction([STORE_CHUNKS, STORE_CHAPTERS], 'readwrite');
+        tx.objectStore(STORE_CHUNKS).put({
+          id: `${chapterKey}#${chunkIndex}`,
+          chapterKey,
+          chunkIndex: Number(chunkIndex),
+          audioDataUrl,
+          engine,
+          updatedAt: now
+        });
+        tx.objectStore(STORE_CHAPTERS).put({
+          chapterKey,
+          title: String(title || document.title || '').slice(0, 120),
+          updatedAt: now
+        });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      });
+      pruneOldChaptersIfNeeded(db).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function getChapterChunks(chapterKey) {
+    try {
+      const db = await openDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(STORE_CHUNKS, 'readonly');
+        const idx = tx.objectStore(STORE_CHUNKS).index('by_chapter');
+        const req = idx.getAll(IDBKeyRange.only(chapterKey));
+        req.onsuccess = () => {
+          const list = Array.isArray(req.result) ? req.result : [];
+          list.sort((a, b) => (a.chunkIndex || 0) - (b.chunkIndex || 0));
+          resolve(list);
+        };
+        req.onerror = () => resolve([]);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  function sanitizeFilename(name) {
+    const clean = String(name || 'novellens-chapter')
+      .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+    return clean || 'novellens-chapter';
+  }
+
+  async function downloadChapterAudio(chapterKey, title = document.title) {
+    const chunks = await getChapterChunks(chapterKey);
+    if (!chunks || chunks.length === 0) {
+      return { ok: false, error: 'Chưa có đoạn âm thanh nào được lưu cho chương này. Hãy bấm Nghe đọc trước!' };
+    }
+    const isMp3 = chunks.every((c) => /^data:audio\/mpeg/i.test(c.audioDataUrl || ''));
+    const buffers = chunks.map((c) => dataUrlToUint8Array(c.audioDataUrl)).filter((u) => u.byteLength > 0);
+    if (buffers.length === 0) {
+      return { ok: false, error: 'Dữ liệu âm thanh rỗng.' };
+    }
+
+    const mime = isMp3 ? 'audio/mpeg' : 'audio/wav';
+    const ext = isMp3 ? 'mp3' : 'wav';
+    const blob = new Blob(buffers, { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${sanitizeFilename(title)}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { ok: true, count: buffers.length, bytes: blob.size, ext };
+  }
+
+  window.NovelLensTtsAudioStore = {
+    buildChapterKey,
+    getChunk,
+    putChunk,
+    getChapterChunks,
+    downloadChapterAudio
+  };
+})();

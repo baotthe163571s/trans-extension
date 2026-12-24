@@ -20,6 +20,7 @@
     showTtsPanel: false,
     ttsPicking: false,
     ttsAutoNextChapter: false,
+    zenReaderOpen: false,
     customTts: { enabled: false, voice: '' },
     bgm: { theme: 'off', volume: 18, customUrl: '' },
     tts: {
@@ -458,6 +459,13 @@
     pickBtn.title = 'Chọn thủ công khung chứa nội dung chương truyện';
     pickBtn.addEventListener('click', () => callbacks.onPickRegion?.());
 
+    const zenBtn = document.createElement('button');
+    zenBtn.className = `nl-btn${state.zenReaderOpen ? ' active' : ''}`;
+    zenBtn.style.flex = '0 0 auto';
+    zenBtn.textContent = '📖';
+    zenBtn.title = state.zenReaderOpen ? 'Thoát chế độ Đọc Sạch' : 'Bật chế độ Đọc Sạch (Zen Reader — ẩn quảng cáo)';
+    zenBtn.addEventListener('click', () => callbacks.onToggleZenReader?.());
+
     const ttsToggleBtn = document.createElement('button');
     const ttsActive = Boolean(state.tts?.playing);
     ttsToggleBtn.className = `nl-btn${state.showTtsPanel || ttsActive ? ' active' : ''}`;
@@ -469,7 +477,7 @@
       render();
     });
 
-    modeRow.append(replaceBtn, bilingualBtn, pickBtn, ttsToggleBtn);
+    modeRow.append(replaceBtn, bilingualBtn, pickBtn, zenBtn, ttsToggleBtn);
     panel.appendChild(modeRow);
 
     // Compact AI Voice Reader (TTS) Mini-Player
@@ -784,7 +792,15 @@
       }
       sleepSel.addEventListener('change', () => callbacks.onTtsSleepTimerChange?.(sleepSel.value));
 
-      handsFreeRow.append(autoNextBtn, sleepSel);
+      const dlMp3Btn = document.createElement('button');
+      const cachedCnt = Number(state.tts?.cachedAudioCount || 0);
+      dlMp3Btn.className = `nl-btn${cachedCnt > 0 ? ' active' : ''}`;
+      dlMp3Btn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 6px;';
+      dlMp3Btn.textContent = cachedCnt > 0 ? `⬇ MP3 (${cachedCnt})` : '⬇ MP3';
+      dlMp3Btn.title = 'Tải file ghi âm (.mp3) các đoạn đã lưu của chương này (nghe offline không cần RTX)';
+      dlMp3Btn.addEventListener('click', () => callbacks.onTtsDownloadMp3?.());
+
+      handsFreeRow.append(autoNextBtn, sleepSel, dlMp3Btn);
       ttsBox.append(ctrlRow, optRow, roleRow, voiceVolRow, bgmRow, handsFreeRow);
 
       const sleepLabel = state.tts?.sleepTimer?.label || '';
@@ -792,8 +808,10 @@
         const info = document.createElement('div');
         info.style.cssText = 'font-size:11px;color:#fcd34d;';
         const eng =
-          state.tts.engineUsed === 'vieneu-gpu'
-            ? 'VieNeu GPU (RTX 3050)'
+          state.tts.engineUsed === 'audio-cache'
+            ? 'Cache Offline (0ms)'
+            : state.tts.engineUsed === 'vieneu-gpu'
+              ? 'VieNeu GPU (RTX 3050)'
             : state.tts.engineUsed === 'custom-tts'
               ? 'VieNeu / Custom TTS'
               : state.tts.engineUsed === 'gemini'

@@ -488,6 +488,10 @@
         if (player && settings.ttsDialogueVoice) {
           player.setDialogueVoice?.(settings.ttsDialogueVoice);
         }
+        const scope = cachedState?.auth?.loggedIn && cachedState?.auth?.user?.id
+          ? `user_${cachedState.auth.user.id}`
+          : 'guest';
+        player?.setAccountScope?.(scope);
         bgm?.configure({
           theme: settings.ttsBgmTheme || 'off',
           volume: settings.ttsBgmVolume ?? 18,
@@ -1507,6 +1511,82 @@
               ? '🌙 Hẹn giờ: dừng êm sau khi đọc hết chương này.'
               : `🌙 Hẹn giờ: tự dừng đọc sau ${st.mode} phút (có fade-out).`,
         errorText: ''
+      });
+    },
+    onTtsDownloadMp3: async () => {
+      const player = window.NovelLensTtsPlayer;
+      if (!player?.downloadChapterAudio) return;
+      const res = await player.downloadChapterAudio(document.title || 'novellens-chapter');
+      if (res?.ok) {
+        const kb = Math.round((res.bytes || 0) / 1024);
+        Toolbar.update({
+          progressText: `⬇ Đã tải file ghi âm (${res.count} đoạn, ~${kb} KB .${res.ext})!`,
+          errorText: ''
+        });
+      } else {
+        Toolbar.update({
+          status: 'error',
+          errorText: res?.error || 'Chưa có âm thanh nào để tải.'
+        });
+      }
+    },
+    onToggleZenReader: () => {
+      const zen = window.NovelLens?.ZenReader;
+      if (!zen) return;
+      if (zen.isOpen()) {
+        zen.close();
+        return;
+      }
+      const extracted = Extractor.extractParagraphNodes(customContainer);
+      const paragraphs = (extracted.items || [])
+        .map((it) => {
+          const el = it.element;
+          if (el && el.isConnected) {
+            const trans = el.querySelector?.('.nl-bilingual-trans');
+            return String((trans || el).innerText || (trans || el).textContent || it.text || '').trim();
+          }
+          return String(it.text || '').trim();
+        })
+        .filter(Boolean);
+      if (paragraphs.length === 0) {
+        Toolbar.update({ status: 'error', errorText: 'Không tìm thấy nội dung chương để mở Đọc Sạch.' });
+        return;
+      }
+      zen.open({
+        title: document.title || 'NovelLens AI',
+        paragraphs,
+        settings: cachedState?.settings || {},
+        cbs: {
+          onStateChange: (isOpen) => Toolbar.update({ zenReaderOpen: Boolean(isOpen) }),
+          onConfigChange: (cfg) => {
+            if (cachedState?.settings) {
+              cachedState.settings.zenTheme = cfg.theme;
+              cachedState.settings.zenFontSize = cfg.fontSize;
+            }
+            sendBackgroundMessage(ACTIONS.SAVE_SETTINGS, {
+              zenTheme: cfg.theme,
+              zenFontSize: cfg.fontSize
+            }).catch(() => {});
+          },
+          onTtsTogglePlay: () => {
+            const player = window.NovelLensTtsPlayer;
+            if (!player) return;
+            if (player.getState().playing) {
+              player.togglePause();
+            } else {
+              const curVoice = player.getState().voice || '';
+              const preferLong = Boolean(curVoice.startsWith('vieneu:') || curVoice === 'custom');
+              player.start(extracted.items, null, { preferLongChunks: preferLong });
+            }
+          },
+          onNextChapter: () => {
+            const nextEl = findNextChapterElement();
+            if (nextEl) {
+              zen.close();
+              nextEl.click();
+            }
+          }
+        }
       });
     },
     onResumePosition: (info) => {

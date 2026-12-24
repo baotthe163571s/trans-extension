@@ -143,7 +143,9 @@ export const DEFAULT_SETTINGS = {
   ttsCustomBgmUrl: '',
   ttsAutoNextChapter: false,
   ttsRoleMode: 'single', // 'single' (1 vai) | 'dialogue' (Phân vai: dẫn chuyện + lời thoại)
-  ttsDialogueVoice: 'vieneu:Hải Đăng'
+  ttsDialogueVoice: 'vieneu:Hải Đăng',
+  zenTheme: 'sepia', // 'dark' | 'sepia' | 'light'
+  zenFontSize: 19
 };
 
 export const STORAGE_KEYS = {

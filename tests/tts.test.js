@@ -302,3 +302,27 @@ test('v2.4.2 Regression: 1-role / multi-role TTS mode and 3-layer System Health 
   assert.match(optionsHtml, /id="btnCheckSystemHealth"/);
   assert.match(optionsHtml, /id="systemHealthBody"/);
 });
+
+test('v2.4.3 Regression: IndexedDB Chapter Audio Store, MP3 Download, and Zen Reader Mode wiring', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const jsList = manifest.content_scripts[0].js;
+  const storeIdx = jsList.indexOf('src/content/tts-audio-store.js');
+  const playerIdx = jsList.indexOf('src/content/tts-player.js');
+  const zenIdx = jsList.indexOf('src/content/zen-reader.js');
+  const contentIdx = jsList.indexOf('src/content/content.js');
+  assert.ok(storeIdx >= 0 && storeIdx < playerIdx, 'tts-audio-store.js must load before tts-player.js');
+  assert.ok(zenIdx >= 0 && zenIdx < contentIdx, 'zen-reader.js must load before content.js');
+
+  const storeSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-audio-store.js'), 'utf8');
+  assert.match(storeSrc, /novellens_tts_audio_v1/);
+  assert.match(storeSrc, /downloadChapterAudio/);
+
+  const zenSrc = fs.readFileSync(path.join(ROOT, 'src/content/zen-reader.js'), 'utf8');
+  assert.match(zenSrc, /theme-dark/);
+  assert.match(zenSrc, /theme-sepia/);
+  assert.match(zenSrc, /theme-light/);
+
+  const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
+  assert.match(toolbarSrc, /onToggleZenReader/);
+  assert.match(toolbarSrc, /onTtsDownloadMp3/);
+});

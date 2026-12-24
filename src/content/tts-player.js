@@ -34,6 +34,8 @@
   let activeElement = null;
   let onStateChange = null;
   let lastChunkUrl = '';
+  let accountScope = 'guest';
+  let cachedAudioCount = 0;
   const prefetchCache = new Map(); // `${voice}|${index}` -> Promise<{ audioDataUrl, engine }|null>
 
   // v2.4.1 Hands-Free Audiobook: Sleep Timer (with 5s fade-out) & Media Session API
@@ -255,6 +257,7 @@
       rate,
       voiceVolume,
       engineUsed,
+      cachedAudioCount,
       sleepTimer: getSleepTimerState(),
       ...extra
     });
@@ -684,6 +687,26 @@
     });
   }
 
+  function getCurrentChapterAudioKey() {
+    return window.NovelLensTtsAudioStore?.buildChapterKey({
+      accountScope,
+      url: lastChunkUrl || window.location.href,
+      voice,
+      roleMode,
+      dialogueVoice
+    }) || '';
+  }
+
+  function refreshCachedAudioCount() {
+    const store = window.NovelLensTtsAudioStore;
+    const chapKey = getCurrentChapterAudioKey();
+    if (!store || !chapKey) return;
+    store.getChapterChunks(chapKey).then((list) => {
+      cachedAudioCount = Array.isArray(list) ? list.length : 0;
+      emitState();
+    }).catch(() => {});
+  }
+
   function getOrFetchRemoteAudio(index) {
     if (index < 0 || index >= queue.length) return Promise.resolve(null);
     const chunk = queue[index];
@@ -697,7 +720,34 @@
         const firstKey = prefetchCache.keys().next().value;
         prefetchCache.delete(firstKey);
       }
-      prefetchCache.set(key, requestRemoteAudio(text, effectiveVoice));
+      const store = window.NovelLensTtsAudioStore;
+      const chapKey = getCurrentChapterAudioKey();
+      const promise = (async () => {
+        // 1. Check IndexedDB chapter audio cache first (0ms replay, works even when RTX GPU is offline!)
+        if (store && chapKey) {
+          const hit = await store.getChunk(chapKey, index);
+          if (hit?.audioDataUrl) {
+            return { audioDataUrl: hit.audioDataUrl, engine: 'audio-cache' };
+          }
+        }
+        // 2. Otherwise synthesize via remote TTS and persist chunk to IndexedDB
+        const res = await requestRemoteAudio(text, effectiveVoice);
+        if (res?.audioDataUrl && store && chapKey) {
+          store
+            .putChunk(chapKey, index, res.audioDataUrl, {
+              title: mediaMeta.title || document.title,
+              engine: res.engine || 'vieneu-gpu'
+            })
+            .then((saved) => {
+              if (saved) {
+                cachedAudioCount++;
+              }
+            })
+            .catch(() => {});
+        }
+        return res;
+      })();
+      prefetchCache.set(key, promise);
     }
     return prefetchCache.get(key);
   }
@@ -933,8 +983,26 @@
         rate,
         voiceVolume,
         engineUsed,
+        cachedAudioCount,
         sleepTimer: getSleepTimerState()
       };
+    },
+
+    setAccountScope(scope = 'guest') {
+      const next = String(scope || 'guest').trim() || 'guest';
+      if (next !== accountScope) {
+        accountScope = next;
+        refreshCachedAudioCount();
+      }
+    },
+
+    async downloadChapterAudio(title = '') {
+      const store = window.NovelLensTtsAudioStore;
+      if (!store) {
+        return { ok: false, error: 'Bộ lưu âm thanh chưa sẵn sàng.' };
+      }
+      const chapKey = getCurrentChapterAudioKey();
+      return store.downloadChapterAudio(chapKey, title || mediaMeta.title || document.title);
     },
 
     setMediaMetadata({ title = '', artist = 'NovelLens AI' } = {}) {
