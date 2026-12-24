@@ -1660,6 +1660,21 @@
     player.start(items, 0, { preferLongChunks });
   }
 
+  function hasPendingTtsAutoContinue() {
+    try {
+      const raw = sessionStorage.getItem(TTS_AUTO_CONTINUE_KEY);
+      if (!raw) return false;
+      const pending = JSON.parse(raw);
+      return Boolean(
+        pending &&
+          Date.now() - Number(pending.ts || 0) <= TTS_AUTO_CONTINUE_TTL_MS &&
+          pending.fromUrl !== window.location.href
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function scheduleAutoContinueTtsIfPending() {
     clearInterval(autoContinuePollTimer);
     let pending = null;
@@ -1714,7 +1729,7 @@
 
       const s = cachedState.settings;
       const expectsAutoTranslate =
-        !s.webNovelPaused &&
+        (!s.webNovelPaused || Boolean(s.ttsAutoNextChapter)) &&
         s.readerType !== 'manga' &&
         s.autoDetectChapterNav !== false &&
         (Boolean(s.autoTranslateGemini) || Boolean(s.autoTranslateApi));
@@ -1821,7 +1836,8 @@
           return;
         }
 
-        if (s.webNovelPaused) return;
+        const allowPausedForHandsFreeTts = Boolean(s.ttsAutoNextChapter && hasPendingTtsAutoContinue());
+        if (s.webNovelPaused && !allowPausedForHandsFreeTts) return;
         const autoAi =
           s.autoDetectChapterNav !== false && (Boolean(s.autoTranslateGemini) || Boolean(s.autoTranslateApi));
         const autoDb = Boolean(state?.auth?.loggedIn) && s.dbSyncEnabled !== false;

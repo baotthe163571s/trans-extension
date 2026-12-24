@@ -174,6 +174,9 @@ async function checkDomainChangeGuard(tabId, rawUrl) {
   if (!guardEnabled) return;
   if (!settings.activeReadingDomain) return;
   if (newDomain === settings.activeReadingDomain) return;
+  // Never pause Web Novel auto-translation when Hands-Free Audiobook Auto-Next Chapter is ON
+  // so users can switch to work tabs while background chapters keep translating & reading!
+  if (!isMangaMode && settings.ttsAutoNextChapter) return;
 
   if (isMangaMode) {
     if (settings.mangaPaused) return;

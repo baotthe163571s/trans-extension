@@ -251,9 +251,13 @@ test('v2.4.1 Regression: Sleep Timer fade-out, Media Session API, and Auto-Next 
   assert.match(contentSrc, /function triggerAutoNextChapterForTts\(/);
   assert.match(contentSrc, /function scheduleAutoContinueTtsIfPending\(/);
   assert.match(contentSrc, /function getReadableChapterItemsForTts\(/);
+  assert.match(contentSrc, /function hasPendingTtsAutoContinue\(/);
   assert.match(contentSrc, /ultraStreamingActive/);
   assert.match(contentSrc, /onTtsAutoNextToggle/);
   assert.match(contentSrc, /onTtsSleepTimerChange/);
+
+  const swSrc = fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8');
+  assert.match(swSrc, /if\s*\(\s*!isMangaMode\s*&&\s*settings\.ttsAutoNextChapter\s*\)\s*return;/);
 
   const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
   assert.match(toolbarSrc, /Tự qua chương/);
