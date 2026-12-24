@@ -56,6 +56,7 @@
   let cachedState = null;
   let lastTranslationSource = ''; // '' | 'db' | 'cache' | 'ai'
   let lastUltraWasPartial = false;
+  let ultraStreamingActive = false;
   let challengeWatchTimer = null;
   let ttsPickActive = false;
   let ttsPickHoveredEl = null;
@@ -966,6 +967,7 @@
     }
 
     if (streaming) {
+      ultraStreamingActive = true;
       Toolbar.update({
         status: 'translating',
         displayMode: mode,
@@ -976,6 +978,7 @@
         errorText: ''
       });
     } else {
+      ultraStreamingActive = false;
       if (applied > 0 && !lastUltraWasPartial) {
         const totalOrigChars = items.reduce((sum, it) => sum + String(it.text || '').length, 0);
         const totalTransChars = Object.values(parsedMap).reduce(
@@ -1133,6 +1136,7 @@
             ? `✓ Đã copy ${items.length} đoạn (${openRes.sendCount}/${openRes.resetEvery})${freshNote} → Dán Ctrl+V vào Gemini!`
             : `Đã mở Gemini (${openRes.sendCount}/${openRes.resetEvery})${freshNote}.`;
 
+      ultraStreamingActive = Boolean(openRes.pullingBack);
       Toolbar.update({
         status: openRes.pullingBack ? 'translating' : 'translated',
         progressText: statusMsg,
@@ -1387,12 +1391,12 @@
         player.togglePause();
         return;
       }
-      const extracted = Extractor.extractParagraphNodes(customContainer);
-      if (detectSecurityChallengeOnPage(extracted.items)) {
+      const items = getReadableChapterItemsForTts();
+      if (detectSecurityChallengeOnPage(items)) {
         handleSecurityChallengeDetected();
         return;
       }
-      if (!extracted.items || extracted.items.length === 0) {
+      if (!items || items.length === 0) {
         Toolbar.update({ status: 'error', errorText: 'Không tìm thấy đoạn văn để đọc. Hãy chọn vùng truyện!' });
         return;
       }
@@ -1404,7 +1408,7 @@
           cachedState?.settings?.apiKey
       );
       // Pass null for startIdx so player automatically resumes from the stopped chunk (or 0 if new/finished)
-      player.start(extracted.items, null, { preferLongChunks });
+      player.start(items, null, { preferLongChunks });
     },
     onTtsPickStart: () => toggleTtsPickMode(),
     onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
@@ -1609,15 +1613,38 @@
     }, 1200);
   }
 
+  function getReadableChapterItemsForTts() {
+    const extracted = Extractor.extractParagraphNodes(customContainer);
+    const items = extracted.items || [];
+    const stats = Renderer.getStats();
+    // When translation has been overlaid onto the chapter body, strictly prefer the translated
+    // chapter elements so TTS never reads untranslated English headers or page counters (e.g. "177 / 267")!
+    if (stats.translatedCount > 0 && stats.isShowingTranslation) {
+      const translatedOnly = items.filter((it) => Renderer.isElementTranslated(it.element));
+      const translatedChars = translatedOnly.reduce(
+        (sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length,
+        0
+      );
+      if (translatedOnly.length > 0 && translatedChars >= 120) {
+        return translatedOnly;
+      }
+    }
+    return items;
+  }
+
   function startTtsAutoContinueNow() {
     const player = window.NovelLensTtsPlayer;
     if (!player || player.getState().playing) return;
-    const extracted = Extractor.extractParagraphNodes(customContainer);
-    if (detectSecurityChallengeOnPage(extracted.items)) {
+    const items = getReadableChapterItemsForTts();
+    if (detectSecurityChallengeOnPage(items)) {
       handleSecurityChallengeDetected();
       return;
     }
-    if (!extracted.items || extracted.items.length === 0) return;
+    const totalChars = items.reduce(
+      (sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length,
+      0
+    );
+    if (items.length === 0 || totalChars < 240) return;
     const currentVoice = player.getState().voice || '';
     const preferLongChunks = Boolean(
       currentVoice.startsWith('vieneu:') ||
@@ -1630,7 +1657,7 @@
       progressText: '🔊 Tự động đọc tiếp chương mới...',
       errorText: ''
     });
-    player.start(extracted.items, 0, { preferLongChunks });
+    player.start(items, 0, { preferLongChunks });
   }
 
   function scheduleAutoContinueTtsIfPending() {
@@ -1655,7 +1682,8 @@
 
     const startedAt = Date.now();
     autoContinuePollTimer = setInterval(() => {
-      if (Date.now() - startedAt > 45000) {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed > 75000) {
         clearInterval(autoContinuePollTimer);
         try {
           sessionStorage.removeItem(TTS_AUTO_CONTINUE_KEY);
@@ -1664,7 +1692,10 @@
         }
         return;
       }
-      const { items } = Extractor.extractParagraphNodes(customContainer);
+      // Wait for settings to be loaded before deciding whether auto-translate is expected
+      if (!cachedState?.settings) return;
+
+      const items = getReadableChapterItemsForTts();
       if (detectSecurityChallengeOnPage(items)) {
         clearInterval(autoContinuePollTimer);
         try {
@@ -1674,23 +1705,27 @@
         }
         return;
       }
-      if (!items || items.length === 0) return;
+      const totalChars = items.reduce(
+        (sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length,
+        0
+      );
+      // Never start TTS on a loading skeleton / page header / "177 / 267" counter!
+      if (items.length === 0 || totalChars < 240) return;
 
-      const s = cachedState?.settings;
+      const s = cachedState.settings;
       const expectsAutoTranslate =
-        s &&
         !s.webNovelPaused &&
         s.readerType !== 'manga' &&
         s.autoDetectChapterNav !== false &&
         (Boolean(s.autoTranslateGemini) || Boolean(s.autoTranslateApi));
       const stats = Renderer.getStats();
 
-      // Wait for translation overlay if auto-translate is enabled, unless enough paragraphs are already overlaid or 6s passed with no translation active
+      // When auto-translate is enabled, wait until the translated chapter is actually overlaid
+      // and Gemini streaming has finished (not while still sending/streaming, and not before auto-translate kicks in at 1.1s!)
+      const translationDone = !translating && !ultraSending && !ultraStreamingActive && stats.translatedCount > 0;
       const ready = expectsAutoTranslate
-        ? (!translating && !ultraSending && stats.translatedCount > 0) ||
-          (stats.translatedCount >= Math.min(3, items.length) && Date.now() - startedAt > 4500) ||
-          Date.now() - startedAt > 18000
-        : Date.now() - startedAt > 1200;
+        ? translationDone || (elapsed > 45000 && !translating && !ultraSending && !ultraStreamingActive)
+        : elapsed > 1500;
 
       if (!ready) return;
 
@@ -1833,6 +1868,7 @@
       lastObservedUrl = window.location.href;
       lastResumeCheckedUrl = '';
       lastTranslationSource = '';
+      ultraStreamingActive = false;
       customContainer = null;
       stopChallengeWatch();
       stopTtsPickMode();

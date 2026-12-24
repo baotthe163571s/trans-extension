@@ -250,6 +250,8 @@ test('v2.4.1 Regression: Sleep Timer fade-out, Media Session API, and Auto-Next 
   const contentSrc = fs.readFileSync(path.join(ROOT, 'src/content/content.js'), 'utf8');
   assert.match(contentSrc, /function triggerAutoNextChapterForTts\(/);
   assert.match(contentSrc, /function scheduleAutoContinueTtsIfPending\(/);
+  assert.match(contentSrc, /function getReadableChapterItemsForTts\(/);
+  assert.match(contentSrc, /ultraStreamingActive/);
   assert.match(contentSrc, /onTtsAutoNextToggle/);
   assert.match(contentSrc, /onTtsSleepTimerChange/);
 
