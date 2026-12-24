@@ -1501,7 +1501,10 @@
     if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
       return -100;
     }
-    const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || /\bdisabled\b/i.test(el.className || ''));
+    const rawClassName = typeof el.className === 'string' ? el.className : '';
+    const classTokens = rawClassName.split(/\s+/).filter(Boolean);
+    const hasDisabledClass = classTokens.some((cls) => /^(disabled|is-disabled|btn-disabled)$/i.test(cls));
+    const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || hasDisabledClass);
     if (disabled) return -100;
 
     const href = el.tagName === 'A' ? el.getAttribute('href') || '' : '';
@@ -1510,7 +1513,9 @@
       .replace(/\s+/g, ' ')
       .trim();
     const lowerLabel = label.toLowerCase();
-    const attrs = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
+    // Strip Tailwind pseudo-variant classes (e.g. "disabled:opacity-50", "disabled:pointer-events-none")
+    const plainClasses = classTokens.filter((cls) => !cls.includes(':')).join(' ');
+    const attrs = `${el.id || ''} ${plainClasses}`.toLowerCase();
     const lowerRel = String(el.getAttribute('rel') || '').toLowerCase();
 
     if (href && (/^(javascript:|mailto:|tel:)/i.test(href) || href === '#')) {
@@ -1560,7 +1565,7 @@
   }
 
   function findNextChapterElement() {
-    const candidates = Array.from(document.querySelectorAll('a[href], button, [role="button"]'));
+    const candidates = Array.from(document.querySelectorAll('a, button, [role="button"]'));
     let bestEl = null;
     let bestScore = 39; // Require >= 40 confidence to avoid accidental clicks
     for (const el of candidates) {

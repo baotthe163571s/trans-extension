@@ -222,6 +222,15 @@ test('v2.4.1 scoreNextChapterCandidate & formatSleepCountdown handle VI/EN/ZH/JA
       currentUrl: 'https://truyen.vn/truyen-a/chuong-11'
     }) < 0
   );
+  // Tailwind CSS pseudo-variants like "disabled:opacity-50 disabled:pointer-events-none" MUST NOT reject active buttons!
+  assert.ok(
+    scoreNextChapterCandidate({
+      href: 'https://novellunar.com/novel/abc/chapter-146',
+      text: 'Next Chapter >',
+      className: 'inline-flex items-center bg-blue-600 disabled:pointer-events-none disabled:opacity-50',
+      currentUrl: 'https://novellunar.com/novel/abc/chapter-145'
+    }) >= 75
+  );
 
   assert.equal(formatSleepCountdown(0), '00:00');
   assert.equal(formatSleepCountdown(65000), '01:05');

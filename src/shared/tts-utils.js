@@ -173,7 +173,11 @@ export function scoreNextChapterCandidate({
   const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
   const label = `${cleanText} ${ariaLabel || ''} ${title || ''}`.replace(/\s+/g, ' ').trim();
   const lowerLabel = label.toLowerCase();
-  const attrs = `${id || ''} ${className || ''}`.toLowerCase();
+  const plainClasses = String(className || '')
+    .split(/\s+/)
+    .filter((cls) => cls && !cls.includes(':'))
+    .join(' ');
+  const attrs = `${id || ''} ${plainClasses}`.toLowerCase();
   const lowerRel = String(rel || '').toLowerCase();
 
   // Reject javascript: / anchor-only links unless it's an interactive button with clear next text
