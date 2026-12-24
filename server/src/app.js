@@ -314,7 +314,7 @@ export function createAppServer(repo, rawConfig = {}) {
           return sendJson(res, 502, {
             ok: false,
             configured: true,
-            error: err?.message || 'Không kết nối được Cloudflare R2.'
+            error: err?.cause?.message || err?.cause?.code || err?.message || 'Không kết nối được Cloudflare R2.'
           });
         }
       }

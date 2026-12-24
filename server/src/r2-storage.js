@@ -12,7 +12,13 @@ function sha256Hex(data) {
 }
 
 export function getR2Config(serverConfig = {}) {
-  const accountId = String(serverConfig.r2AccountId ?? process.env.R2_ACCOUNT_ID ?? '').trim();
+  let accountId = String(serverConfig.r2AccountId ?? process.env.R2_ACCOUNT_ID ?? '').trim();
+  // Support pasting either raw 32-char Account ID or full S3 endpoint URL
+  accountId = accountId
+    .replace(/^https?:\/\//i, '')
+    .replace(/\.r2\.cloudflarestorage\.com.*$/i, '')
+    .replace(/\/.*$/, '')
+    .trim();
   const accessKeyId = String(
     serverConfig.r2AccessKeyId ?? process.env.R2_ACCESS_KEY_ID ?? process.env.R2_ACCESS_KEY ?? ''
   ).trim();
