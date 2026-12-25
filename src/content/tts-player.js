@@ -528,7 +528,7 @@
         const sentences = splitTextIntoSentences(seg.text, maxChars >= 350 ? 150 : maxChars);
         for (let i = 0; i < sentences.length; i++) {
           const s = sentences[i];
-          const activeLimit = result.length === 0 ? Math.min(maxChars, firstChunkMaxChars) : maxChars;
+          const activeLimit = result.length === 0 ? Math.min(maxChars, Math.min(firstChunkMaxChars, 95)) : maxChars;
           if (maxChars >= 350) {
             if (pendingText && (pendingRole !== seg.role || pendingText.length + 1 + s.text.length > activeLimit)) {
               flushPending(100);
@@ -537,7 +537,8 @@
             pendingRole = seg.role;
             pendingText = pendingText ? `${pendingText} ${s.text}` : s.text;
             pendingSubs.push({ element: item.element || null, text: s.text });
-            if (result.length === 0 && pendingText.length >= 45) {
+            // Ultra-fast start: flush chunk 0 right after the first sentence (>= 24 chars) so audio begins in ~1-2s!
+            if (result.length === 0 && pendingText.length >= 24) {
               flushPending(100);
             }
           } else {

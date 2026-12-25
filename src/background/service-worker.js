@@ -3406,14 +3406,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           chapterKey: String(payload.chapterKey || ''),
           chunkIndex: String(payload.chunkIndex ?? 0)
         });
-        const resp = await fetch(`${apiBase}/api/audio/chunk?${q.toString()}`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
-        const json = await resp.json().catch(() => null);
-        return json?.ok && json.audioDataUrl
-          ? { ok: true, data: { audioDataUrl: json.audioDataUrl } }
-          : { ok: false, error: 'Not found' };
+        const r2Ctrl = new AbortController();
+        const r2Timer = setTimeout(() => r2Ctrl.abort(), 1400);
+        try {
+          const resp = await fetch(`${apiBase}/api/audio/chunk?${q.toString()}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: r2Ctrl.signal
+          });
+          if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}`, notFound: resp.status === 404 };
+          const json = await resp.json().catch(() => null);
+          return json?.ok && json.audioDataUrl
+            ? { ok: true, data: { audioDataUrl: json.audioDataUrl } }
+            : { ok: false, error: 'Not found', notFound: true };
+        } catch {
+          return { ok: false, error: 'R2 lookup timeout' };
+        } finally {
+          clearTimeout(r2Timer);
+        }
       }
 
       case ACTIONS.R2_PUT_AUDIO_CHUNK: {
@@ -3508,7 +3517,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const configuredVoice = String(
           payload.customTtsVoice !== undefined ? payload.customTtsVoice : settings.customTtsVoice || ''
         ).trim();
-        const shouldUseCustomTts = Boolean(payload.testOnly || voice === 'custom' || (isVieNeuPrefixed && customUrl));
+        // Only route to Custom TTS URL when user explicitly picked 'custom' voice or clicked Test.
+        // Built-in 'vieneu:*' voices go straight to the fast Bridge/RTX GPU proxy without wasting 5-10s on stale custom URLs!
+        const shouldUseCustomTts = Boolean(payload.testOnly || voice === 'custom');
         if (shouldUseCustomTts && /^https?:\/\/.+/i.test(customUrl)) {
           const customKey = String(
             payload.customTtsApiKey !== undefined ? payload.customTtsApiKey : settings.customTtsApiKey || ''

@@ -106,6 +106,8 @@
     });
   }
 
+  const r2MissChapters = new Set();
+
   async function getChunk(chapterKey, chunkIndex) {
     try {
       const db = await openDb();
@@ -119,11 +121,15 @@
     } catch {
       // fall through to R2
     }
-    if (chapterKey && !chapterKey.startsWith('guest::')) {
+    if (chapterKey && !chapterKey.startsWith('guest::') && !r2MissChapters.has(chapterKey)) {
       const r2Hit = await sendBgAsync('R2_GET_AUDIO_CHUNK', { chapterKey, chunkIndex });
       if (r2Hit?.audioDataUrl) {
         putChunk(chapterKey, chunkIndex, r2Hit.audioDataUrl, { skipR2Upload: true }).catch(() => {});
         return { audioDataUrl: r2Hit.audioDataUrl, engine: 'r2-cloud' };
+      }
+      // If chunk 0 isn't in R2 yet (brand-new chapter), skip R2 GETs for subsequent chunks of this chapter
+      if (Number(chunkIndex) === 0) {
+        r2MissChapters.add(chapterKey);
       }
     }
     return null;
