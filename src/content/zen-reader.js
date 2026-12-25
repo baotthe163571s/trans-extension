@@ -24,7 +24,9 @@
   const ZEN_CSS = `
     :host {
       all: initial;
-      font-family: "Be Vietnam Pro", "Merriweather", Georgia, system-ui, sans-serif;
+      font-family: "Segoe UI", "Inter", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
     .nl-zen-backdrop {
       position: fixed;
@@ -203,14 +205,14 @@
     if (currentData.title) {
       const h1 = document.createElement('h1');
       h1.className = 'nl-zen-title';
-      h1.textContent = currentData.title;
+      h1.textContent = String(currentData.title).normalize('NFC');
       article.appendChild(h1);
     }
 
     for (const pText of currentData.paragraphs) {
       const p = document.createElement('p');
       p.className = 'nl-zen-para';
-      p.textContent = pText;
+      p.textContent = String(pText).normalize('NFC');
       article.appendChild(p);
     }
 

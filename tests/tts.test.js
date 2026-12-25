@@ -321,6 +321,8 @@ test('v2.4.3 Regression: IndexedDB Chapter Audio Store, MP3 Download, and Zen Re
   assert.match(zenSrc, /theme-dark/);
   assert.match(zenSrc, /theme-sepia/);
   assert.match(zenSrc, /theme-light/);
+  assert.doesNotMatch(zenSrc, /\bGeorgia\b/);
+  assert.match(zenSrc, /Segoe UI/);
 
   const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
   assert.match(toolbarSrc, /onToggleZenReader/);
