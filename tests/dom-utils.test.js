@@ -7,7 +7,8 @@ import {
   extractNormalizedDomain,
   guessNovelTitleFromPageTitle,
   isSecurityChallengeText,
-  isTranslatableStoryText
+  isTranslatableStoryText,
+  replaceGlossaryTermInText
 } from '../src/shared/dom-utils.js';
 import { computeSitePattern } from '../src/shared/storage.js';
 
@@ -79,4 +80,13 @@ test('content.js guards translation & TTS entry points with security challenge d
   assert.match(src, /function detectSecurityChallengeOnPage\(/);
   assert.match(src, /function watchForChallengeCleared\(/);
   assert.match(src, /function handleSecurityChallengeDetected\(/);
+});
+
+test('replaceGlossaryTermInText replaces mistranslated terms case-insensitively', () => {
+  const out = replaceGlossaryTermInText(
+    'Đường Vũ Lân thi triển lam ngân thảo, Lam Ngân Thảo tỏa sáng.',
+    'lam ngân thảo',
+    'Lam Ngân Hoàng'
+  );
+  assert.equal(out, 'Đường Vũ Lân thi triển Lam Ngân Hoàng, Lam Ngân Hoàng tỏa sáng.');
 });

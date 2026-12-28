@@ -1006,6 +1006,21 @@
       return store.downloadChapterAudio(chapKey, title || mediaMeta.title || document.title);
     },
 
+    async exportChapterVideo({ title = '', onProgress } = {}) {
+      const exporter = window.NovelLensTtsVideoExporter;
+      if (!exporter) {
+        return { ok: false, error: 'Trình xuất video chưa sẵn sàng.' };
+      }
+      const chapKey = getCurrentChapterAudioKey();
+      const chunksText = queue.map((q) => q.text || '');
+      return exporter.exportChapterVideo({
+        chapterKey: chapKey,
+        title: title || mediaMeta.title || document.title,
+        chunksText,
+        onProgress
+      });
+    },
+
     setMediaMetadata({ title = '', artist = 'NovelLens AI' } = {}) {
       mediaMeta = {
         title: String(title || '').trim(),

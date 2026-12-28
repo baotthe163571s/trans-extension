@@ -184,6 +184,28 @@
     ttsBtn.textContent = '🔊 Nghe đọc';
     ttsBtn.addEventListener('click', () => callbacks.onTtsTogglePlay?.());
 
+    const txtBtn = document.createElement('button');
+    txtBtn.className = 'nl-zen-btn';
+    txtBtn.textContent = '⬇ .TXT';
+    txtBtn.title = 'Tải chương truyện sạch dạng file .txt';
+    txtBtn.addEventListener('click', () => {
+      const content = [currentData.title, '', ...currentData.paragraphs].join('\n\n');
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const safe = (currentData.title || 'novellens-chapter')
+        .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 75) || 'novellens-chapter';
+      a.href = url;
+      a.download = `${safe}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    });
+
     const nextBtn = document.createElement('button');
     nextBtn.className = 'nl-zen-btn';
     nextBtn.textContent = '⏭ Chương sau';
@@ -194,7 +216,7 @@
     closeBtn.textContent = '✕ Thoát (Esc)';
     closeBtn.addEventListener('click', () => close());
 
-    rightGrp.append(ttsBtn, nextBtn, closeBtn);
+    rightGrp.append(ttsBtn, txtBtn, nextBtn, closeBtn);
     bar.append(leftGrp, rightGrp);
 
     const article = document.createElement('article');

@@ -800,7 +800,14 @@
       dlMp3Btn.title = 'Tải file ghi âm (.mp3) các đoạn đã lưu của chương này (nghe offline không cần RTX)';
       dlMp3Btn.addEventListener('click', () => callbacks.onTtsDownloadMp3?.());
 
-      handsFreeRow.append(autoNextBtn, sleepSel, dlMp3Btn);
+      const exportVidBtn = document.createElement('button');
+      exportVidBtn.className = `nl-btn${cachedCnt > 0 ? ' active' : ''}`;
+      exportVidBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 6px;';
+      exportVidBtn.textContent = '🎬 Video';
+      exportVidBtn.title = 'Xuất video Audiobook (.webm) kèm chữ focus theo từng đoạn âm thanh (0 lưu DB)';
+      exportVidBtn.addEventListener('click', () => callbacks.onTtsExportVideo?.());
+
+      handsFreeRow.append(autoNextBtn, sleepSel, dlMp3Btn, exportVidBtn);
       ttsBox.append(ctrlRow, optRow, roleRow, voiceVolRow, bgmRow, handsFreeRow);
 
       const sleepLabel = state.tts?.sleepTimer?.label || '';

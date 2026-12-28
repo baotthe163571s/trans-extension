@@ -157,3 +157,17 @@ export function isSecurityChallengeText(text = '', pageTitle = '') {
   }
   return SECURITY_CHALLENGE_PATTERNS.some((re) => re.test(body));
 }
+
+/**
+ * Replaces a mistranslated glossary term in translated paragraph text
+ * safely (case-insensitive, escaped regex) while preserving surrounding text.
+ */
+export function replaceGlossaryTermInText(text, wrongTerm, correctTerm) {
+  const src = String(text || '');
+  const wrong = String(wrongTerm || '').trim();
+  const correct = String(correctTerm || '').trim();
+  if (!src || !wrong || !correct || wrong === correct) return src;
+  const escaped = wrong.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escaped, 'gi');
+  return src.replace(re, correct);
+}

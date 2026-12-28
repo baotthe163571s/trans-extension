@@ -327,6 +327,14 @@ test('v2.4.3 Regression: IndexedDB Chapter Audio Store, MP3 Download, and Zen Re
   const toolbarSrc = fs.readFileSync(path.join(ROOT, 'src/content/toolbar.js'), 'utf8');
   assert.match(toolbarSrc, /onToggleZenReader/);
   assert.match(toolbarSrc, /onTtsDownloadMp3/);
+  assert.match(toolbarSrc, /onTtsExportVideo/);
+
+  const vidSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-video-exporter.js'), 'utf8');
+  assert.match(vidSrc, /MediaRecorder/);
+  assert.match(vidSrc, /captureStream/);
+
+  const zenSrc2 = fs.readFileSync(path.join(ROOT, 'src/content/zen-reader.js'), 'utf8');
+  assert.match(zenSrc2, /⬇ \.TXT/);
 });
 
 test('Chapter Management R2 audio status & MP3 download wiring', () => {

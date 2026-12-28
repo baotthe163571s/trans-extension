@@ -12,6 +12,7 @@
     GET_STATE_FOR_URL: 'GET_STATE_FOR_URL',
     TRANSLATE_BATCH: 'TRANSLATE_BATCH',
     SAVE_SETTINGS: 'SAVE_SETTINGS',
+    SAVE_NOVEL: 'SAVE_NOVEL',
     OPEN_GEMINI_ULTRA: 'OPEN_GEMINI_ULTRA',
     PULL_GEMINI_ULTRA_TRANSLATION: 'PULL_GEMINI_ULTRA_TRANSLATION',
     FETCH_IMAGE_DATA_URL: 'FETCH_IMAGE_DATA_URL',
@@ -1530,6 +1531,34 @@
         });
       }
     },
+    onTtsExportVideo: async () => {
+      const player = window.NovelLensTtsPlayer;
+      if (!player?.exportChapterVideo) return;
+      Toolbar.update({
+        progressText: '🎬 Đang render video Audiobook (vui lòng giữ tab mở)...',
+        errorText: ''
+      });
+      const res = await player.exportChapterVideo({
+        title: document.title || 'novellens-video',
+        onProgress: (done, total) => {
+          Toolbar.update({
+            progressText: `🎬 Đang ghép video đoạn ${done}/${total}...`
+          });
+        }
+      });
+      if (res?.ok) {
+        const mb = ((res.bytes || 0) / (1024 * 1024)).toFixed(1);
+        Toolbar.update({
+          progressText: `🎬 Đã xuất video (${res.count} đoạn, ~${mb} MB .webm)!`,
+          errorText: ''
+        });
+      } else {
+        Toolbar.update({
+          status: 'error',
+          errorText: res?.error || 'Không xuất được video.'
+        });
+      }
+    },
     onToggleZenReader: () => {
       const zen = window.NovelLens?.ZenReader;
       if (!zen) return;
@@ -1596,6 +1625,97 @@
     }
   });
   refreshStateAndToolbar();
+
+  // ---------------------------------------------------------------------------
+  // v2.4.4 1-Click Quick Glossary (Select mistranslated term -> Save & Replace)
+  // ---------------------------------------------------------------------------
+  let quickGlossBtn = null;
+  function hideQuickGlossaryBtn() {
+    if (quickGlossBtn && quickGlossBtn.isConnected) {
+      quickGlossBtn.remove();
+    }
+    quickGlossBtn = null;
+  }
+
+  function applyQuickGlossaryToPage(wrongTerm, correctTerm) {
+    if (!wrongTerm || !correctTerm || wrongTerm === correctTerm) return 0;
+    const escaped = wrongTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'gi');
+    const { items } = Extractor.extractParagraphNodes(customContainer);
+    let updated = 0;
+    for (const it of items || []) {
+      const el = it.element;
+      if (!el || !el.isConnected) continue;
+      const target = el.querySelector?.('.nl-bilingual-trans') || el;
+      const cur = target.innerText || target.textContent || '';
+      if (re.test(cur)) {
+        re.lastIndex = 0;
+        target.textContent = cur.replace(re, correctTerm);
+        updated++;
+      }
+    }
+    return updated;
+  }
+
+  document.addEventListener('mouseup', (e) => {
+    if (e.target?.closest?.('#novellens-toolbar-host, #novellens-zen-reader-host, #nl-quick-gloss-btn')) return;
+    setTimeout(() => {
+      const sel = window.getSelection?.();
+      const text = String(sel?.toString() || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length < 2 || text.length > 55 || !cachedState?.activeNovel) {
+        hideQuickGlossaryBtn();
+        return;
+      }
+      const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const rect = range?.getBoundingClientRect?.();
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        hideQuickGlossaryBtn();
+        return;
+      }
+      hideQuickGlossaryBtn();
+      const btn = document.createElement('button');
+      btn.id = 'nl-quick-gloss-btn';
+      btn.textContent = '+ Glossary';
+      btn.style.cssText = [
+        'position:fixed',
+        `left:${Math.min(window.innerWidth - 110, Math.max(8, rect.right + 6))}px`,
+        `top:${Math.max(8, rect.top - 28)}px`,
+        'z-index:2147483647',
+        'background:#1c1917',
+        'color:#fde68a',
+        'border:1px solid #f59e0b',
+        'border-radius:999px',
+        'padding:4px 10px',
+        'font-size:11px',
+        'font-weight:700',
+        'cursor:pointer',
+        'box-shadow:0 6px 18px rgba(0,0,0,0.35)'
+      ].join(';');
+      btn.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        hideQuickGlossaryBtn();
+        const correct = window.prompt(`Nhập bản dịch chuẩn thay cho "${text}":`, text);
+        if (!correct || !correct.trim() || correct.trim() === text) return;
+        const cleanCorrect = correct.trim();
+        const novel = cachedState?.activeNovel;
+        if (novel) {
+          const nextGlossary = Array.isArray(novel.glossary) ? [...novel.glossary] : [];
+          nextGlossary.push({ term: text, translation: cleanCorrect });
+          await sendBackgroundMessage(ACTIONS.SAVE_NOVEL, {
+            novel: { ...novel, glossary: nextGlossary }
+          }).catch(() => {});
+        }
+        const count = applyQuickGlossaryToPage(text, cleanCorrect);
+        Toolbar.update({
+          progressText: `✓ Đã lưu "${text} → ${cleanCorrect}" vào Glossary (sửa ${count} đoạn).`,
+          errorText: ''
+        });
+      });
+      document.body.appendChild(btn);
+      quickGlossBtn = btn;
+    }, 20);
+  });
 
   // ---------------------------------------------------------------------------
   // v2.4.1 Hands-Free Audiobook: Auto-Next Chapter Detector & Cross-Page Handoff
