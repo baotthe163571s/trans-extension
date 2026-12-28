@@ -661,7 +661,9 @@
 
     const extracted = Array.isArray(overrideItems)
       ? { items: overrideItems }
-      : Extractor.extractParagraphNodes(customContainer);
+      : !customContainer && cachedState?.settings?.autoTranslateInfiniteScroll
+        ? { items: pickViewportChapterItems({ onlyUntranslated: Boolean(onlyUntranslated || Renderer.getStats().translatedCount > 0) }) }
+        : Extractor.extractParagraphNodes(customContainer);
     const items = onlyUntranslated
       ? extracted.items.filter((it) => !Renderer.isElementTranslated(it.element))
       : extracted.items;
@@ -1063,7 +1065,9 @@
     if (ultraSending && onlyUntranslated) return { ok: false, skipped: true };
     const extracted = Array.isArray(overrideItems)
       ? { items: overrideItems }
-      : Extractor.extractParagraphNodes(customContainer);
+      : !customContainer && cachedState?.settings?.autoTranslateInfiniteScroll
+        ? { items: pickViewportChapterItems({ onlyUntranslated: Boolean(onlyUntranslated || Renderer.getStats().translatedCount > 0) }) }
+        : Extractor.extractParagraphNodes(customContainer);
     const items = onlyUntranslated
       ? extracted.items.filter((it) => !Renderer.isElementTranslated(it.element))
       : extracted.items;
@@ -2132,10 +2136,17 @@
       customContainer = null;
       stopChallengeWatch();
       stopTtsPickMode();
-      ReadingTracker?.stop();
-      window.NovelLensTtsPlayer?.stop({ resetPosition: true });
-      Toolbar.update({ resumeInfo: null });
-      Renderer.restoreOriginal({ clearMemory: true });
+      const keepInfiniteScrollOverlays =
+        Boolean(cachedState?.settings?.autoTranslateInfiniteScroll) &&
+        cachedState?.settings?.readerType !== 'manga' &&
+        Renderer.getStats().translatedCount > 0;
+
+      if (!keepInfiniteScrollOverlays) {
+        ReadingTracker?.stop();
+        window.NovelLensTtsPlayer?.stop({ resetPosition: true });
+        Toolbar.update({ resumeInfo: null });
+        Renderer.restoreOriginal({ clearMemory: true });
+      }
       if (mangaTranslating) {
         mangaAbortFlag = true;
         sendBg(ACTIONS.STOP_MANGA_CHAPTER_JOB).catch(() => {});
@@ -2144,7 +2155,11 @@
       mangaSrcToElements = new Map();
       MangaRenderer?.clearAll();
       refreshStateAndToolbar();
-      scheduleAutoTranslateIfEnabled(0);
+      if (keepInfiniteScrollOverlays) {
+        scheduleInfiniteScrollCheck(900);
+      } else {
+        scheduleAutoTranslateIfEnabled(0);
+      }
       scheduleAutoContinueTtsIfPending();
     }
   };
@@ -2192,37 +2207,96 @@
     }, delayMs);
   }
 
-  function collectUntranslatedInfiniteScrollItems() {
-    const primary = Extractor.extractParagraphNodes(customContainer);
-    const primaryUntranslated = (primary.items || []).filter(
-      (it) => it?.element?.isConnected && !Renderer.isElementTranslated(it.element)
-    );
-    const primaryChars = primaryUntranslated.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
-    if (primaryUntranslated.length > 0 && primaryChars >= 150) {
-      return primaryUntranslated;
-    }
+  function pickViewportChapterItems({ onlyUntranslated = true } = {}) {
+    const vh = window.innerHeight || 800;
+    const vCenter = vh / 2;
+    const distToViewportCenter = (el) => {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r.top <= vCenter && r.bottom >= vCenter) return 0;
+        return Math.min(Math.abs(r.top - vCenter), Math.abs(r.bottom - vCenter));
+      } catch {
+        return Number.POSITIVE_INFINITY;
+      }
+    };
+    const isNearViewport = (el, padFactor = 0.7) => {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) return false;
+        return r.bottom >= -vh * padFactor && r.top <= vh * (1 + padFactor);
+      } catch {
+        return false;
+      }
+    };
 
-    // Multi-container infinite scroll fallback (e.g. sites that append each new chapter in a sibling <article>/<div class="chapter-*">)
-    const seen = new Set();
-    const collected = [];
-    const containers = document.querySelectorAll(
-      'article, section, .chapter-content, .chapter-body, .reading-content, .read-content, .chr-c, [class*="chapter"], [id*="chapter"]'
-    );
-    for (const box of containers) {
-      if (!box || box.closest?.('#novellens-toolbar-host, nav, header, footer, aside')) continue;
+    // 1. Multi-chapter infinite scroll: find distinct leaf chapter containers and pick ONLY the one closest to the viewport!
+    const rawBoxes = Array.from(
+      document.querySelectorAll(
+        'article, section, .chapter-content, .chapter-body, .reading-content, .read-content, .chr-c, [class*="chapter"], [id*="chapter"]'
+      )
+    ).filter((el) => el && !el.closest?.('#novellens-toolbar-host, nav, header, footer, aside'));
+
+    // Keep only inner-most chapter boxes (avoid selecting a giant wrapper that holds all 10 chapters)
+    const candidateBoxes = [];
+    for (const box of rawBoxes) {
       const sub = Extractor.extractParagraphNodes(box);
-      const subUntranslated = (sub.items || []).filter(
-        (it) => it?.element?.isConnected && !seen.has(it.element) && !Renderer.isElementTranslated(it.element)
-      );
-      const subChars = subUntranslated.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
-      if (subUntranslated.length >= 2 && subChars >= 150) {
-        for (const it of subUntranslated) {
-          seen.add(it.element);
-          collected.push(it);
-        }
+      const allItems = (sub.items || []).filter((it) => it?.element?.isConnected);
+      const allChars = allItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+      if (allItems.length >= 2 && allChars >= 150) {
+        candidateBoxes.push({ box, allItems });
       }
     }
-    return collected;
+    const leafBoxes = candidateBoxes.filter(
+      (a) => !candidateBoxes.some((b) => b.box !== a.box && a.box.contains(b.box))
+    );
+
+    if (leafBoxes.length >= 2) {
+      // Pick the single chapter box closest to viewport (scrolling up OR down!) that still has untranslated text
+      const nearCandidates = [];
+      for (const { box, allItems } of leafBoxes) {
+        if (!isNearViewport(box, 0.75)) continue;
+        const targetItems = onlyUntranslated
+          ? allItems.filter((it) => !Renderer.isElementTranslated(it.element))
+          : allItems;
+        const chars = targetItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+        if (targetItems.length > 0 && chars >= 120) {
+          nearCandidates.push({ dist: distToViewportCenter(box), items: targetItems });
+        }
+      }
+      if (nearCandidates.length > 0) {
+        nearCandidates.sort((a, b) => a.dist - b.dist);
+        return nearCandidates[0].items;
+      }
+      // If all visible/nearby chapters are already translated, return [] so nothing gets re-translated!
+      return onlyUntranslated ? [] : leafBoxes[0].allItems;
+    }
+
+    // 2. Single-container infinite scroll: pick ONLY untranslated paragraphs in/near the current viewport (never translate earlier chapters off-screen!)
+    const primary = Extractor.extractParagraphNodes(customContainer);
+    const baseItems = (primary.items || []).filter((it) => it?.element?.isConnected);
+    const filtered = onlyUntranslated
+      ? baseItems.filter((it) => !Renderer.isElementTranslated(it.element))
+      : baseItems;
+
+    // If the container is very long (likely multiple chapters merged into one container), scope strictly around viewport
+    const totalChars = filtered.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+    if (filtered.length > 45 || totalChars > 9000) {
+      const nearItems = filtered.filter((it) => isNearViewport(it.element, 0.9));
+      if (nearItems.length > 0) {
+        // Expand slightly around the viewport cluster up to ~45 paragraphs / ~9500 chars for smooth reading
+        const firstIdx = filtered.indexOf(nearItems[0]);
+        const sliced = [];
+        let accChars = 0;
+        for (let i = Math.max(0, firstIdx); i < filtered.length && sliced.length < 45 && accChars < 9500; i++) {
+          sliced.push(filtered[i]);
+          accChars += filtered[i].text ? filtered[i].text.length : 0;
+        }
+        return sliced;
+      }
+      return [];
+    }
+
+    return filtered;
   }
 
   function scheduleInfiniteScrollCheck(delayMs = 1500) {
@@ -2235,7 +2309,7 @@
         }
         if (Date.now() - lastInfiniteTriggerAt < 4000) return;
 
-        // Only auto-translate appended chapters after the user has already translated at least 1 block on this page
+        // Only auto-translate adjacent chapters on scroll after user has started translating on this page
         if (Renderer.getStats().translatedCount === 0) return;
 
         const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
@@ -2246,10 +2320,10 @@
         if (!s.autoTranslateInfiniteScroll) return;
         if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
 
-        const untranslated = collectUntranslatedInfiniteScrollItems();
+        const untranslated = pickViewportChapterItems({ onlyUntranslated: true });
         const newChars = untranslated.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
 
-        if (untranslated.length === 0 || newChars < 150) return;
+        if (untranslated.length === 0 || newChars < 120) return;
 
         lastInfiniteTriggerAt = Date.now();
         if (s.autoTranslateGemini) {
