@@ -1448,12 +1448,16 @@
           cachedState?.settings?.apiKey
       );
       // Pass null for startIdx so player automatically resumes from the stopped chunk (or 0 if new/finished)
+      recordTtsReadItems(items);
       player.start(items, null, { preferLongChunks });
     },
     onTtsPickStart: () => toggleTtsPickMode(),
     onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
     onTtsNext: () => window.NovelLensTtsPlayer?.next(),
-    onTtsStop: () => window.NovelLensTtsPlayer?.stop(),
+    onTtsStop: () => {
+      stopInfiniteAutoReadPoll();
+      window.NovelLensTtsPlayer?.stop();
+    },
     onTtsVoiceChange: (v) => window.NovelLensTtsPlayer?.setVoice(v),
     onTtsRoleModeChange: (mode) => {
       const nextMode = mode === 'dialogue' ? 'dialogue' : 'single';
@@ -1848,6 +1852,184 @@
     }, 1200);
   }
 
+  let ttsReadElements = new WeakSet();
+  let lastTtsEndElement = null;
+  let infiniteAutoReadPollTimer = null;
+
+  function recordTtsReadItems(items = []) {
+    for (const it of items) {
+      if (it?.element) ttsReadElements.add(it.element);
+    }
+    if (items.length > 0 && items[items.length - 1]?.element) {
+      lastTtsEndElement = items[items.length - 1].element;
+    }
+  }
+
+  function stopInfiniteAutoReadPoll() {
+    if (infiniteAutoReadPollTimer) {
+      clearInterval(infiniteAutoReadPollTimer);
+      infiniteAutoReadPollTimer = null;
+    }
+  }
+
+  function collectNextUnreadInfiniteChapterItems() {
+    // 1. Prefer the next leaf chapter container in DOM that has unread items
+    const rawBoxes = Array.from(
+      document.querySelectorAll(
+        'article, section, .chapter-content, .chapter-body, .reading-content, .read-content, .chr-c, [class*="chapter"], [id*="chapter"]'
+      )
+    ).filter((el) => el && !el.closest?.('#novellens-toolbar-host, nav, header, footer, aside'));
+
+    const candidateBoxes = [];
+    for (const box of rawBoxes) {
+      const sub = Extractor.extractParagraphNodes(box);
+      const allItems = (sub.items || []).filter((it) => it?.element?.isConnected);
+      const allChars = allItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+      if (allItems.length >= 2 && allChars >= 150) {
+        candidateBoxes.push({ box, allItems });
+      }
+    }
+    const leafBoxes = candidateBoxes.filter(
+      (a) => !candidateBoxes.some((b) => b.box !== a.box && a.box.contains(b.box))
+    );
+
+    if (leafBoxes.length >= 2) {
+      for (const { allItems } of leafBoxes) {
+        const unread = allItems.filter((it) => !ttsReadElements.has(it.element));
+        const chars = unread.reduce((sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length, 0);
+        if (unread.length >= 2 && chars >= 180) {
+          // Only pick chapters positioned BELOW the last read element (if still connected)
+          if (lastTtsEndElement?.isConnected) {
+            const rel = lastTtsEndElement.compareDocumentPosition(unread[0].element);
+            if (!(rel & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+          }
+          return unread;
+        }
+      }
+      return [];
+    }
+
+    // 2. Single-container infinite scroll: pick unread paragraphs strictly following lastTtsEndElement
+    const primary = Extractor.extractParagraphNodes(customContainer);
+    const unread = (primary.items || []).filter((it) => {
+      if (!it?.element?.isConnected || ttsReadElements.has(it.element)) return false;
+      if (lastTtsEndElement?.isConnected) {
+        const rel = lastTtsEndElement.compareDocumentPosition(it.element);
+        return Boolean(rel & Node.DOCUMENT_POSITION_FOLLOWING);
+      }
+      return true;
+    });
+    const chars = unread.reduce((sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length, 0);
+    return chars >= 180 ? unread.slice(0, 60) : [];
+  }
+
+  function triggerInfiniteScrollNextChapterForTts() {
+    stopInfiniteAutoReadPoll();
+    Toolbar.update({
+      showTtsPanel: true,
+      progressText: '📜 Hết chương — đang cuộn xuống chương sau (Infinite Scroll)...',
+      errorText: ''
+    });
+
+    // Smoothly scroll down past the end of the chapter we just finished to trigger infinite scroll load
+    try {
+      if (lastTtsEndElement?.isConnected) {
+        lastTtsEndElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      setTimeout(() => {
+        window.scrollBy({ top: Math.round((window.innerHeight || 800) * 0.75), behavior: 'smooth' });
+      }, 350);
+    } catch {
+      // ignore scroll errors
+    }
+
+    scheduleInfiniteScrollCheck(500);
+
+    const startedAt = Date.now();
+    let nudgedAgain = false;
+    let triggeredTranslate = false;
+
+    infiniteAutoReadPollTimer = setInterval(async () => {
+      const elapsed = Date.now() - startedAt;
+      const player = window.NovelLensTtsPlayer;
+      if (!player || player.getState().playing || elapsed > 55000) {
+        stopInfiniteAutoReadPoll();
+        return;
+      }
+
+      const nextItems = collectNextUnreadInfiniteChapterItems();
+      if (nextItems.length === 0) {
+        if (!nudgedAgain && elapsed > 3500) {
+          nudgedAgain = true;
+          try {
+            window.scrollBy({ top: Math.round((window.innerHeight || 800) * 0.7), behavior: 'smooth' });
+          } catch {
+            // ignore
+          }
+          scheduleInfiniteScrollCheck(200);
+        } else if (elapsed > 8500 && !translating && !ultraSending && !ultraStreamingActive) {
+          stopInfiniteAutoReadPoll();
+          // Fallback to normal Next Chapter button if the page didn't append more content
+          if (findNextChapterElement()) {
+            triggerAutoNextChapterForTts();
+          } else {
+            Toolbar.update({ progressText: '⏭ Đã đọc đến cuối trang Infinite Scroll.' });
+            releaseTtsLockForCurrentTab();
+          }
+        }
+        return;
+      }
+
+      const s = cachedState?.settings;
+      const expectsAutoTranslate = Boolean(
+        s &&
+          !s.webNovelPaused &&
+          s.readerType !== 'manga' &&
+          (s.autoTranslateGemini || s.autoTranslateApi)
+      );
+      const translatedSubset = nextItems.filter((it) => Renderer.isElementTranslated(it.element));
+
+      if (expectsAutoTranslate) {
+        if (translatedSubset.length === 0 && !translating && !ultraSending && !ultraStreamingActive && !triggeredTranslate) {
+          triggeredTranslate = true;
+          scheduleInfiniteScrollCheck(0);
+          return;
+        }
+        const translationReady =
+          !translating &&
+          !ultraSending &&
+          !ultraStreamingActive &&
+          translatedSubset.length > 0;
+        if (!translationReady && elapsed < 45000) {
+          return;
+        }
+      }
+
+      stopInfiniteAutoReadPoll();
+      const itemsToRead = translatedSubset.length > 0 ? translatedSubset : nextItems;
+      if (detectSecurityChallengeOnPage(itemsToRead)) {
+        handleSecurityChallengeDetected();
+        return;
+      }
+      if (!(await claimTtsLockForCurrentTab())) return;
+
+      const currentVoice = player.getState().voice || '';
+      const preferLongChunks = Boolean(
+        currentVoice.startsWith('vieneu:') ||
+          currentVoice === 'custom' ||
+          cachedState?.settings?.customTtsUrl ||
+          cachedState?.settings?.apiKey
+      );
+      recordTtsReadItems(itemsToRead);
+      Toolbar.update({
+        showTtsPanel: true,
+        progressText: '🔊 Tự động đọc tiếp chương sau (Infinite Scroll)...',
+        errorText: ''
+      });
+      player.start(itemsToRead, 0, { preferLongChunks });
+    }, 800);
+  }
+
   function getReadableChapterItemsForTts() {
     const extracted = Extractor.extractParagraphNodes(customContainer);
     const items = extracted.items || [];
@@ -1893,6 +2075,7 @@
       progressText: '🔊 Tự động đọc tiếp chương mới...',
       errorText: ''
     });
+    recordTtsReadItems(items);
     player.start(items, 0, { preferLongChunks });
   }
 
@@ -2018,7 +2201,11 @@
     wasTtsPlaying = Boolean(ttsState?.playing);
 
     if (willAutoNext) {
-      triggerAutoNextChapterForTts();
+      if (cachedState?.settings?.autoTranslateInfiniteScroll) {
+        triggerInfiniteScrollNextChapterForTts();
+      } else {
+        triggerAutoNextChapterForTts();
+      }
     }
   });
 
