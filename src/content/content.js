@@ -1550,11 +1550,24 @@
         progressText: '🎬 Đang render video Audiobook (vui lòng giữ tab mở)...',
         errorText: ''
       });
+      const items = getReadableChapterItemsForTts();
+      const currentVoice = player.getState().voice || '';
+      const preferLongChunks = Boolean(
+        currentVoice.startsWith('vieneu:') ||
+          currentVoice === 'custom' ||
+          cachedState?.settings?.customTtsUrl ||
+          cachedState?.settings?.apiKey
+      );
       const res = await player.exportChapterVideo({
         title: document.title || 'novellens-video',
-        onProgress: (done, total) => {
+        paragraphItems: items,
+        preferLongChunks,
+        onProgress: (done, total, stage) => {
           Toolbar.update({
-            progressText: `🎬 Đang ghép video đoạn ${done}/${total}...`
+            progressText:
+              stage === 'synth'
+                ? `⏳ Đang tạo đủ giọng đọc chương (${done}/${total})...`
+                : `🎬 Đang xuất video đoạn ${done}/${total}...`
           });
         }
       });
@@ -2031,6 +2044,22 @@
   }
 
   function getReadableChapterItemsForTts() {
+    // When Infinite Scroll mode is ON, always read ONLY the chapter currently in the user's viewport
+    // (never jump back up to old chapters scrolled past earlier!)
+    if (!customContainer && cachedState?.settings?.autoTranslateInfiniteScroll) {
+      const vpItems = pickViewportChapterItems({ onlyUntranslated: false });
+      if (vpItems.length > 0) {
+        const vpTranslated = vpItems.filter((it) => Renderer.isElementTranslated(it.element));
+        const vpTransChars = vpTranslated.reduce(
+          (sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length,
+          0
+        );
+        if (vpTranslated.length > 0 && vpTransChars >= 120) {
+          return vpTranslated;
+        }
+        return vpItems;
+      }
+    }
     const extracted = Extractor.extractParagraphNodes(customContainer);
     const items = extracted.items || [];
     const stats = Renderer.getStats();

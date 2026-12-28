@@ -214,6 +214,37 @@
   // ---------------------------------------------------------------------------
   // Spotify-Style Scrolling Lyrics Canvas Renderer
   // ---------------------------------------------------------------------------
+  function buildStaticBackground(width, height, title) {
+    const bg = document.createElement('canvas');
+    bg.width = width;
+    bg.height = height;
+    const bctx = bg.getContext('2d');
+
+    const bgGrad = bctx.createLinearGradient(0, 0, 0, height);
+    bgGrad.addColorStop(0, '#171310');
+    bgGrad.addColorStop(0.5, '#1e1813');
+    bgGrad.addColorStop(1, '#120f0d');
+    bctx.fillStyle = bgGrad;
+    bctx.fillRect(0, 0, width, height);
+
+    const glow = bctx.createRadialGradient(width * 0.5, height * 0.48, 30, width * 0.5, height * 0.48, 420);
+    glow.addColorStop(0, 'rgba(245, 158, 11, 0.13)');
+    glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    bctx.fillStyle = glow;
+    bctx.fillRect(0, 0, width, height);
+
+    bctx.fillStyle = '#f59e0b';
+    bctx.font = `700 20px ${FONT_FAMILY}`;
+    bctx.fillText('NovelLens AI • Audiobook', 72, 52);
+
+    bctx.fillStyle = '#a8a29e';
+    bctx.font = `500 17px ${FONT_FAMILY}`;
+    const cleanTitle = String(title || '').normalize('NFC').slice(0, 82);
+    bctx.fillText(cleanTitle, 72, 82);
+
+    return bg;
+  }
+
   function buildLyricsLayout(ctx, timeline, maxTextWidth) {
     const blocks = [];
     let yCursor = 0;
@@ -223,12 +254,16 @@
     ctx.font = `700 32px ${FONT_FAMILY}`;
     for (const entry of timeline) {
       const lines = wrapWordsIntoLines(ctx, entry.text, maxTextWidth);
-      const totalWords = lines.reduce((sum, line) => sum + line.length, 0);
+      const lineStrings = lines.map((w) => w.join(' '));
+      const lineWidths = lineStrings.map((s) => ctx.measureText(s).width);
+      const totalWidth = Math.max(1, lineWidths.reduce((a, b) => a + b, 0));
       const height = Math.max(1, lines.length) * activeLineHeight;
       blocks.push({
         ...entry,
         lines,
-        totalWords,
+        lineStrings,
+        lineWidths,
+        totalWidth,
         y: yCursor,
         height,
         centerY: yCursor + height / 2
@@ -238,33 +273,11 @@
     return blocks;
   }
 
-  function drawSpotifyFrame(ctx, { width, height, title, blocks, activeIdx, sentProgress, scrollY, elapsedSec, totalSec, chunkNum, totalChunks }) {
-    // 1. Rich warm dark gradient background
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-    bgGrad.addColorStop(0, '#171310');
-    bgGrad.addColorStop(0.5, '#1e1813');
-    bgGrad.addColorStop(1, '#120f0d');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
+  function drawSpotifyFrame(ctx, { bgCanvas, width, height, blocks, activeIdx, sentProgress, scrollY, elapsedSec, totalSec, chunkNum, totalChunks }) {
+    // 1. Fast blit pre-rendered background + header (0 gradient allocations per frame)
+    ctx.drawImage(bgCanvas, 0, 0);
 
-    // Subtle ambient warm amber spotlight behind the active lyric center
-    const glow = ctx.createRadialGradient(width * 0.5, height * 0.48, 30, width * 0.5, height * 0.48, 420);
-    glow.addColorStop(0, 'rgba(245, 158, 11, 0.13)');
-    glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, width, height);
-
-    // 2. Header bar
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = `700 20px ${FONT_FAMILY}`;
-    ctx.fillText('NovelLens AI • Audiobook', 72, 52);
-
-    ctx.fillStyle = '#a8a29e';
-    ctx.font = `500 17px ${FONT_FAMILY}`;
-    const cleanTitle = String(title || '').normalize('NFC').slice(0, 82);
-    ctx.fillText(cleanTitle, 72, 82);
-
-    // 3. Clipped scrolling Spotify-style lyrics viewport
+    // 2. Clipped scrolling Spotify-style lyrics viewport
     const viewTop = 108;
     const viewBottom = height - 92;
     const viewCenterY = (viewTop + viewBottom) / 2;
@@ -285,57 +298,65 @@
       const isPast = i < activeIdx;
 
       if (isActive) {
-        // Subtle active accent bar on the left (Spotify / Apple Music style)
+        // Active accent bar on the left
         ctx.fillStyle = '#f59e0b';
         ctx.beginPath();
         ctx.roundRect(leftX - 24, drawTopY + 6, 5, Math.max(28, b.height - 12), 3);
         ctx.fill();
 
         ctx.font = `700 32px ${FONT_FAMILY}`;
-        const totalWords = Math.max(1, b.totalWords);
-        const spokenWordCutoff = sentProgress * totalWords;
-        let wordIndex = 0;
+        // Smooth pixel-level Spotify karaoke sweep across every line of the active sentence
+        const targetSweepPx = Math.max(0, Math.min(1, sentProgress)) * b.totalWidth;
+        let accPx = 0;
 
-        for (let lIdx = 0; lIdx < b.lines.length; lIdx++) {
-          const lineWords = b.lines[lIdx];
-          let x = leftX;
+        for (let lIdx = 0; lIdx < b.lineStrings.length; lIdx++) {
+          const lineStr = b.lineStrings[lIdx];
+          const lineW = b.lineWidths[lIdx];
           const y = drawTopY + 34 + lIdx * lineHeight;
-          for (let wIdx = 0; wIdx < lineWords.length; wIdx++) {
-            const word = lineWords[wIdx];
-            const wordText = wIdx < lineWords.length - 1 ? `${word} ` : word;
-            const reached = wordIndex <= spokenWordCutoff;
-            ctx.fillStyle = reached ? '#fef08a' : 'rgba(254, 243, 199, 0.45)';
-            ctx.fillText(wordText, x, y);
-            x += ctx.measureText(wordText).width;
-            wordIndex++;
+
+          // Base soft-cream text
+          ctx.fillStyle = 'rgba(254, 243, 199, 0.42)';
+          ctx.fillText(lineStr, leftX, y);
+
+          // Glowing golden-white swept portion (pixel-smooth, zero choppy word jumps!)
+          const lineFillPx = Math.max(0, Math.min(lineW, targetSweepPx - accPx));
+          if (lineFillPx > 0.5) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(leftX - 2, drawTopY + lIdx * lineHeight, lineFillPx + 4, lineHeight + 6);
+            ctx.clip();
+            ctx.fillStyle = '#fef08a';
+            ctx.fillText(lineStr, leftX, y);
+            ctx.restore();
           }
+          accPx += lineW;
         }
       } else {
         ctx.font = `600 28px ${FONT_FAMILY}`;
         ctx.fillStyle = isPast ? 'rgba(231, 226, 217, 0.30)' : 'rgba(231, 226, 217, 0.46)';
-        for (let lIdx = 0; lIdx < b.lines.length; lIdx++) {
+        for (let lIdx = 0; lIdx < b.lineStrings.length; lIdx++) {
           const y = drawTopY + 32 + lIdx * lineHeight;
-          ctx.fillText(b.lines[lIdx].join(' '), leftX, y);
+          ctx.fillText(b.lineStrings[lIdx], leftX, y);
         }
       }
     }
 
-    // Soft top & bottom fade masks for smooth Spotify scroll illusion
-    const topFade = ctx.createLinearGradient(0, viewTop, 0, viewTop + 72);
+    // Soft top & bottom fade masks
+    const topFade = ctx.createLinearGradient(0, viewTop, 0, viewTop + 68);
     topFade.addColorStop(0, '#171310');
     topFade.addColorStop(1, 'rgba(23, 19, 16, 0)');
     ctx.fillStyle = topFade;
-    ctx.fillRect(0, viewTop, width, 72);
+    ctx.fillRect(0, viewTop, width, 68);
 
-    const botFade = ctx.createLinearGradient(0, viewBottom - 72, 0, viewBottom);
+    const botFade = ctx.createLinearGradient(0, viewBottom - 68, 0, viewBottom);
     botFade.addColorStop(0, 'rgba(18, 15, 13, 0)');
     botFade.addColorStop(1, '#120f0d');
     ctx.fillStyle = botFade;
-    ctx.fillRect(0, viewBottom - 72, width, 72);
+    ctx.fillRect(0, viewBottom - 68, width, 68);
 
     ctx.restore();
 
-    // 4. Bottom live progress bar + timestamp
+    // 3. Bottom live progress bar + timestamp
     const barX = 72;
     const barY = height - 42;
     const barW = width - 144;
@@ -352,7 +373,6 @@
     ctx.roundRect(barX, barY, fillW, 6, 3);
     ctx.fill();
 
-    // Playhead dot
     ctx.fillStyle = '#fef3c7';
     ctx.beginPath();
     ctx.arc(barX + fillW, barY + 3, 6, 0, Math.PI * 2);
@@ -368,7 +388,7 @@
     ctx.fillText(rightMeta, barX + barW - metaW, barY - 12);
   }
 
-  async function exportChapterVideo({ chapterKey, title = document.title, chunksText = [], onProgress } = {}) {
+  async function exportChapterVideo({ chapterKey, title = document.title, chunksText = [], playbackRate = 1.15, onProgress } = {}) {
     const store = window.NovelLensTtsAudioStore;
     if (!store) return { ok: false, error: 'Bộ lưu âm thanh chưa sẵn sàng.' };
     if (typeof MediaRecorder === 'undefined') {
@@ -380,12 +400,14 @@
       return { ok: false, error: 'Chưa có âm thanh nào được lưu. Hãy bấm Nghe đọc chương này trước!' };
     }
 
+    const effRate = Math.max(0.85, Math.min(1.8, Number(playbackRate) || 1.15));
     const width = 1280;
     const height = 720;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
+    const bgCanvas = buildStaticBackground(width, height, title);
 
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
@@ -404,7 +426,7 @@
       } catch {
         continue;
       }
-      const chunkDur = Math.max(0.1, Number(decoded.duration) || 0.1);
+      const chunkDur = Math.max(0.1, (Number(decoded.duration) || 0.1) / effRate);
       const rawText = chunksText[item.chunkIndex] || `Đoạn ${i + 1}`;
       const sentences = splitIntoDisplaySentences(rawText);
       const weights = sentences.map((s) => Math.max(1, s.length));
@@ -435,16 +457,19 @@
     const blocks = buildLyricsLayout(ctx, timeline, width - 176);
 
     const dest = audioCtx.createMediaStreamDestination();
-    const videoStream = canvas.captureStream(24);
+    const videoStream = canvas.captureStream(30);
     const combined = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...dest.stream.getAudioTracks()
     ]);
 
-    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-      ? 'video/webm;codecs=vp9,opus'
-      : 'video/webm';
-    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 1800000 });
+    // Prefer VP8 (hardware-accelerated real-time encoding in Chrome, 3-5x lighter than VP9 -> zero stutter!)
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+      ? 'video/webm;codecs=vp8,opus'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+        ? 'video/webm;codecs=vp9,opus'
+        : 'video/webm';
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 2200000 });
     const recordedChunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) recordedChunks.push(e.data);
@@ -454,28 +479,39 @@
       recorder.onstop = () => resolve();
     });
 
-    // 2. Render initial frame, start MediaRecorder, and animate Spotify lyrics smoothly at 24fps
+    // 2. Smooth 30fps time-delta animation (rAF + background timer fallback)
     let smoothScrollY = blocks[0]?.centerY || 0;
     let activeChunkNum = 1;
     const recordStartAudioTime = audioCtx.currentTime;
+    let lastTickPerf = performance.now();
+    let animRunning = true;
+    let rafId = 0;
 
     const renderTick = () => {
+      const nowPerf = performance.now();
+      const dt = Math.min(0.1, Math.max(0.004, (nowPerf - lastTickPerf) / 1000));
+      lastTickPerf = nowPerf;
+
       const elapsedSec = Math.min(totalSec, Math.max(0, audioCtx.currentTime - recordStartAudioTime));
+      // Slight +0.12s lead so the golden text sweep feels crisp and never lags behind the spoken voice
+      const leadSec = Math.min(totalSec, elapsedSec + 0.12);
       let activeIdx = 0;
       for (let i = 0; i < blocks.length; i++) {
-        if (elapsedSec >= blocks[i].startSec) activeIdx = i;
+        if (leadSec >= blocks[i].startSec) activeIdx = i;
         else break;
       }
       const activeBlock = blocks[activeIdx] || blocks[0];
       const segDur = Math.max(0.05, activeBlock.endSec - activeBlock.startSec);
-      const sentProgress = Math.max(0, Math.min(1, (elapsedSec - activeBlock.startSec) / segDur));
+      const sentProgress = Math.max(0, Math.min(1, ((leadSec - activeBlock.startSec) / segDur) * 1.05));
       const targetY = activeBlock.centerY;
-      smoothScrollY += (targetY - smoothScrollY) * 0.22;
+      // Frame-rate independent exponential smoothing (silky Spotify glide!)
+      const alpha = 1 - Math.exp(-12 * dt);
+      smoothScrollY += (targetY - smoothScrollY) * alpha;
 
       drawSpotifyFrame(ctx, {
+        bgCanvas,
         width,
         height,
-        title,
         blocks,
         activeIdx,
         sentProgress,
@@ -487,17 +523,28 @@
       });
     };
 
+    const rafLoop = () => {
+      if (!animRunning) return;
+      renderTick();
+      rafId = requestAnimationFrame(rafLoop);
+    };
+
     renderTick();
-    const frameTimer = setInterval(renderTick, 42); // ~24 fps smooth animation even if tab throttles rAF
+    rafId = requestAnimationFrame(rafLoop);
+    // Keep rendering smoothly at 30fps even if user switches tabs (rAF throttles in hidden tabs)
+    const fallbackTimer = setInterval(() => {
+      if (document.hidden && animRunning) renderTick();
+    }, 33);
     recorder.start(250);
 
     try {
       for (let i = 0; i < decodedChunks.length; i++) {
         activeChunkNum = i + 1;
-        onProgress?.(i + 1, decodedChunks.length);
+        onProgress?.(i + 1, decodedChunks.length, 'render');
         await new Promise((resolve) => {
           const src = audioCtx.createBufferSource();
           src.buffer = decodedChunks[i].decoded;
+          src.playbackRate.value = effRate;
           src.connect(dest);
           src.onended = () => resolve();
           src.start();
@@ -505,7 +552,9 @@
       }
       renderTick();
     } finally {
-      clearInterval(frameTimer);
+      animRunning = false;
+      cancelAnimationFrame(rafId);
+      clearInterval(fallbackTimer);
       recorder.stop();
       await stoppedPromise;
       audioCtx.close().catch(() => {});

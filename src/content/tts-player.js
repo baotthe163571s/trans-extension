@@ -1006,17 +1006,40 @@
       return store.downloadChapterAudio(chapKey, title || mediaMeta.title || document.title);
     },
 
-    async exportChapterVideo({ title = '', onProgress } = {}) {
+    async exportChapterVideo({ title = '', paragraphItems = null, preferLongChunks = true, onProgress } = {}) {
       const exporter = window.NovelLensTtsVideoExporter;
       if (!exporter) {
         return { ok: false, error: 'Trình xuất video chưa sẵn sàng.' };
       }
+      // Build full chapter queue if not built yet so we ALWAYS export 100% of the chapter!
+      if (queue.length === 0 && Array.isArray(paragraphItems) && paragraphItems.length > 0) {
+        queue = buildSentenceQueue(paragraphItems, { maxChars: preferLongChunks ? 480 : 185 });
+        lastChunkUrl = window.location.href;
+      }
       const chapKey = getCurrentChapterAudioKey();
+      const store = window.NovelLensTtsAudioStore;
+
+      // Ensure ALL chunks (0..queue.length-1) are synthesized & cached in IndexedDB before rendering video
+      if (queue.length > 0 && store && chapKey) {
+        const existing = await store.getChapterChunks(chapKey);
+        const existingSet = new Set((existing || []).map((c) => Number(c.chunkIndex)));
+        for (let i = 0; i < queue.length; i++) {
+          if (existingSet.has(i)) continue;
+          onProgress?.(i + 1, queue.length, 'synth');
+          const res = await getOrFetchRemoteAudio(i);
+          if (res?.noFallback) {
+            return { ok: false, error: res.error || 'Không tạo được đủ giọng đọc cho toàn bộ chương.' };
+          }
+        }
+        refreshCachedAudioCount();
+      }
+
       const chunksText = queue.map((q) => q.text || '');
       return exporter.exportChapterVideo({
         chapterKey: chapKey,
         title: title || mediaMeta.title || document.title,
         chunksText,
+        playbackRate: rate,
         onProgress
       });
     },
