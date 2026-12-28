@@ -3529,6 +3529,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       }
 
+      case ACTIONS.OPEN_OPTIONS_SECTION: {
+        const section = String(payload.section || 'library').replace(/[^a-z0-9_-]/gi, '') || 'library';
+        const targetUrl = chrome.runtime.getURL(`src/options/options.html#${section}`);
+        await chrome.tabs.create({ url: targetUrl });
+        return { ok: true, data: { url: targetUrl } };
+      }
+
       case ACTIONS.TTS_LOCK_CLAIM: {
         const reqTabId = sender?.tab?.id || null;
         if (!reqTabId) return { ok: true, data: { granted: true } };

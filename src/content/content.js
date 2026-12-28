@@ -27,6 +27,7 @@
     HISTORY_LOOKUP_CURRENT: 'HISTORY_LOOKUP_CURRENT',
     TTS_LOCK_CLAIM: 'TTS_LOCK_CLAIM',
     TTS_LOCK_RELEASE: 'TTS_LOCK_RELEASE',
+    OPEN_OPTIONS_SECTION: 'OPEN_OPTIONS_SECTION',
     CONTENT_PING: 'CONTENT_PING',
     CONTENT_GET_STATUS: 'CONTENT_GET_STATUS',
     CONTENT_START_TRANSLATE: 'CONTENT_START_TRANSLATE',
@@ -1544,45 +1545,11 @@
       }
     },
     onTtsExportVideo: async () => {
-      const player = window.NovelLensTtsPlayer;
-      if (!player?.exportChapterVideo) return;
       Toolbar.update({
-        progressText: '🎬 Đang render video Audiobook (vui lòng giữ tab mở)...',
+        progressText: '🎬 Đang mở Kho Chapter để bạn chọn chương xuất Video...',
         errorText: ''
       });
-      const items = getReadableChapterItemsForTts();
-      const currentVoice = player.getState().voice || '';
-      const preferLongChunks = Boolean(
-        currentVoice.startsWith('vieneu:') ||
-          currentVoice === 'custom' ||
-          cachedState?.settings?.customTtsUrl ||
-          cachedState?.settings?.apiKey
-      );
-      const res = await player.exportChapterVideo({
-        title: document.title || 'novellens-video',
-        paragraphItems: items,
-        preferLongChunks,
-        onProgress: (done, total, stage) => {
-          Toolbar.update({
-            progressText:
-              stage === 'synth'
-                ? `⏳ Đang tạo đủ giọng đọc chương (${done}/${total})...`
-                : `🎬 Đang xuất video đoạn ${done}/${total}...`
-          });
-        }
-      });
-      if (res?.ok) {
-        const mb = ((res.bytes || 0) / (1024 * 1024)).toFixed(1);
-        Toolbar.update({
-          progressText: `🎬 Đã xuất video (${res.count} đoạn, ~${mb} MB .webm)!`,
-          errorText: ''
-        });
-      } else {
-        Toolbar.update({
-          status: 'error',
-          errorText: res?.error || 'Không xuất được video.'
-        });
-      }
+      sendBackgroundMessage(ACTIONS.OPEN_OPTIONS_SECTION, { section: 'library' }).catch(() => {});
     },
     onToggleZenReader: () => {
       const zen = window.NovelLens?.ZenReader;

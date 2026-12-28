@@ -586,8 +586,194 @@
     return { ok: true, count: decodedChunks.length, bytes: finalBlob.size, durationSec: Math.round(totalSec) };
   }
 
+  async function exportVideoFromAudioDataUrl({
+    audioDataUrl,
+    title = 'novellens-video',
+    filename = '',
+    text = '',
+    playbackRate = 1.15,
+    onProgress
+  } = {}) {
+    if (typeof MediaRecorder === 'undefined') {
+      return { ok: false, error: 'Trình duyệt không hỗ trợ MediaRecorder để xuất video.' };
+    }
+    if (!audioDataUrl) {
+      return { ok: false, error: 'Thiếu dữ liệu âm thanh để xuất video.' };
+    }
+
+    const effRate = Math.max(0.85, Math.min(1.8, Number(playbackRate) || 1.15));
+    const width = 1280;
+    const height = 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    const bgCanvas = buildStaticBackground(width, height, title);
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const rawAudioBuf = dataUrlToArrayBuffer(audioDataUrl);
+    if (rawAudioBuf.byteLength === 0) {
+      audioCtx.close().catch(() => {});
+      return { ok: false, error: 'Dữ liệu âm thanh rỗng.' };
+    }
+
+    let decoded;
+    try {
+      decoded = await audioCtx.decodeAudioData(rawAudioBuf);
+    } catch {
+      audioCtx.close().catch(() => {});
+      return { ok: false, error: 'Không giải mã được file âm thanh của chương.' };
+    }
+
+    const totalSec = Math.max(0.2, (Number(decoded.duration) || 0.2) / effRate);
+    const sentences = splitIntoDisplaySentences(text || title);
+    const weights = sentences.map((s) => Math.max(1, s.length));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+    const timeline = [];
+    let cursorSec = 0;
+    for (let i = 0; i < sentences.length; i++) {
+      const segDur = (totalSec * weights[i]) / totalWeight;
+      timeline.push({
+        text: sentences[i],
+        startSec: cursorSec,
+        endSec: cursorSec + segDur,
+        chunkOrder: i + 1
+      });
+      cursorSec += segDur;
+    }
+
+    const blocks = buildLyricsLayout(ctx, timeline, width - 176);
+
+    const dest = audioCtx.createMediaStreamDestination();
+    const videoStream = canvas.captureStream(30);
+    const combined = new MediaStream([
+      ...videoStream.getVideoTracks(),
+      ...dest.stream.getAudioTracks()
+    ]);
+
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+      ? 'video/webm;codecs=vp8,opus'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+        ? 'video/webm;codecs=vp9,opus'
+        : 'video/webm';
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 2200000 });
+    const recordedChunks = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+    };
+
+    const stoppedPromise = new Promise((resolve) => {
+      recorder.onstop = () => resolve();
+    });
+
+    let smoothScrollY = blocks[0]?.centerY || 0;
+    const recordStartAudioTime = audioCtx.currentTime;
+    let lastTickPerf = performance.now();
+    let lastPctReported = -1;
+    let animRunning = true;
+    let rafId = 0;
+
+    const renderTick = () => {
+      const nowPerf = performance.now();
+      const dt = Math.min(0.1, Math.max(0.004, (nowPerf - lastTickPerf) / 1000));
+      lastTickPerf = nowPerf;
+
+      const elapsedSec = Math.min(totalSec, Math.max(0, audioCtx.currentTime - recordStartAudioTime));
+      const leadSec = Math.min(totalSec, elapsedSec + 0.12);
+      let activeIdx = 0;
+      for (let i = 0; i < blocks.length; i++) {
+        if (leadSec >= blocks[i].startSec) activeIdx = i;
+        else break;
+      }
+      const activeBlock = blocks[activeIdx] || blocks[0];
+      const segDur = Math.max(0.05, activeBlock.endSec - activeBlock.startSec);
+      const sentProgress = Math.max(0, Math.min(1, ((leadSec - activeBlock.startSec) / segDur) * 1.05));
+      const alpha = 1 - Math.exp(-12 * dt);
+      smoothScrollY += (activeBlock.centerY - smoothScrollY) * alpha;
+
+      drawSpotifyFrame(ctx, {
+        bgCanvas,
+        width,
+        height,
+        blocks,
+        activeIdx,
+        sentProgress,
+        scrollY: smoothScrollY,
+        elapsedSec,
+        totalSec,
+        chunkNum: activeIdx + 1,
+        totalChunks: blocks.length
+      });
+
+      const pct = Math.min(100, Math.round((elapsedSec / totalSec) * 100));
+      if (pct !== lastPctReported) {
+        lastPctReported = pct;
+        onProgress?.(pct, 100, 'render');
+      }
+    };
+
+    const rafLoop = () => {
+      if (!animRunning) return;
+      renderTick();
+      rafId = requestAnimationFrame(rafLoop);
+    };
+
+    renderTick();
+    rafId = requestAnimationFrame(rafLoop);
+    const fallbackTimer = setInterval(() => {
+      if (document.hidden && animRunning) renderTick();
+    }, 33);
+    recorder.start(250);
+
+    try {
+      await new Promise((resolve) => {
+        const src = audioCtx.createBufferSource();
+        src.buffer = decoded;
+        src.playbackRate.value = effRate;
+        src.connect(dest);
+        src.onended = () => resolve();
+        src.start();
+      });
+      renderTick();
+    } finally {
+      animRunning = false;
+      cancelAnimationFrame(rafId);
+      clearInterval(fallbackTimer);
+      recorder.stop();
+      await stoppedPromise;
+      audioCtx.close().catch(() => {});
+    }
+
+    const rawBlob = new Blob(recordedChunks, { type: mimeType });
+    if (rawBlob.size === 0) {
+      return { ok: false, error: 'Không tạo được dữ liệu video.' };
+    }
+
+    const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+    const seekableBytes = patchWebmDuration(rawBytes, Math.round(totalSec * 1000));
+    const finalBlob = new Blob([seekableBytes], { type: mimeType });
+
+    const url = URL.createObjectURL(finalBlob);
+    const a = document.createElement('a');
+    const safeName = String(filename || title || 'novellens-video')
+      .replace(/\.webm$/i, '')
+      .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'novellens-video';
+    a.href = url;
+    a.download = `${safeName}.webm`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { ok: true, bytes: finalBlob.size, durationSec: Math.round(totalSec), sentences: blocks.length };
+  }
+
   window.NovelLensTtsVideoExporter = {
     exportChapterVideo,
+    exportVideoFromAudioDataUrl,
     patchWebmDuration
   };
 })();

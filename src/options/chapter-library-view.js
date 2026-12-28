@@ -88,6 +88,80 @@ export function createChapterLibraryView(ctx) {
       }
     }
   }
+
+  let videoExportBusy = false;
+
+  async function exportChapterVideoFromR2(chapterSummary, audioInfo, btnEl, msgEl) {
+    const exporter = window.NovelLensTtsVideoExporter;
+    if (!exporter?.exportVideoFromAudioDataUrl) {
+      if (msgEl) ctx.setMsg(msgEl, 'Trình xuất video chưa sẵn sàng.', 'error');
+      return;
+    }
+    if (videoExportBusy) {
+      if (msgEl) ctx.setMsg(msgEl, 'Đang xuất một video khác — vui lòng đợi xong rồi chọn chương tiếp theo!', 'error');
+      return;
+    }
+    videoExportBusy = true;
+    const origLabel = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '⏳ Tải dữ liệu...';
+    }
+    try {
+      if (msgEl) {
+        ctx.setMsg(msgEl, `⏳ Đang lấy nội dung & giọng đọc R2 của "${chapterSummary.story_name} - Chap ${chapterSummary.chapter}"...`);
+      }
+      // 1. Fetch full clean chapter text from DB + merged audio from Cloudflare R2 in parallel
+      const [chapRes, audioRes] = await Promise.all([
+        chapterSummary.content
+          ? Promise.resolve({ chapter: chapterSummary })
+          : ctx.sendBg(ACTIONS.DB_GET_CHAPTER, { id: chapterSummary.id }),
+        ctx.sendBg(ACTIONS.R2_AUDIO_CHAPTER_DOWNLOAD, {
+          url: chapterSummary.source_url || '',
+          chapterKey: audioInfo?.chapterKey || ''
+        })
+      ]);
+      const fullChap = chapRes?.chapter || chapterSummary;
+      if (!audioRes?.audioDataUrl) {
+        throw new Error('Không tải được file âm thanh của chương này từ Cloud R2.');
+      }
+      const overlayParas = Array.isArray(fullChap?.overlay_data?.paragraphs)
+        ? fullChap.overlay_data.paragraphs.map((p) => p?.translated || '').filter(Boolean)
+        : [];
+      const cleanText = overlayParas.length > 0 ? overlayParas.join('\n') : String(fullChap?.content || '');
+      const title = `${fullChap.story_name} — Chap ${fullChap.chapter}`;
+      const filename = buildChapterExportFilename(fullChap, 'webm');
+
+      const res = await exporter.exportVideoFromAudioDataUrl({
+        audioDataUrl: audioRes.audioDataUrl,
+        title,
+        filename,
+        text: cleanText,
+        playbackRate: 1.15,
+        onProgress: (pct) => {
+          if (btnEl) btnEl.textContent = `🎬 ${pct}%`;
+          if (msgEl) {
+            ctx.setMsg(msgEl, `🎬 Đang xuất video "${title}" (${pct}%) — bạn vẫn có thể đọc truyện ở tab khác!`);
+          }
+        }
+      });
+      if (!res?.ok) {
+        throw new Error(res?.error || 'Không xuất được video.');
+      }
+      const mb = ((res.bytes || 0) / (1024 * 1024)).toFixed(2);
+      if (msgEl) {
+        ctx.setMsg(msgEl, `✓ Đã xuất xong video "${title}" (${mb} MB, ${res.durationSec || 0}s .webm)!`, 'ok');
+      }
+    } catch (err) {
+      if (msgEl) ctx.setMsg(msgEl, err?.message || 'Lỗi xuất video.', 'error');
+    } finally {
+      videoExportBusy = false;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origLabel;
+      }
+    }
+  }
   let editorMode = 'structured'; // 'structured' | 'plain'
 
   function isLoggedIn() {
@@ -245,8 +319,18 @@ export function createChapterLibraryView(ctx) {
             const info = audioStatusMap.get(ch.source_url);
             downloadChapterAudioFromR2(ch, info, audioBtn, $('libraryMsg'));
           });
-          actWrap.appendChild(audioBtn);
-          pendingAudioRows.push({ ch, btn: audioBtn });
+
+          const videoBtn = document.createElement('button');
+          videoBtn.type = 'button';
+          videoBtn.className = 'btn btn-ghost btn-sm hidden';
+          videoBtn.textContent = '🎬 Video';
+          videoBtn.addEventListener('click', () => {
+            const info = audioStatusMap.get(ch.source_url);
+            exportChapterVideoFromR2(ch, info, videoBtn, $('libraryMsg'));
+          });
+
+          actWrap.append(audioBtn, videoBtn);
+          pendingAudioRows.push({ ch, audioBtn, videoBtn });
         }
 
         if (ch.source_url) {
@@ -286,13 +370,15 @@ export function createChapterLibraryView(ctx) {
           .sendBg(ACTIONS.R2_AUDIO_CHAPTER_STATUS, { urls })
           .then((statusRes) => {
             const statuses = statusRes?.statuses || {};
-            for (const { ch, btn } of pendingAudioRows) {
+            for (const { ch, audioBtn, videoBtn } of pendingAudioRows) {
               const info = statuses[ch.source_url];
               if (info?.hasAudio) {
                 audioStatusMap.set(ch.source_url, info);
-                btn.classList.remove('hidden');
                 const voiceNote = info.voice ? ` • ${info.voice.replace(/^vieneu:/i, '')}` : '';
-                btn.title = `Tải giọng đọc MP3 đã lưu (${info.chunkCount} đoạn${voiceNote})`;
+                audioBtn.classList.remove('hidden');
+                audioBtn.title = `Tải giọng đọc MP3 đã lưu (${info.chunkCount} đoạn${voiceNote})`;
+                videoBtn.classList.remove('hidden');
+                videoBtn.title = `Xuất video Audiobook chạy chữ kiểu Spotify (.webm) cho chương này (${info.chunkCount} đoạn)`;
               }
             }
           })
@@ -449,30 +535,36 @@ export function createChapterLibraryView(ctx) {
       }
 
       const modalAudioBtn = $('btnModalDownloadAudio');
-      if (modalAudioBtn) {
-        modalAudioBtn.classList.add('hidden');
-        if (activeChapter.story_type === 'novel' && activeChapter.source_url) {
-          const showModalAudio = (info) => {
-            if (!activeChapter || !info?.hasAudio) return;
+      const modalVideoBtn = $('btnModalExportVideo');
+      if (modalAudioBtn) modalAudioBtn.classList.add('hidden');
+      if (modalVideoBtn) modalVideoBtn.classList.add('hidden');
+      if ((modalAudioBtn || modalVideoBtn) && activeChapter.story_type === 'novel' && activeChapter.source_url) {
+        const showModalAudio = (info) => {
+          if (!activeChapter || !info?.hasAudio) return;
+          if (modalAudioBtn) {
             modalAudioBtn.classList.remove('hidden');
             modalAudioBtn.textContent = `🔊 Tải MP3 (${info.chunkCount} đoạn)`;
-          };
-          const cached = audioStatusMap.get(activeChapter.source_url);
-          if (cached?.hasAudio) {
-            showModalAudio(cached);
-          } else {
-            const urlToCheck = activeChapter.source_url;
-            ctx
-              .sendBg(ACTIONS.R2_AUDIO_CHAPTER_STATUS, { urls: [urlToCheck] })
-              .then((statusRes) => {
-                const info = statusRes?.statuses?.[urlToCheck];
-                if (info?.hasAudio) {
-                  audioStatusMap.set(urlToCheck, info);
-                  if (activeChapter?.source_url === urlToCheck) showModalAudio(info);
-                }
-              })
-              .catch(() => {});
           }
+          if (modalVideoBtn) {
+            modalVideoBtn.classList.remove('hidden');
+            modalVideoBtn.textContent = '🎬 Xuất Video';
+          }
+        };
+        const cached = audioStatusMap.get(activeChapter.source_url);
+        if (cached?.hasAudio) {
+          showModalAudio(cached);
+        } else {
+          const urlToCheck = activeChapter.source_url;
+          ctx
+            .sendBg(ACTIONS.R2_AUDIO_CHAPTER_STATUS, { urls: [urlToCheck] })
+            .then((statusRes) => {
+              const info = statusRes?.statuses?.[urlToCheck];
+              if (info?.hasAudio) {
+                audioStatusMap.set(urlToCheck, info);
+                if (activeChapter?.source_url === urlToCheck) showModalAudio(info);
+              }
+            })
+            .catch(() => {});
         }
       }
 
@@ -589,6 +681,12 @@ export function createChapterLibraryView(ctx) {
       if (!activeChapter) return;
       const info = audioStatusMap.get(activeChapter.source_url);
       downloadChapterAudioFromR2(activeChapter, info, $('btnModalDownloadAudio'), $('chapterModalMsg'));
+    });
+
+    $('btnModalExportVideo')?.addEventListener('click', () => {
+      if (!activeChapter) return;
+      const info = audioStatusMap.get(activeChapter.source_url);
+      exportChapterVideoFromR2(activeChapter, info, $('btnModalExportVideo'), $('chapterModalMsg'));
     });
 
     $('btnModalExportTxt')?.addEventListener('click', () => {
