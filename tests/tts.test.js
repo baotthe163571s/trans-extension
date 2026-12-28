@@ -352,4 +352,9 @@ test('Chapter Management R2 audio status & MP3 download wiring', () => {
   assert.match(libSrc, /R2_AUDIO_CHAPTER_STATUS/);
   assert.match(libSrc, /R2_AUDIO_CHAPTER_DOWNLOAD/);
   assert.match(libSrc, /🔊 MP3/);
+
+  const vidSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-video-exporter.js'), 'utf8');
+  assert.match(vidSrc, /function patchWebmDuration\(/);
+  assert.match(vidSrc, /function drawSpotifyFrame\(/);
+  assert.doesNotMatch(vidSrc, /\bGeorgia\b/);
 });
