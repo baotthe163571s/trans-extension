@@ -3445,6 +3445,90 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: resp.ok, data: { synced: resp.ok } };
       }
 
+      case ACTIONS.R2_AUDIO_CHAPTER_STATUS: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const token = await getAuthTokenForOrigin(apiBase);
+        if (!token) return { ok: true, data: { r2Enabled: false, statuses: {} } };
+        const urls = Array.isArray(payload.urls) ? payload.urls : [];
+        if (urls.length === 0) return { ok: true, data: { r2Enabled: true, statuses: {} } };
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        try {
+          const resp = await fetch(`${apiBase}/api/audio/chapter-status`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ urls }),
+            signal: ctrl.signal
+          });
+          if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+          const json = await resp.json().catch(() => null);
+          return {
+            ok: true,
+            data: {
+              r2Enabled: Boolean(json?.r2Enabled),
+              statuses: json?.statuses || {}
+            }
+          };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Không kiểm tra được trạng thái giọng đọc R2.' };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      case ACTIONS.R2_AUDIO_CHAPTER_DOWNLOAD: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const token = await getAuthTokenForOrigin(apiBase);
+        if (!token) return { ok: false, error: 'Vui lòng đăng nhập để tải giọng đọc.' };
+        const q = new URLSearchParams();
+        if (payload.url) q.set('url', String(payload.url));
+        if (payload.chapterKey) q.set('chapterKey', String(payload.chapterKey));
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 45000);
+        try {
+          const resp = await fetch(`${apiBase}/api/audio/chapter-download?${q.toString()}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: ctrl.signal
+          });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => null);
+            return { ok: false, error: errJson?.error || `Không tải được giọng đọc (HTTP ${resp.status}).` };
+          }
+          const ct = (resp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+          const chunkCount = Number(resp.headers.get('x-audio-chunks') || 0);
+          const buf = await resp.arrayBuffer();
+          if (!buf || buf.byteLength === 0) {
+            return { ok: false, error: 'Dữ liệu âm thanh rỗng.' };
+          }
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + step));
+          }
+          const ext = ct.includes('wav') ? 'wav' : 'mp3';
+          return {
+            ok: true,
+            data: {
+              audioDataUrl: `data:${ct};base64,${btoa(binary)}`,
+              mime: ct,
+              ext,
+              bytes: buf.byteLength,
+              chunkCount
+            }
+          };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Lỗi tải file giọng đọc từ Cloud R2.' };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       case ACTIONS.TTS_LOCK_CLAIM: {
         const reqTabId = sender?.tab?.id || null;
         if (!reqTabId) return { ok: true, data: { granted: true } };

@@ -145,6 +145,58 @@ export function buildR2AudioObjectKey(userId, chapterKey, chunkIndex) {
   return `audio/u_${Number(userId) || 0}/${chapHash}/${Number(chunkIndex) || 0}.bin`;
 }
 
+export function buildR2AudioPrefix(userId, chapterKey) {
+  const chapHash = sha256Hex(String(chapterKey || ''));
+  return `audio/u_${Number(userId) || 0}/${chapHash}/`;
+}
+
+export function buildR2UrlIndexKey(userId, sourceUrl) {
+  const cleanUrl = String(sourceUrl || '').split('#')[0].trim();
+  const urlHash = sha256Hex(cleanUrl);
+  return `audio/u_${Number(userId) || 0}/by-url/${urlHash}.json`;
+}
+
+export function extractUrlAndVoiceFromChapterKey(chapterKey) {
+  const raw = String(chapterKey || '').trim();
+  const firstSep = raw.indexOf('::');
+  const lastSep = raw.lastIndexOf('::');
+  if (firstSep < 0 || lastSep <= firstSep) {
+    return { sourceUrl: '', voice: '' };
+  }
+  return {
+    sourceUrl: raw.slice(firstSep + 2, lastSep).split('#')[0].trim(),
+    voice: raw.slice(lastSep + 2).trim()
+  };
+}
+
+function encodeRfc3986(str) {
+  return encodeURIComponent(String(str || '')).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+export async function listR2Objects({ prefix = '', maxKeys = 200, config }) {
+  const cfg = config?.host ? config : getR2Config(config);
+  if (!cfg.enabled) return { ok: false, keys: [], error: 'R2 disabled' };
+  const safeMax = Math.max(1, Math.min(1000, Number(maxKeys) || 200));
+  const safePrefix = String(prefix || '').replace(/^\/+/, '');
+  // AWS SigV4 requires canonical query parameters sorted alphabetically by name
+  const query = `list-type=2&max-keys=${safeMax}&prefix=${encodeRfc3986(safePrefix)}`;
+  const resp = await signedR2Request({
+    method: 'GET',
+    path: `/${cfg.bucket}`,
+    query,
+    config: cfg
+  });
+  if (!resp.ok) return { ok: false, keys: [], httpStatus: resp.status };
+  const xml = await resp.text();
+  const keys = [];
+  const re = /<Key>([^<]+)<\/Key>/g;
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    keys.push(m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+  }
+  return { ok: true, keys };
+}
+
 export async function putR2Object({ key, buffer, contentType = 'audio/mpeg', config }) {
   const cfg = config?.host ? config : getR2Config(config);
   if (!cfg.enabled) return { ok: false, error: 'R2 disabled' };

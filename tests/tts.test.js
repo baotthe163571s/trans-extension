@@ -328,3 +328,19 @@ test('v2.4.3 Regression: IndexedDB Chapter Audio Store, MP3 Download, and Zen Re
   assert.match(toolbarSrc, /onToggleZenReader/);
   assert.match(toolbarSrc, /onTtsDownloadMp3/);
 });
+
+test('Chapter Management R2 audio status & MP3 download wiring', () => {
+  const r2Src = fs.readFileSync(path.join(ROOT, 'server/src/r2-storage.js'), 'utf8');
+  assert.match(r2Src, /export async function listR2Objects\(/);
+  assert.match(r2Src, /export function buildR2UrlIndexKey\(/);
+  assert.match(r2Src, /export function extractUrlAndVoiceFromChapterKey\(/);
+
+  const appSrc = fs.readFileSync(path.join(ROOT, 'server/src/app.js'), 'utf8');
+  assert.match(appSrc, /pathname === '\/api\/audio\/chapter-status'/);
+  assert.match(appSrc, /pathname === '\/api\/audio\/chapter-download'/);
+
+  const libSrc = fs.readFileSync(path.join(ROOT, 'src/options/chapter-library-view.js'), 'utf8');
+  assert.match(libSrc, /R2_AUDIO_CHAPTER_STATUS/);
+  assert.match(libSrc, /R2_AUDIO_CHAPTER_DOWNLOAD/);
+  assert.match(libSrc, /🔊 MP3/);
+});

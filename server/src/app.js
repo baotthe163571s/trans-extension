@@ -35,7 +35,17 @@ import {
   isVieNeuVoice,
   synthesizeVieNeuTts
 } from './tts-vieneu.js';
-import { buildR2AudioObjectKey, checkR2Health, getR2Object, putR2Object } from './r2-storage.js';
+import {
+  buildR2AudioObjectKey,
+  buildR2AudioPrefix,
+  buildR2UrlIndexKey,
+  checkR2Health,
+  extractUrlAndVoiceFromChapterKey,
+  getR2Config,
+  getR2Object,
+  listR2Objects,
+  putR2Object
+} from './r2-storage.js';
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB to support large manga/novel chapter payloads
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -345,7 +355,163 @@ export function createAppServer(repo, rawConfig = {}) {
         }
         const objKey = buildR2AudioObjectKey(authCtx.user.id, chapterKey, chunkIndex);
         const putRes = await putR2Object({ key: objKey, buffer, contentType, config });
+        if (putRes.ok && chunkIndex === 0) {
+          const { sourceUrl, voice } = extractUrlAndVoiceFromChapterKey(chapterKey);
+          if (sourceUrl) {
+            const idxKey = buildR2UrlIndexKey(authCtx.user.id, sourceUrl);
+            const idxBuf = Buffer.from(
+              JSON.stringify({ sourceUrl, chapterKey, voice, updatedAt: Date.now() }),
+              'utf8'
+            );
+            putR2Object({ key: idxKey, buffer: idxBuf, contentType: 'application/json', config }).catch(() => {});
+          }
+        }
         return sendJson(res, putRes.ok ? 200 : 502, { ok: Boolean(putRes.ok), key: objKey });
+      }
+
+      // Helper to resolve cached audio chunk keys for a user's chapter URL on Cloudflare R2
+      const resolveChapterAudioOnR2 = async (userId, sourceUrl, explicitChapterKey = '') => {
+        const cleanUrl = String(sourceUrl || '').split('#')[0].trim();
+        const tryKey = async (candChapterKey, candVoice = '') => {
+          if (!candChapterKey) return null;
+          const prefix = buildR2AudioPrefix(userId, candChapterKey);
+          const listed = await listR2Objects({ prefix, maxKeys: 300, config });
+          if (!listed.ok || !listed.keys.length) return null;
+          const binKeys = listed.keys
+            .filter((k) => /\/\d+\.bin$/i.test(k))
+            .sort((a, b) => {
+              const ia = Number((a.match(/\/(\d+)\.bin$/i) || [])[1] || 0);
+              const ib = Number((b.match(/\/(\d+)\.bin$/i) || [])[1] || 0);
+              return ia - ib;
+            });
+          if (!binKeys.length) return null;
+          return {
+            hasAudio: true,
+            chunkCount: binKeys.length,
+            chapterKey: candChapterKey,
+            voice: candVoice || extractUrlAndVoiceFromChapterKey(candChapterKey).voice,
+            keys: binKeys
+          };
+        };
+
+        if (explicitChapterKey) {
+          const hit = await tryKey(explicitChapterKey);
+          if (hit) return hit;
+        }
+
+        if (cleanUrl) {
+          // 1. Fast lookup via per-URL R2 index written on chunk 0 upload
+          const idxObj = await getR2Object({ key: buildR2UrlIndexKey(userId, cleanUrl), config }).catch(() => null);
+          if (idxObj?.ok && idxObj.buffer?.length) {
+            try {
+              const meta = JSON.parse(idxObj.buffer.toString('utf8'));
+              const hit = await tryKey(meta?.chapterKey, meta?.voice);
+              if (hit) return hit;
+            } catch {
+              // ignore malformed index json
+            }
+          }
+          // 2. Fallback for chapters uploaded before by-url index existed (check default voices)
+          const fallbackVoices = [
+            'vieneu:Ngọc Huyền',
+            'vieneu:Hải Đăng',
+            'vieneu:Ngọc Huyền|dlg:vieneu:Hải Đăng',
+            'custom'
+          ];
+          for (const v of fallbackVoices) {
+            const hit = await tryKey(`user_${userId}::${cleanUrl}::${v}`, v);
+            if (hit) return hit;
+          }
+        }
+        return { hasAudio: false, chunkCount: 0, chapterKey: '', voice: '', keys: [] };
+      };
+
+      // -----------------------------------------------------------------------
+      // POST /api/audio/chapter-status — Batch check which chapters have cached R2 audio
+      // -----------------------------------------------------------------------
+      if (req.method === 'POST' && pathname === '/api/audio/chapter-status') {
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập.' });
+        }
+        if (!getR2Config(config).enabled) {
+          return sendJson(res, 200, { ok: true, r2Enabled: false, statuses: {} });
+        }
+        const body = await readJsonBody(req);
+        const urls = Array.isArray(body?.urls)
+          ? [...new Set(body.urls.map((u) => String(u || '').trim()).filter(Boolean))].slice(0, 35)
+          : [];
+        const statuses = {};
+        // Run with small concurrency (6) so 20 rows resolve in ~200-400ms
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(6, urls.length) }, async () => {
+          while (cursor < urls.length) {
+            const u = urls[cursor++];
+            try {
+              const info = await resolveChapterAudioOnR2(authCtx.user.id, u);
+              if (info.hasAudio) {
+                statuses[u] = {
+                  hasAudio: true,
+                  chunkCount: info.chunkCount,
+                  chapterKey: info.chapterKey,
+                  voice: info.voice
+                };
+              }
+            } catch {
+              // ignore individual lookup errors
+            }
+          }
+        });
+        await Promise.all(workers);
+        return sendJson(res, 200, { ok: true, r2Enabled: true, statuses });
+      }
+
+      // -----------------------------------------------------------------------
+      // GET /api/audio/chapter-download — Stitch cached R2 audio chunks into one .mp3/.wav
+      // -----------------------------------------------------------------------
+      if (req.method === 'GET' && pathname === '/api/audio/chapter-download') {
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để tải giọng đọc.' });
+        }
+        const sourceUrl = String(urlObj.searchParams.get('url') || '').trim();
+        const explicitKey = String(urlObj.searchParams.get('chapterKey') || '').trim();
+        if (!sourceUrl && !explicitKey) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu url hoặc chapterKey.' });
+        }
+        const info = await resolveChapterAudioOnR2(authCtx.user.id, sourceUrl, explicitKey);
+        if (!info.hasAudio || !info.keys.length) {
+          return sendJson(res, 404, { ok: false, error: 'Chương này chưa có bản giọng đọc lưu trên Cloud R2.' });
+        }
+        const buffers = new Array(info.keys.length);
+        let detectedContentType = 'audio/mpeg';
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(6, info.keys.length) }, async () => {
+          while (cursor < info.keys.length) {
+            const i = cursor++;
+            const obj = await getR2Object({ key: info.keys[i], config });
+            if (obj?.ok && obj.buffer?.length) {
+              buffers[i] = obj.buffer;
+              if (i === 0 && obj.contentType) detectedContentType = obj.contentType;
+            }
+          }
+        });
+        await Promise.all(workers);
+        const validBuffers = buffers.filter((b) => b && b.length > 0);
+        if (!validBuffers.length) {
+          return sendJson(res, 502, { ok: false, error: 'Không tải được dữ liệu âm thanh từ R2.' });
+        }
+        const merged = Buffer.concat(validBuffers);
+        const isWav = merged.length >= 12 && merged.subarray(0, 4).toString('ascii') === 'RIFF';
+        const mime = isWav ? 'audio/wav' : detectedContentType || 'audio/mpeg';
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Length': String(merged.length),
+          'X-Audio-Chunks': String(validBuffers.length),
+          'Cache-Control': 'private, max-age=300'
+        });
+        res.end(merged);
+        return;
       }
 
       // -----------------------------------------------------------------------

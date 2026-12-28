@@ -43,6 +43,51 @@ export function createChapterLibraryView(ctx) {
   const pageSize = 25;
   let searchTimer = null;
   let activeChapter = null; // Full chapter row currently opened in Reader/Editor modal
+  const audioStatusMap = new Map(); // source_url -> { hasAudio, chunkCount, chapterKey, voice }
+
+  async function downloadChapterAudioFromR2(chapter, audioInfo, btnEl, msgEl) {
+    if (!chapter?.source_url && !audioInfo?.chapterKey) return;
+    const origLabel = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '⏳ Đang tải...';
+    }
+    try {
+      const res = await ctx.sendBg(ACTIONS.R2_AUDIO_CHAPTER_DOWNLOAD, {
+        url: chapter.source_url || '',
+        chapterKey: audioInfo?.chapterKey || ''
+      });
+      if (!res?.audioDataUrl) {
+        throw new Error('Không nhận được dữ liệu âm thanh từ Cloud R2.');
+      }
+      const blob = await fetch(res.audioDataUrl).then((r) => r.blob());
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = buildChapterExportFilename(chapter, res.ext || 'mp3');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      const mb = (Number(res.bytes || blob.size || 0) / (1024 * 1024)).toFixed(2);
+      if (msgEl) {
+        ctx.setMsg(
+          msgEl,
+          `✓ Đã tải giọng đọc "${chapter.story_name} - Chap ${chapter.chapter}" (${res.chunkCount || audioInfo?.chunkCount || '?'} đoạn, ${mb} MB)!`,
+          'ok'
+        );
+      }
+    } catch (err) {
+      if (msgEl) {
+        ctx.setMsg(msgEl, err?.message || 'Lỗi khi tải giọng đọc.', 'error');
+      }
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origLabel;
+      }
+    }
+  }
   let editorMode = 'structured'; // 'structured' | 'plain'
 
   function isLoggedIn() {
@@ -151,6 +196,7 @@ export function createChapterLibraryView(ctx) {
       tr.appendChild(td);
       tbody.appendChild(tr);
     } else {
+      const pendingAudioRows = [];
       for (const ch of rows) {
         const tr = document.createElement('tr');
 
@@ -190,6 +236,19 @@ export function createChapterLibraryView(ctx) {
         viewBtn.addEventListener('click', () => openChapterModal(ch.id));
         actWrap.appendChild(viewBtn);
 
+        if (ch.story_type === 'novel' && ch.source_url) {
+          const audioBtn = document.createElement('button');
+          audioBtn.type = 'button';
+          audioBtn.className = 'btn btn-ghost btn-sm hidden';
+          audioBtn.textContent = '🔊 MP3';
+          audioBtn.addEventListener('click', () => {
+            const info = audioStatusMap.get(ch.source_url);
+            downloadChapterAudioFromR2(ch, info, audioBtn, $('libraryMsg'));
+          });
+          actWrap.appendChild(audioBtn);
+          pendingAudioRows.push({ ch, btn: audioBtn });
+        }
+
         if (ch.source_url) {
           const link = document.createElement('a');
           link.href = ch.source_url;
@@ -218,6 +277,26 @@ export function createChapterLibraryView(ctx) {
         tdAct.appendChild(actWrap);
         tr.append(tdStory, tdType, tdChap, tdWeb, tdDate, tdAct);
         tbody.appendChild(tr);
+      }
+
+      // Async batch check Cloudflare R2 audio availability for all visible novel rows (non-blocking)
+      if (pendingAudioRows.length > 0) {
+        const urls = pendingAudioRows.map((r) => r.ch.source_url);
+        ctx
+          .sendBg(ACTIONS.R2_AUDIO_CHAPTER_STATUS, { urls })
+          .then((statusRes) => {
+            const statuses = statusRes?.statuses || {};
+            for (const { ch, btn } of pendingAudioRows) {
+              const info = statuses[ch.source_url];
+              if (info?.hasAudio) {
+                audioStatusMap.set(ch.source_url, info);
+                btn.classList.remove('hidden');
+                const voiceNote = info.voice ? ` • ${info.voice.replace(/^vieneu:/i, '')}` : '';
+                btn.title = `Tải giọng đọc MP3 đã lưu (${info.chunkCount} đoạn${voiceNote})`;
+              }
+            }
+          })
+          .catch(() => {});
       }
     }
 
@@ -369,6 +448,34 @@ export function createChapterLibraryView(ctx) {
         }
       }
 
+      const modalAudioBtn = $('btnModalDownloadAudio');
+      if (modalAudioBtn) {
+        modalAudioBtn.classList.add('hidden');
+        if (activeChapter.story_type === 'novel' && activeChapter.source_url) {
+          const showModalAudio = (info) => {
+            if (!activeChapter || !info?.hasAudio) return;
+            modalAudioBtn.classList.remove('hidden');
+            modalAudioBtn.textContent = `🔊 Tải MP3 (${info.chunkCount} đoạn)`;
+          };
+          const cached = audioStatusMap.get(activeChapter.source_url);
+          if (cached?.hasAudio) {
+            showModalAudio(cached);
+          } else {
+            const urlToCheck = activeChapter.source_url;
+            ctx
+              .sendBg(ACTIONS.R2_AUDIO_CHAPTER_STATUS, { urls: [urlToCheck] })
+              .then((statusRes) => {
+                const info = statusRes?.statuses?.[urlToCheck];
+                if (info?.hasAudio) {
+                  audioStatusMap.set(urlToCheck, info);
+                  if (activeChapter?.source_url === urlToCheck) showModalAudio(info);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
       editorMode = activeChapter.overlay_data ? 'structured' : 'plain';
       ctx.setMsg($('chapterModalMsg'), '');
       renderModalBody();
@@ -477,6 +584,12 @@ export function createChapterLibraryView(ctx) {
     });
 
     $('btnModalSaveChapter')?.addEventListener('click', saveModalEdits);
+
+    $('btnModalDownloadAudio')?.addEventListener('click', () => {
+      if (!activeChapter) return;
+      const info = audioStatusMap.get(activeChapter.source_url);
+      downloadChapterAudioFromR2(activeChapter, info, $('btnModalDownloadAudio'), $('chapterModalMsg'));
+    });
 
     $('btnModalExportTxt')?.addEventListener('click', () => {
       if (!activeChapter) return;
