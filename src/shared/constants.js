@@ -100,7 +100,7 @@ export const DEFAULT_SETTINGS = {
   readerType: null, // null (mode picker) | 'web-novel' | 'manga'
   webNovelPaused: false,
   autoDetectChapterNav: true,
-  autoTranslateInfiniteScroll: true,
+  autoTranslateInfiniteScroll: false,
   autoTranslateGemini: true,
   autoTranslateApi: false,
   autoDisableOnDomainChange: true,
@@ -120,7 +120,7 @@ export const DEFAULT_SETTINGS = {
   mangaHideAfterFirst: true,
   mangaCompactPrompt: false,
   mangaAutoDetectNav: true,
-  mangaAutoInfiniteScroll: true,
+  mangaAutoInfiniteScroll: false,
   mangaAutoTranslateGemini: true,
   mangaAutoDisableOnDomainChange: true,
   mangaShowFloatingToolbar: true,

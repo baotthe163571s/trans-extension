@@ -120,11 +120,11 @@
       border: 1px solid rgba(255, 255, 255, 0.12);
       border-radius: 14px;
       padding: 12px;
-      width: 280px;
+      width: 316px;
       box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
     .nl-header {
       display: flex;
@@ -180,10 +180,11 @@
       border: 1px solid rgba(255, 255, 255, 0.12);
       background: rgba(255, 255, 255, 0.06);
       color: #fafaf9;
-      padding: 8px 10px;
-      border-radius: 9px;
-      font-size: 12px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      font-size: 11.5px;
       font-weight: 600;
+      white-space: nowrap;
       cursor: pointer;
       transition: background 0.15s ease, border-color 0.15s ease;
     }
@@ -370,7 +371,7 @@
     ultraRow.className = 'nl-btn-row';
     const ultraBtn = document.createElement('button');
     ultraBtn.className = 'nl-btn primary';
-    ultraBtn.textContent = '💎 Dịch với Gemini';
+    ultraBtn.textContent = '💎 Dịch Gemini';
     ultraBtn.title = 'Dịch cả chương qua Gemini Web (Free/Pro/Ultra — 0 tốn quota API)';
     ultraBtn.addEventListener('click', () => callbacks.onSendGeminiUltra?.({}));
 
@@ -634,16 +635,17 @@
       roleRow.style.alignItems = 'center';
 
       const activeRoleMode = state.tts?.roleMode === 'dialogue' ? 'dialogue' : 'single';
+      const roleFlex = activeRoleMode === 'dialogue' ? '0 0 auto' : '1';
       const singleRoleBtn = document.createElement('button');
       singleRoleBtn.className = `nl-btn${activeRoleMode === 'single' ? ' active' : ''}`;
-      singleRoleBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 7px;';
+      singleRoleBtn.style.cssText = `flex:${roleFlex};font-size:11px;padding:5px 8px;`;
       singleRoleBtn.textContent = '🎙 1 vai';
       singleRoleBtn.title = 'Đọc toàn bộ chương bằng 1 giọng duy nhất';
       singleRoleBtn.addEventListener('click', () => callbacks.onTtsRoleModeChange?.('single'));
 
       const dialogueRoleBtn = document.createElement('button');
       dialogueRoleBtn.className = `nl-btn${activeRoleMode === 'dialogue' ? ' active' : ''}`;
-      dialogueRoleBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 7px;';
+      dialogueRoleBtn.style.cssText = `flex:${roleFlex};font-size:11px;padding:5px 8px;`;
       dialogueRoleBtn.textContent = '🎭 Phân vai';
       dialogueRoleBtn.title = 'Tự tách lời dẫn chuyện và lời thoại trong ngoặc kép để đọc bằng 2 giọng khác nhau';
       dialogueRoleBtn.addEventListener('click', () => callbacks.onTtsRoleModeChange?.('dialogue'));
@@ -764,7 +766,7 @@
 
       const autoNextBtn = document.createElement('button');
       autoNextBtn.className = `nl-btn${state.ttsAutoNextChapter ? ' active' : ''}`;
-      autoNextBtn.style.cssText = 'flex:1;font-size:11px;padding:4px 6px;';
+      autoNextBtn.style.cssText = 'flex:1;font-size:11px;padding:5px 8px;white-space:nowrap;';
       autoNextBtn.textContent = state.ttsAutoNextChapter ? '⏭ Tự qua chương: BẬT' : '⏭ Tự qua chương';
       autoNextBtn.title = 'Tự động bấm Chương sau, chờ đắp dịch và đọc nối tiếp khi hết chương';
       autoNextBtn.addEventListener('click', () =>
@@ -773,7 +775,7 @@
 
       const sleepSel = document.createElement('select');
       sleepSel.style.cssText =
-        'width:96px;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:4px 5px;font-size:11px;';
+        'width:104px;flex:0 0 auto;background:#1e1b18;color:#f5ede0;border:1px solid rgba(255,255,255,0.14);border-radius:7px;padding:5px 6px;font-size:11px;';
       sleepSel.title = 'Hẹn giờ tự động giảm âm lượng và dừng đọc';
       const activeSleep = state.tts?.sleepTimer?.mode || 'off';
       const sleepOpts = [
@@ -792,23 +794,30 @@
       }
       sleepSel.addEventListener('change', () => callbacks.onTtsSleepTimerChange?.(sleepSel.value));
 
+      handsFreeRow.append(autoNextBtn, sleepSel);
+
+      // Export row: Download MP3 + Export Audiobook Video cleanly on their own balanced line
+      const exportRow = document.createElement('div');
+      exportRow.className = 'nl-btn-row';
+      exportRow.style.alignItems = 'center';
+
       const dlMp3Btn = document.createElement('button');
       const cachedCnt = Number(state.tts?.cachedAudioCount || 0);
       dlMp3Btn.className = `nl-btn${cachedCnt > 0 ? ' active' : ''}`;
-      dlMp3Btn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 6px;';
-      dlMp3Btn.textContent = cachedCnt > 0 ? `⬇ MP3 (${cachedCnt})` : '⬇ MP3';
+      dlMp3Btn.style.cssText = 'flex:1;font-size:11px;padding:5px 8px;white-space:nowrap;';
+      dlMp3Btn.textContent = cachedCnt > 0 ? `⬇ Tải MP3 (${cachedCnt})` : '⬇ Tải MP3';
       dlMp3Btn.title = 'Tải file ghi âm (.mp3) các đoạn đã lưu của chương này (nghe offline không cần RTX)';
       dlMp3Btn.addEventListener('click', () => callbacks.onTtsDownloadMp3?.());
 
       const exportVidBtn = document.createElement('button');
       exportVidBtn.className = `nl-btn${cachedCnt > 0 ? ' active' : ''}`;
-      exportVidBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:4px 6px;';
-      exportVidBtn.textContent = '🎬 Video';
+      exportVidBtn.style.cssText = 'flex:1;font-size:11px;padding:5px 8px;white-space:nowrap;';
+      exportVidBtn.textContent = '🎬 Xuất Video';
       exportVidBtn.title = 'Xuất video Audiobook (.webm) kèm chữ focus theo từng đoạn âm thanh (0 lưu DB)';
       exportVidBtn.addEventListener('click', () => callbacks.onTtsExportVideo?.());
 
-      handsFreeRow.append(autoNextBtn, sleepSel, dlMp3Btn, exportVidBtn);
-      ttsBox.append(ctrlRow, optRow, roleRow, voiceVolRow, bgmRow, handsFreeRow);
+      exportRow.append(dlMp3Btn, exportVidBtn);
+      ttsBox.append(ctrlRow, optRow, roleRow, voiceVolRow, bgmRow, handsFreeRow, exportRow);
 
       const sleepLabel = state.tts?.sleepTimer?.label || '';
       if (ttsActive && state.tts.total > 0) {

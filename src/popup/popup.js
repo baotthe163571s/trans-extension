@@ -364,7 +364,7 @@ function renderState() {
   if ($('chkMangaCompactPrompt')) $('chkMangaCompactPrompt').checked = Boolean(settings.mangaCompactPrompt);
   if ($('chkMangaGrayscaleAi')) $('chkMangaGrayscaleAi').checked = settings.mangaGrayscaleForAi !== false;
   if ($('chkMangaAutoDetectNav')) $('chkMangaAutoDetectNav').checked = settings.mangaAutoDetectNav !== false;
-  if ($('chkMangaAutoInfiniteScroll')) $('chkMangaAutoInfiniteScroll').checked = settings.mangaAutoInfiniteScroll !== false;
+  if ($('chkMangaAutoInfiniteScroll')) $('chkMangaAutoInfiniteScroll').checked = Boolean(settings.mangaAutoInfiniteScroll);
   if ($('chkMangaAutoTranslateGemini')) $('chkMangaAutoTranslateGemini').checked = Boolean(settings.mangaAutoTranslateGemini);
   if ($('chkMangaAutoDisableDomain')) $('chkMangaAutoDisableDomain').checked = settings.mangaAutoDisableOnDomainChange !== false;
   if ($('chkMangaFloatingToolbar')) $('chkMangaFloatingToolbar').checked = settings.mangaShowFloatingToolbar !== false;
@@ -383,7 +383,7 @@ function renderState() {
     $('chkHideGeminiAfterFirst').checked = settings.geminiHideAfterFirst !== false;
   }
   $('chkAutoDetectNav').checked = settings.autoDetectChapterNav !== false;
-  $('chkAutoInfiniteScroll').checked = settings.autoTranslateInfiniteScroll !== false;
+  $('chkAutoInfiniteScroll').checked = Boolean(settings.autoTranslateInfiniteScroll);
   $('chkAutoTranslateGemini').checked = Boolean(settings.autoTranslateGemini);
   $('chkAutoTranslateApi').checked = Boolean(settings.autoTranslateApi) && !settings.autoTranslateGemini;
   $('chkAutoDisableDomain').checked = settings.autoDisableOnDomainChange !== false;
@@ -595,7 +595,7 @@ function wireEvents() {
         mangaCompactPrompt: $('chkMangaCompactPrompt').checked,
         mangaGrayscaleForAi: $('chkMangaGrayscaleAi') ? $('chkMangaGrayscaleAi').checked : true,
         mangaAutoDetectNav: $('chkMangaAutoDetectNav').checked,
-        mangaAutoInfiniteScroll: $('chkMangaAutoInfiniteScroll') ? $('chkMangaAutoInfiniteScroll').checked : true,
+        mangaAutoInfiniteScroll: $('chkMangaAutoInfiniteScroll') ? $('chkMangaAutoInfiniteScroll').checked : false,
         mangaAutoTranslateGemini: $('chkMangaAutoTranslateGemini').checked,
         mangaAutoDisableOnDomainChange: $('chkMangaAutoDisableDomain').checked,
         mangaShowFloatingToolbar: $('chkMangaFloatingToolbar').checked

@@ -54,8 +54,8 @@
 
     // Focused spoken text
     ctx.fillStyle = '#fef3c7';
-    ctx.font = '600 30px "Be Vietnam Pro", Georgia, serif';
-    const lines = wrapLines(ctx, text, cardW - 80).slice(0, 10);
+    ctx.font = '600 30px "Segoe UI", system-ui, -apple-system, Roboto, sans-serif';
+    const lines = wrapLines(ctx, String(text || '').normalize('NFC'), cardW - 80).slice(0, 10);
     const lineHeight = 46;
     const startY = cardY + Math.max(64, (cardH - lines.length * lineHeight) / 2 + 24);
     lines.forEach((line, i) => {

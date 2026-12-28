@@ -632,7 +632,7 @@
     }).catch(() => {});
   }
 
-  async function startTranslation({ forceFresh = false, overrideMode = null, onlyUntranslated = false } = {}) {
+  async function startTranslation({ forceFresh = false, overrideMode = null, onlyUntranslated = false, overrideItems = null } = {}) {
     if (translating) return;
 
     const state = await sendBackgroundMessage(ACTIONS.GET_STATE_FOR_URL, {
@@ -659,7 +659,9 @@
       Renderer.restoreOriginal({ clearMemory: true });
     }
 
-    const extracted = Extractor.extractParagraphNodes(customContainer);
+    const extracted = Array.isArray(overrideItems)
+      ? { items: overrideItems }
+      : Extractor.extractParagraphNodes(customContainer);
     const items = onlyUntranslated
       ? extracted.items.filter((it) => !Renderer.isElementTranslated(it.element))
       : extracted.items;
@@ -1057,9 +1059,11 @@
 
   let ultraSending = false;
 
-  async function sendChapterToGeminiUltra({ forceFresh = false, fromPopup = false, onlyUntranslated = false } = {}) {
+  async function sendChapterToGeminiUltra({ forceFresh = false, fromPopup = false, onlyUntranslated = false, overrideItems = null } = {}) {
     if (ultraSending && onlyUntranslated) return { ok: false, skipped: true };
-    const extracted = Extractor.extractParagraphNodes(customContainer);
+    const extracted = Array.isArray(overrideItems)
+      ? { items: overrideItems }
+      : Extractor.extractParagraphNodes(customContainer);
     const items = onlyUntranslated
       ? extracted.items.filter((it) => !Renderer.isElementTranslated(it.element))
       : extracted.items;
@@ -2171,7 +2175,7 @@
         });
         const s = state?.settings;
         if (!s || s.extensionEnabled === false || s.readerType !== 'manga' || s.mangaPaused) return;
-        if (s.mangaAutoInfiniteScroll === false) return;
+        if (!s.mangaAutoInfiniteScroll) return;
         if (!s.mangaAutoTranslateGemini) return;
 
         const imgs = MangaExtractor.extractChapterImages();
@@ -2188,11 +2192,47 @@
     }, delayMs);
   }
 
-  function scheduleInfiniteScrollCheck() {
+  function collectUntranslatedInfiniteScrollItems() {
+    const primary = Extractor.extractParagraphNodes(customContainer);
+    const primaryUntranslated = (primary.items || []).filter(
+      (it) => it?.element?.isConnected && !Renderer.isElementTranslated(it.element)
+    );
+    const primaryChars = primaryUntranslated.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+    if (primaryUntranslated.length > 0 && primaryChars >= 150) {
+      return primaryUntranslated;
+    }
+
+    // Multi-container infinite scroll fallback (e.g. sites that append each new chapter in a sibling <article>/<div class="chapter-*">)
+    const seen = new Set();
+    const collected = [];
+    const containers = document.querySelectorAll(
+      'article, section, .chapter-content, .chapter-body, .reading-content, .read-content, .chr-c, [class*="chapter"], [id*="chapter"]'
+    );
+    for (const box of containers) {
+      if (!box || box.closest?.('#novellens-toolbar-host, nav, header, footer, aside')) continue;
+      const sub = Extractor.extractParagraphNodes(box);
+      const subUntranslated = (sub.items || []).filter(
+        (it) => it?.element?.isConnected && !seen.has(it.element) && !Renderer.isElementTranslated(it.element)
+      );
+      const subChars = subUntranslated.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+      if (subUntranslated.length >= 2 && subChars >= 150) {
+        for (const it of subUntranslated) {
+          seen.add(it.element);
+          collected.push(it);
+        }
+      }
+    }
+    return collected;
+  }
+
+  function scheduleInfiniteScrollCheck(delayMs = 1500) {
     clearTimeout(infiniteScrollTimer);
     infiniteScrollTimer = setTimeout(async () => {
       try {
-        if (translating || ultraSending) return;
+        if (translating || ultraSending || ultraStreamingActive) {
+          scheduleInfiniteScrollCheck(2500);
+          return;
+        }
         if (Date.now() - lastInfiniteTriggerAt < 4000) return;
 
         // Only auto-translate appended chapters after the user has already translated at least 1 block on this page
@@ -2203,26 +2243,35 @@
         });
         const s = state?.settings;
         if (!s || s.extensionEnabled === false || s.webNovelPaused || s.readerType === 'manga') return;
-        if (s.autoTranslateInfiniteScroll === false) return;
+        if (!s.autoTranslateInfiniteScroll) return;
         if (!s.autoTranslateGemini && !s.autoTranslateApi) return;
 
-        const { items } = Extractor.extractParagraphNodes(customContainer);
-        const untranslated = items.filter((it) => !Renderer.isElementTranslated(it.element));
+        const untranslated = collectUntranslatedInfiniteScrollItems();
         const newChars = untranslated.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
 
         if (untranslated.length === 0 || newChars < 150) return;
 
         lastInfiniteTriggerAt = Date.now();
         if (s.autoTranslateGemini) {
-          await sendChapterToGeminiUltra({ onlyUntranslated: true });
+          await sendChapterToGeminiUltra({ onlyUntranslated: true, overrideItems: untranslated });
         } else if (s.autoTranslateApi) {
-          await startTranslation({ onlyUntranslated: true });
+          await startTranslation({ onlyUntranslated: true, overrideItems: untranslated });
         }
       } catch (err) {
         console.warn('[NovelLens] Infinite scroll check skipped:', err);
       }
-    }, 1500);
+    }, delayMs);
   }
+
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (cachedState?.settings?.autoTranslateInfiniteScroll && Renderer.getStats().translatedCount > 0) {
+        scheduleInfiniteScrollCheck(1200);
+      }
+    },
+    { passive: true }
+  );
 
   if (document.body && typeof MutationObserver !== 'undefined') {
     const scrollObserver = new MutationObserver((mutations) => {
