@@ -188,12 +188,28 @@
       const player = window.NovelLensTtsPlayer;
       if (!player) return;
       if (!(await claimTtsLockForCurrentTab())) return;
-      const extracted = Extractor.extractParagraphNodes(customContainer);
-      if (detectSecurityChallengeOnPage(extracted.items)) {
+      const isInfiniteMode = Boolean(!customContainer && cachedState?.settings?.autoTranslateInfiniteScroll);
+      let targetItems = [];
+      if (isInfiniteMode) {
+        const vpItems = getReadableChapterItemsForTts();
+        const clickedInVp =
+          clickedEl &&
+          vpItems.some(
+            (it) => it?.element && (it.element === clickedEl || it.element.contains?.(clickedEl) || clickedEl.contains?.(it.element))
+          );
+        if (clickedInVp) {
+          targetItems = vpItems;
+        }
+      }
+      if (targetItems.length === 0) {
+        const extracted = Extractor.extractParagraphNodes(customContainer);
+        targetItems = extracted.items || [];
+      }
+      if (detectSecurityChallengeOnPage(targetItems)) {
         handleSecurityChallengeDetected();
         return;
       }
-      if (!extracted.items || extracted.items.length === 0) {
+      if (targetItems.length === 0) {
         Toolbar.update({ status: 'error', errorText: 'Không tìm thấy nội dung chương để đọc. Hãy bấm "Chọn vùng"!' });
         return;
       }
@@ -205,11 +221,12 @@
           cachedState?.settings?.apiKey
       );
       const res = player.startFromTarget(
-        extracted.items,
+        targetItems,
         { element: clickedEl, textHint },
         { preferLongChunks }
       );
       if (res?.matched) {
+        recordTtsReadItems(targetItems);
         Toolbar.update({
           progressText: `🎯 Bắt đầu đọc từ đoạn ${res.index + 1}/${res.total}`,
           errorText: ''
@@ -1890,20 +1907,57 @@
     }
   }
 
-  function collectNextUnreadInfiniteChapterItems() {
-    // 1. Prefer the next leaf chapter container in DOM that has unread items
-    const rawBoxes = Array.from(
-      document.querySelectorAll(
-        'article, section, .chapter-content, .chapter-body, .reading-content, .read-content, .chr-c, [class*="chapter"], [id*="chapter"]'
+  function prependChapterHeadingIfMissing(box, allItems) {
+    if (!box || !Array.isArray(allItems) || allItems.length === 0) return allItems;
+    const firstEl = allItems[0]?.element;
+    if (!firstEl?.isConnected) return allItems;
+    // Check if the first item is already a chapter heading
+    if (isChapterHeadingItem(allItems[0])) return allItems;
+
+    const wrapper =
+      box.closest?.('[data-cid], [data-chapter-id], .chapter_content, .chapter-container, article, section') ||
+      box.parentElement;
+    if (!wrapper) return allItems;
+
+    const headingCandidates = Array.from(
+      wrapper.querySelectorAll(
+        '.cha-tit h1, .cha-tit h2, .cha-tit h3, .cha-tit, .chapter-title, .chr-title, h1, h2, h3'
       )
-    ).filter((el) => el && !el.closest?.('#novellens-toolbar-host, nav, header, footer, aside'));
+    );
+    for (const hEl of headingCandidates) {
+      if (!hEl?.isConnected || hEl.closest?.('#novellens-toolbar-host, nav, header, footer, aside')) continue;
+      // Must be strictly before the first body paragraph in DOM order
+      const rel = firstEl.compareDocumentPosition(hEl);
+      if (!(rel & Node.DOCUMENT_POSITION_PRECEDING)) continue;
+      // Skip if already represented in allItems
+      const alreadyIn = allItems.some(
+        (it) => it?.element && (it.element === hEl || it.element.contains?.(hEl) || hEl.contains?.(it.element))
+      );
+      if (alreadyIn) continue;
+      const text = String(hEl.innerText || hEl.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (text.length < 3 || text.length > 240) continue;
+      return [{ id: 'p_heading', element: hEl, text }, ...allItems];
+    }
+    return allItems;
+  }
+
+  function collectNextUnreadInfiniteChapterItems() {
+    // 1. Prefer the next leaf chapter container in DOM that has unread items (supports WebNovel .cha-content/.cha-words, Qidian, etc.)
+    const rawBoxes = Array.from(document.querySelectorAll(INFINITE_CHAPTER_BOX_SELECTOR)).filter(
+      (el) => el && !el.closest?.('#novellens-toolbar-host, nav, header, footer, aside')
+    );
 
     const candidateBoxes = [];
     for (const box of rawBoxes) {
       const sub = Extractor.extractParagraphNodes(box);
-      const allItems = (sub.items || []).filter((it) => it?.element?.isConnected);
+      const allItems = prependChapterHeadingIfMissing(
+        box,
+        (sub.items || []).filter((it) => it?.element?.isConnected)
+      );
       const allChars = allItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
-      if (allItems.length >= 2 && allChars >= 150) {
+      if (allItems.length >= 3 && allChars >= 350) {
         candidateBoxes.push({ box, allItems });
       }
     }
@@ -1916,10 +1970,14 @@
         const unread = allItems.filter((it) => !ttsReadElements.has(it.element));
         const chars = unread.reduce((sum, it) => sum + String(it.element?.innerText || it.text || '').trim().length, 0);
         if (unread.length >= 2 && chars >= 180) {
-          // Only pick chapters positioned BELOW the last read element (if still connected)
+          // Only pick chapters positioned strictly BELOW the last read element (never loop back up!)
           if (lastTtsEndElement?.isConnected) {
             const rel = lastTtsEndElement.compareDocumentPosition(unread[0].element);
             if (!(rel & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+          } else {
+            // Safety guard if lastTtsEndElement was detached: only pick chapters at or below current viewport top
+            const r = unread[0].element.getBoundingClientRect();
+            if (r.bottom < 0) continue;
           }
           return unread;
         }
@@ -2010,7 +2068,22 @@
       if (expectsAutoTranslate) {
         if (translatedSubset.length === 0 && !translating && !ultraSending && !ultraStreamingActive && !triggeredTranslate) {
           triggeredTranslate = true;
-          scheduleInfiniteScrollCheck(0);
+          try {
+            nextItems[0]?.element?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+          } catch {
+            // ignore
+          }
+          lastInfiniteTriggerAt = Date.now();
+          Toolbar.update({
+            showTtsPanel: true,
+            progressText: '✨ Đang tự dịch chương tiếp theo (Infinite Scroll)...',
+            errorText: ''
+          });
+          if (s.autoTranslateGemini) {
+            sendChapterToGeminiUltra({ onlyUntranslated: true, overrideItems: nextItems }).catch(() => {});
+          } else if (s.autoTranslateApi) {
+            startTranslation({ onlyUntranslated: true, overrideItems: nextItems }).catch(() => {});
+          }
           return;
         }
         const translationReady =
@@ -2459,7 +2532,10 @@
     const candidateBoxes = [];
     for (const box of rawBoxes) {
       const sub = Extractor.extractParagraphNodes(box);
-      const allItems = (sub.items || []).filter((it) => it?.element?.isConnected);
+      const allItems = prependChapterHeadingIfMissing(
+        box,
+        (sub.items || []).filter((it) => it?.element?.isConnected)
+      );
       const allChars = allItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
       if (allItems.length >= 3 && allChars >= 350) {
         candidateBoxes.push({ box, allItems });

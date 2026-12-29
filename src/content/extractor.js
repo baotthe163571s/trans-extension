@@ -302,7 +302,7 @@
     // Also include chapter title h1/h2 immediately above container if outside container
     if (!customContainer) {
       const pageHeading = document.querySelector(
-        '.chapter-title, .chr-title, .entry-title, h1.title, h1.j_chapterName, article h1, main h1'
+        '.cha-tit h1, .cha-tit h2, .cha-tit h3, .cha-tit, .chapter-title, .chr-title, .entry-title, h1.title, h1.j_chapterName, article h1, main h1'
       );
       if (
         pageHeading &&
@@ -436,7 +436,7 @@
 
     let heading = '';
     const headingEl = document.querySelector(
-      '.chapter-title, .chr-title, .entry-title, h1.title, h1.j_chapterName, .tit_area h2, .subj_info h1, article h1, main h1, h1'
+      '.cha-tit h1, .cha-tit h2, .cha-tit h3, .cha-tit, .chapter-title, .chr-title, .entry-title, h1.title, h1.j_chapterName, .tit_area h2, .subj_info h1, article h1, main h1, h1'
     );
     if (headingEl && isVisible(headingEl)) {
       const t = (headingEl.innerText || headingEl.textContent || '').replace(/\s+/g, ' ').trim();
