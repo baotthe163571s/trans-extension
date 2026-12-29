@@ -330,6 +330,10 @@ test('v2.4.3 Regression: IndexedDB Chapter Audio Store, MP3 Download, and Zen Re
   assert.match(toolbarSrc, /onTtsDownloadMp3/);
   assert.match(toolbarSrc, /onTtsExportVideo/);
 
+  const swSrc = fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8');
+  assert.match(swSrc, /async function getAuthTokenForOrigin\(/);
+  assert.match(swSrc, /case ACTIONS\.FAST_VIDEO_RENDER:/);
+
   const vidSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-video-exporter.js'), 'utf8');
   assert.match(vidSrc, /MediaRecorder/);
   assert.match(vidSrc, /captureStream/);
@@ -352,6 +356,10 @@ test('Chapter Management R2 audio status & MP3 download wiring', () => {
   assert.match(libSrc, /R2_AUDIO_CHAPTER_STATUS/);
   assert.match(libSrc, /R2_AUDIO_CHAPTER_DOWNLOAD/);
   assert.match(libSrc, /🔊 MP3/);
+
+  const swSrc = fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8');
+  assert.match(swSrc, /async function getAuthTokenForOrigin\(/);
+  assert.match(swSrc, /case ACTIONS\.FAST_VIDEO_RENDER:/);
 
   const vidSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-video-exporter.js'), 'utf8');
   assert.match(vidSrc, /function patchWebmDuration\(/);

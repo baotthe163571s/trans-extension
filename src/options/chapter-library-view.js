@@ -271,10 +271,9 @@ export function createChapterLibraryView(ctx) {
         // On-demand GPU synthesis requires RTX 3050: verify no other tab is actively reading so we never choke live playback!
         try {
           await ctx.sendBg(ACTIONS.TTS_LOCK_CLAIM, { title, url: fullChap.source_url || '' });
-        } catch (lockErr) {
+        } catch {
           throw new Error(
-            lockErr?.message ||
-              '🔇 Đang có tab khác nghe đọc. Hãy dừng đọc ở tab kia (hoặc chọn chương đã có sẵn 🔊 MP3 trên R2) để xuất Video không làm nghẽn giọng!'
+            '🎬 Chương này chưa có sẵn giọng đọc trên R2 nên cần dùng GPU RTX 3050 để tạo giọng. Tab khác đang đọc truyện — hãy tạm dừng tab kia (hoặc chọn chương đã có nút 🔊 MP3) để xuất Video không làm nghẽn giọng!'
           );
         }
         try {

@@ -2554,6 +2554,11 @@ async function getActiveMemberContext(settings) {
   };
 }
 
+async function getAuthTokenForOrigin(apiUrl) {
+  const session = await getAuthSessionForUrl(apiUrl || DEFAULT_CLOUD_DB_API_URL);
+  return session?.token || '';
+}
+
 function fireAndForgetReadHistory(settings, token, meta, { lastPageIndex = 0, isCompleted = 1 } = {}) {
   if (!token || settings?.dbSyncEnabled === false || settings?.autoTrackReadHistory === false) return;
   if (!meta?.isValid) return;
