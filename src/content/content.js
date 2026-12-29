@@ -596,6 +596,21 @@
     }
   }
 
+  const INFINITE_CHAPTER_BOX_SELECTOR =
+    'article, section, .chapter-content, .chapter-body, .chapter-container, .cha-content, .cha-words, .reading-content, .read-content, .chr-c, [data-cid], [data-chapter-id], [class*="chapter"], [id*="chapter"]';
+
+  const CHAPTER_HEADING_LINE_RE =
+    /^\s*(chapter|chương|chap|episode|ep\.?|hồi|第\s*\d+\s*[章话話回])\s*\d*/i;
+
+  function isChapterHeadingItem(item) {
+    if (!item) return false;
+    const tag = item.element?.tagName || '';
+    const txt = String(item.text || item.element?.innerText || '').replace(/\s+/g, ' ').trim();
+    if (!txt || txt.length > 140) return false;
+    if (/^H[1-3]$/.test(tag) && CHAPTER_HEADING_LINE_RE.test(txt)) return true;
+    return /^\s*(chapter|chương|chap|episode|ep\.?|hồi)\s*\d+\b|^\s*第\s*\d+\s*[章话話回]/i.test(txt);
+  }
+
   /**
    * Saves completed novel chapter paragraphs to local MySQL DB (non-blocking).
    */
@@ -606,27 +621,48 @@
     if (state?.settings?.dbSyncEnabled === false) return;
 
     const paragraphs = [];
+    let totalTranslatedChars = 0;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const rec = Renderer.getRecord ? Renderer.getRecord(item.element) : null;
       const translated = translatedByIndex[i] || rec?.translatedText || '';
       const original = rec?.originalText || item.text || '';
-      if (translated && translated.trim()) {
+      const cleanTrans = translated ? translated.trim() : '';
+      if (cleanTrans) {
+        totalTranslatedChars += cleanTrans.length;
         paragraphs.push({
           index: i,
           original,
-          translated: translated.trim()
+          translated: cleanTrans
         });
       }
     }
 
-    if (paragraphs.length === 0) return;
+    // Never pollute or overwrite a real chapter in DB with a tiny 1-2 sentence UI notice / banner fragment!
+    if (paragraphs.length === 0 || totalTranslatedChars < 350) return;
+
+    const hints = getPageHintsSafe() || {};
+    // Prefer the chapter heading from the actual translated chapter items (crucial on Infinite Scroll pages
+    // where document.title / URL may lag behind or show a different chapter than the container being saved!)
+    const itemHeadings = [];
+    for (let i = 0; i < Math.min(2, paragraphs.length); i++) {
+      const origLine = String(paragraphs[i].original || '').replace(/\s+/g, ' ').trim();
+      const transLine = String(paragraphs[i].translated || '').replace(/\s+/g, ' ').trim();
+      if (origLine.length <= 140 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(origLine)) {
+        itemHeadings.push(origLine);
+      } else if (transLine.length <= 140 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(transLine)) {
+        itemHeadings.push(transLine);
+      }
+    }
+    const mergedHints = itemHeadings.length > 0
+      ? { ...hints, headings: [...itemHeadings, ...(Array.isArray(hints.headings) ? hints.headings : [])] }
+      : hints;
 
     sendBackgroundMessage(ACTIONS.DB_SAVE_CHAPTER, {
       pageUrl: window.location.href,
       pageTitle: document.title || '',
       readerType: 'novel',
-      domHints: getPageHintsSafe(),
+      domHints: mergedHints,
       paragraphs,
       sourceLang: state?.settings?.sourceLang || 'auto',
       targetLang: state?.settings?.targetLang || 'vi'
@@ -1015,14 +1051,16 @@
       });
     } else {
       ultraStreamingActive = false;
-      if (applied > 0 && !lastUltraWasPartial) {
+      if (applied > 0) {
         const totalOrigChars = items.reduce((sum, it) => sum + String(it.text || '').length, 0);
         const totalTransChars = Object.values(parsedMap).reduce(
           (sum, txt) => sum + String(txt || '').length,
           0
         );
+        const minSaveChars = lastUltraWasPartial ? 450 : 350;
         const looksCompleteEnough =
-          totalOrigChars < 200 || totalTransChars >= Math.min(120, Math.floor(totalOrigChars * 0.12));
+          totalTransChars >= minSaveChars &&
+          (totalOrigChars < 350 || totalTransChars >= Math.min(350, Math.floor(totalOrigChars * 0.2)));
         if (looksCompleteEnough) {
           lastTranslationSource = 'ai';
           saveNovelChapterToDb(items, parsedMap, state);
@@ -2412,20 +2450,18 @@
       }
     };
 
-    // 1. Multi-chapter infinite scroll: find distinct leaf chapter containers and pick ONLY the one closest to the viewport!
-    const rawBoxes = Array.from(
-      document.querySelectorAll(
-        'article, section, .chapter-content, .chapter-body, .reading-content, .read-content, .chr-c, [class*="chapter"], [id*="chapter"]'
-      )
-    ).filter((el) => el && !el.closest?.('#novellens-toolbar-host, nav, header, footer, aside'));
+    // 1. Multi-chapter infinite scroll: find distinct leaf chapter containers (supports WebNovel .cha-content, Qidian, etc.)
+    const rawBoxes = Array.from(document.querySelectorAll(INFINITE_CHAPTER_BOX_SELECTOR)).filter(
+      (el) => el && !el.closest?.('#novellens-toolbar-host, nav, header, footer, aside')
+    );
 
-    // Keep only inner-most chapter boxes (avoid selecting a giant wrapper that holds all 10 chapters)
+    // Keep only inner-most chapter boxes with real chapter content (>= 350 chars to ignore UI banners/comments!)
     const candidateBoxes = [];
     for (const box of rawBoxes) {
       const sub = Extractor.extractParagraphNodes(box);
       const allItems = (sub.items || []).filter((it) => it?.element?.isConnected);
       const allChars = allItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
-      if (allItems.length >= 2 && allChars >= 150) {
+      if (allItems.length >= 3 && allChars >= 350) {
         candidateBoxes.push({ box, allItems });
       }
     }
@@ -2442,7 +2478,7 @@
           ? allItems.filter((it) => !Renderer.isElementTranslated(it.element))
           : allItems;
         const chars = targetItems.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
-        if (targetItems.length > 0 && chars >= 120) {
+        if (targetItems.length >= 2 && chars >= 250) {
           nearCandidates.push({ dist: distToViewportCenter(box), items: targetItems });
         }
       }
@@ -2454,19 +2490,60 @@
       return onlyUntranslated ? [] : leafBoxes[0].allItems;
     }
 
-    // 2. Single-container infinite scroll: pick ONLY untranslated paragraphs in/near the current viewport (never translate earlier chapters off-screen!)
+    // 2. Single-container infinite scroll: respect chapter heading boundaries so we NEVER split mid-chapter or merge 2 chapters!
     const primary = Extractor.extractParagraphNodes(customContainer);
     const baseItems = (primary.items || []).filter((it) => it?.element?.isConnected);
+    if (baseItems.length === 0) return [];
+
+    // Locate the item closest to the viewport center inside baseItems
+    const nearBase = baseItems.filter((it) => isNearViewport(it.element, 0.9));
+    if (nearBase.length > 0 && baseItems.length > 30) {
+      let anchorIdx = baseItems.indexOf(nearBase[0]);
+      let bestDist = distToViewportCenter(nearBase[0].element);
+      for (const cand of nearBase) {
+        const d = distToViewportCenter(cand.element);
+        if (d < bestDist) {
+          bestDist = d;
+          anchorIdx = baseItems.indexOf(cand);
+        }
+      }
+
+      // Walk backward to the start of THIS chapter (nearest chapter heading) and forward to the NEXT chapter heading
+      let chapStart = 0;
+      for (let i = anchorIdx; i >= 0; i--) {
+        if (isChapterHeadingItem(baseItems[i])) {
+          chapStart = i;
+          break;
+        }
+      }
+      let chapEnd = baseItems.length;
+      for (let i = anchorIdx + 1; i < baseItems.length; i++) {
+        if (isChapterHeadingItem(baseItems[i])) {
+          chapEnd = i;
+          break;
+        }
+      }
+
+      // Only use heading-bounded slice if headings actually partitioned the container into smaller chapters
+      if (chapStart > 0 || chapEnd < baseItems.length) {
+        const chapterSlice = baseItems.slice(chapStart, chapEnd);
+        const result = onlyUntranslated
+          ? chapterSlice.filter((it) => !Renderer.isElementTranslated(it.element))
+          : chapterSlice;
+        const resultChars = result.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
+        return resultChars >= 250 ? result : [];
+      }
+    }
+
     const filtered = onlyUntranslated
       ? baseItems.filter((it) => !Renderer.isElementTranslated(it.element))
       : baseItems;
 
-    // If the container is very long (likely multiple chapters merged into one container), scope strictly around viewport
+    // Fallback for giant heading-less container: cap around viewport cleanly
     const totalChars = filtered.reduce((sum, it) => sum + (it.text ? it.text.length : 0), 0);
     if (filtered.length > 45 || totalChars > 9000) {
       const nearItems = filtered.filter((it) => isNearViewport(it.element, 0.9));
       if (nearItems.length > 0) {
-        // Expand slightly around the viewport cluster up to ~45 paragraphs / ~9500 chars for smooth reading
         const firstIdx = filtered.indexOf(nearItems[0]);
         const sliced = [];
         let accChars = 0;
