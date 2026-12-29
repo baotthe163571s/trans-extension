@@ -106,7 +106,8 @@ export function buildChapterExportFilename(chapter, ext = 'txt') {
   const ch = String(chapter?.chapter || '0')
     .replace(/[^a-zA-Z0-9._-]+/g, '_')
     .slice(0, 24);
-  const safeExt = ext === 'json' ? 'json' : 'txt';
+  const cleanExt = String(ext || 'txt').toLowerCase().replace(/^\.+/, '');
+  const safeExt = ['txt', 'json', 'mp4', 'webm', 'mp3', 'wav'].includes(cleanExt) ? cleanExt : 'txt';
   return `${story}_ch${ch}.${safeExt}`;
 }
 
