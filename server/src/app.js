@@ -624,10 +624,11 @@ export function createAppServer(repo, rawConfig = {}) {
         const vTimer = setTimeout(() => vCtrl.abort(), 120000);
         try {
           const headers = { 'Content-Type': 'application/json' };
-          if (vieneuCfg.internalSecret) {
-            headers['X-Internal-Secret'] = vieneuCfg.internalSecret;
+          if (vieneuCfg.secret) {
+            headers['X-Internal-Secret'] = vieneuCfg.secret;
           }
-          const workerResp = await fetch(`${vieneuCfg.serverUrl}/v1/video/render`, {
+          const workerBaseUrl = String(vieneuCfg.baseUrl || '').replace(/\/v1\/audio\/speech$/i, '').replace(/\/+$/, '');
+          const workerResp = await fetch(`${workerBaseUrl}/v1/video/render`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
