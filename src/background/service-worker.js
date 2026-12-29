@@ -196,8 +196,19 @@ async function checkDomainChangeGuard(tabId, rawUrl) {
     });
   }
 
-  if (tabId) {
-    chrome.tabs.sendMessage(tabId, { action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+  // Broadcast toolbar refresh to ALL open tabs so both the new tab AND the previous reading tab
+  // immediately hide the floating toolbar and sync webNovelPaused/mangaPaused!
+  try {
+    const allTabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const t of allTabs) {
+      if (t?.id) {
+        chrome.tabs.sendMessage(t.id, { action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+      }
+    }
+  } catch {
+    if (tabId) {
+      chrome.tabs.sendMessage(tabId, { action: ACTIONS.CONTENT_UPDATE_TOOLBAR }).catch(() => {});
+    }
   }
 }
 
@@ -2842,7 +2853,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const adminGuard = await ensureAdminAuth();
           if (!adminGuard.ok) return adminGuard;
         }
-        const updated = await saveSettings(payload);
+        // When user explicitly turns OFF Auto-Next Chapter from a reading tab, ensure activeReadingDomain
+        // is anchored to this tab so switching to another website immediately pauses the extension!
+        const nextPayload = { ...(payload || {}) };
+        if (nextPayload.ttsAutoNextChapter === false && !nextPayload.activeReadingDomain && sender?.tab?.url) {
+          const curDomain = extractNormalizedDomain(sender.tab.url);
+          if (curDomain) nextPayload.activeReadingDomain = curDomain;
+        }
+        const updated = await saveSettings(nextPayload);
         const auth = await getSanitizedAuthForUrl(updated.dbApiUrl);
         return { ok: true, data: { ...updated, _auth: auth } };
       }
