@@ -298,38 +298,30 @@
       const isPast = i < activeIdx;
 
       if (isActive) {
-        // Active accent bar on the left
-        ctx.fillStyle = '#f59e0b';
+        // Clean web-focus style amber highlight box behind the active sentence (crisp, zero stutter!)
+        const padX = 18;
+        const padY = 10;
+        const boxX = leftX - padX;
+        const boxY = drawTopY - padY + 4;
+        const boxW = width - leftX * 2 + padX * 2;
+        const boxH = b.height + padY * 2 - 4;
+
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.20)';
         ctx.beginPath();
-        ctx.roundRect(leftX - 24, drawTopY + 6, 5, Math.max(28, b.height - 12), 3);
+        ctx.roundRect(boxX, boxY, boxW, boxH, 10);
         ctx.fill();
 
-        ctx.font = `700 32px ${FONT_FAMILY}`;
-        // Smooth pixel-level Spotify karaoke sweep across every line of the active sentence
-        const targetSweepPx = Math.max(0, Math.min(1, sentProgress)) * b.totalWidth;
-        let accPx = 0;
+        // Crisp left amber focus bar (same look as web sentence focus)
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, 5, boxH, [10, 0, 0, 10]);
+        ctx.fill();
 
+        ctx.font = `700 31px ${FONT_FAMILY}`;
+        ctx.fillStyle = '#fef3c7';
         for (let lIdx = 0; lIdx < b.lineStrings.length; lIdx++) {
-          const lineStr = b.lineStrings[lIdx];
-          const lineW = b.lineWidths[lIdx];
-          const y = drawTopY + 34 + lIdx * lineHeight;
-
-          // Base soft-cream text
-          ctx.fillStyle = 'rgba(254, 243, 199, 0.42)';
-          ctx.fillText(lineStr, leftX, y);
-
-          // Glowing golden-white swept portion (pixel-smooth, zero choppy word jumps!)
-          const lineFillPx = Math.max(0, Math.min(lineW, targetSweepPx - accPx));
-          if (lineFillPx > 0.5) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(leftX - 2, drawTopY + lIdx * lineHeight, lineFillPx + 4, lineHeight + 6);
-            ctx.clip();
-            ctx.fillStyle = '#fef08a';
-            ctx.fillText(lineStr, leftX, y);
-            ctx.restore();
-          }
-          accPx += lineW;
+          const y = drawTopY + 33 + lIdx * lineHeight;
+          ctx.fillText(b.lineStrings[lIdx], leftX, y);
         }
       } else {
         ctx.font = `600 28px ${FONT_FAMILY}`;
@@ -457,19 +449,19 @@
     const blocks = buildLyricsLayout(ctx, timeline, width - 176);
 
     const dest = audioCtx.createMediaStreamDestination();
-    const videoStream = canvas.captureStream(30);
+    const videoStream = canvas.captureStream(12);
     const combined = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...dest.stream.getAudioTracks()
     ]);
 
-    // Prefer VP8 (hardware-accelerated real-time encoding in Chrome, 3-5x lighter than VP9 -> zero stutter!)
+    // Prefer VP8 at lightweight 900kbps / 12fps (4x lighter CPU, super crisp text, zero stutter!)
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
       ? 'video/webm;codecs=vp8,opus'
       : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : 'video/webm';
-    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 2200000 });
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 900000 });
     const recordedChunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) recordedChunks.push(e.data);
@@ -646,7 +638,7 @@
     const blocks = buildLyricsLayout(ctx, timeline, width - 176);
 
     const dest = audioCtx.createMediaStreamDestination();
-    const videoStream = canvas.captureStream(24);
+    const videoStream = canvas.captureStream(12);
     const combined = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...dest.stream.getAudioTracks()
@@ -657,7 +649,7 @@
       : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : 'video/webm';
-    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 1500000 });
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 900000 });
     const recordedChunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) recordedChunks.push(e.data);

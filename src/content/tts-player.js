@@ -662,10 +662,10 @@
     return voice;
   }
 
-  function requestRemoteAudio(text, effectiveVoice = voice) {
+  function requestRemoteAudioOnce(text, effectiveVoice = voice) {
     return new Promise((resolve) => {
       if (!chrome?.runtime?.sendMessage) {
-        resolve(null);
+        resolve({ failed: true, lastError: true });
         return;
       }
       chrome.runtime.sendMessage(
@@ -674,18 +674,41 @@
           payload: { text, voice: effectiveVoice, rate: 1.0, pitch: effectiveVoice === 'vi-VN-NamMinhNeural' ? -2 : 0 }
         },
         (res) => {
-          if (chrome.runtime.lastError || !res?.ok || !res.data?.audioDataUrl) {
-            if (res?.noFallback) {
-              resolve({ noFallback: true, error: res.error || 'Không kết nối được máy chủ giọng đọc VieNeu.' });
-              return;
-            }
-            resolve(null);
+          const lastErr = chrome.runtime.lastError;
+          if (lastErr || !res?.ok || !res.data?.audioDataUrl) {
+            resolve({
+              failed: true,
+              lastError: Boolean(lastErr),
+              noFallback: Boolean(res?.noFallback),
+              error: res?.error || lastErr?.message || ''
+            });
             return;
           }
           resolve({ audioDataUrl: res.data.audioDataUrl, engine: res.data.engine || 'edge' });
         }
       );
     });
+  }
+
+  async function requestRemoteAudio(text, effectiveVoice = voice) {
+    const isVieNeuVoice = /^vieneu:/i.test(effectiveVoice) || effectiveVoice === 'custom';
+    let first = await requestRemoteAudioOnce(text, effectiveVoice);
+    if (!first?.failed) return first;
+
+    // Retry once if MV3 Service Worker briefly restarted / closed message channel
+    if (first.lastError) {
+      await new Promise((r) => setTimeout(r, 700));
+      first = await requestRemoteAudioOnce(text, effectiveVoice);
+      if (!first?.failed) return first;
+    }
+
+    if (first.noFallback || isVieNeuVoice) {
+      return {
+        noFallback: true,
+        error: first.error || 'Giọng VieNeu tạm không phản hồi — đã tạm dừng để không đổi nhầm sang giọng tiếng Anh/trình duyệt.'
+      };
+    }
+    return null;
   }
 
   function getCurrentChapterAudioKey() {
