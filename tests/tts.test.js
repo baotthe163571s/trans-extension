@@ -163,6 +163,8 @@ test('Regression: tts-player supports stop-position persistence and startFromTar
   const playerSrc = fs.readFileSync(path.join(ROOT, 'src/content/tts-player.js'), 'utf8');
   assert.match(playerSrc, /function saveChapterPosition\(/);
   assert.match(playerSrc, /function findChunkIndexForTarget\(/);
+  assert.match(playerSrc, /function findSubSentenceIndexInChunk\(/);
+  assert.match(playerSrc, /skipCache:\s*true/);
   assert.match(playerSrc, /startFromTarget\(/);
 
   const contentSrc = fs.readFileSync(path.join(ROOT, 'src/content/content.js'), 'utf8');

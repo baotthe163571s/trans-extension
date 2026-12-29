@@ -616,6 +616,43 @@
     return -1;
   }
 
+  function findSubSentenceIndexInChunk(chunk, targetEl, textHint = '') {
+    const subs = Array.isArray(chunk?.subSentences) ? chunk.subSentences : [];
+    if (subs.length <= 1) return 0;
+
+    const normHint = normMatchText(textHint);
+    const needles = [normHint.slice(0, 72), normHint.slice(0, 34), normHint.slice(0, 18)].filter((n) => n.length >= 6);
+    const subMatchesText = (sub, needle) => {
+      const normSub = normMatchText(sub?.text || '');
+      if (!normSub) return false;
+      return normSub.includes(needle) || (normSub.length >= 6 && needle.includes(normSub));
+    };
+
+    // 1. Best match: exact DOM element AND matching sentence text
+    if (targetEl && needles.length > 0) {
+      for (const needle of needles) {
+        const idx = subs.findIndex((s) => elementMatchesTarget(s?.element, targetEl) && subMatchesText(s, needle));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 2. Text match within the merged chunk (crucial for 1-node chapters where all subs share one element)
+    if (needles.length > 0) {
+      for (const needle of needles) {
+        const idx = subs.findIndex((s) => subMatchesText(s, needle));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 3. Element match only (e.g. clicking a very short exclamation paragraph like "...!")
+    if (targetEl) {
+      const idx = subs.findIndex((s) => elementMatchesTarget(s?.element, targetEl));
+      if (idx >= 0) return idx;
+    }
+
+    return 0;
+  }
+
   function stopAudioOnly() {
     if (currentAudio) {
       try {
@@ -747,8 +784,9 @@
       const store = window.NovelLensTtsAudioStore;
       const chapKey = getCurrentChapterAudioKey();
       const promise = (async () => {
+        const useCache = !chunk?.skipCache && Boolean(store && chapKey);
         // 1. Check IndexedDB chapter audio cache first (0ms replay, works even when RTX GPU is offline!)
-        if (store && chapKey) {
+        if (useCache) {
           const hit = await store.getChunk(chapKey, index);
           if (hit?.audioDataUrl) {
             return { audioDataUrl: hit.audioDataUrl, engine: 'audio-cache' };
@@ -756,7 +794,7 @@
         }
         // 2. Otherwise synthesize via remote TTS and persist chunk to IndexedDB
         const res = await requestRemoteAudio(text, effectiveVoice);
-        if (res?.audioDataUrl && store && chapKey) {
+        if (res?.audioDataUrl && useCache) {
           store
             .putChunk(chapKey, index, res.audioDataUrl, {
               title: mediaMeta.title || document.title,
@@ -1203,6 +1241,27 @@
       const matchedIdx = findChunkIndexForTarget(nextQueue, element, textHint);
       if (matchedIdx < 0) {
         return { ok: false, matched: false };
+      }
+      // If long-chunk mode merged earlier sentences ahead of the clicked sentence into the same chunk,
+      // trim the front of that chunk so playback starts EXACTLY at the clicked sentence!
+      const targetChunk = nextQueue[matchedIdx];
+      const matchedSubIdx = findSubSentenceIndexInChunk(targetChunk, element, textHint);
+      if (matchedSubIdx > 0 && Array.isArray(targetChunk?.subSentences)) {
+        const keptSubs = targetChunk.subSentences.slice(matchedSubIdx);
+        const trimmedText = keptSubs
+          .map((s) => String(s?.text || '').trim())
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        if (trimmedText) {
+          nextQueue[matchedIdx] = {
+            ...targetChunk,
+            element: keptSubs[0]?.element || targetChunk.element,
+            text: trimmedText,
+            subSentences: keptSubs,
+            skipCache: true
+          };
+        }
       }
       queue = nextQueue;
       prefetchCache.clear();
