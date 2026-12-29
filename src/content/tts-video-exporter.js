@@ -212,38 +212,21 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Spotify-Style Scrolling Lyrics Canvas Renderer
+  // Clean Book-Page Focus Reader Canvas Renderer (White Paper + Amber Highlight)
   // ---------------------------------------------------------------------------
   const RENDER_SCALE = 1.5; // 1280x720 logical -> native 1920x1080 Full HD pixel density!
+  const PAGE_COLUMN_W = 820; // Centered reading column matching Image 2
 
-  function buildStaticBackground(width, height, title) {
+  function buildStaticBackground(width, height) {
     const bg = document.createElement('canvas');
     bg.width = Math.round(width * RENDER_SCALE);
     bg.height = Math.round(height * RENDER_SCALE);
     const bctx = bg.getContext('2d');
     bctx.scale(RENDER_SCALE, RENDER_SCALE);
 
-    const bgGrad = bctx.createLinearGradient(0, 0, 0, height);
-    bgGrad.addColorStop(0, '#171310');
-    bgGrad.addColorStop(0.5, '#1e1813');
-    bgGrad.addColorStop(1, '#120f0d');
-    bctx.fillStyle = bgGrad;
+    // Pure crisp white book page background (matching user reference screenshot)
+    bctx.fillStyle = '#ffffff';
     bctx.fillRect(0, 0, width, height);
-
-    const glow = bctx.createRadialGradient(width * 0.5, height * 0.48, 30, width * 0.5, height * 0.48, 420);
-    glow.addColorStop(0, 'rgba(245, 158, 11, 0.13)');
-    glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
-    bctx.fillStyle = glow;
-    bctx.fillRect(0, 0, width, height);
-
-    bctx.fillStyle = '#f59e0b';
-    bctx.font = `700 20px ${FONT_FAMILY}`;
-    bctx.fillText('NovelLens AI • Audiobook', 72, 52);
-
-    bctx.fillStyle = '#a8a29e';
-    bctx.font = `500 17px ${FONT_FAMILY}`;
-    const cleanTitle = String(title || '').normalize('NFC').slice(0, 82);
-    bctx.fillText(cleanTitle, 72, 82);
 
     return bg;
   }
@@ -251,16 +234,16 @@
   function buildLyricsLayout(ctx, timeline, maxTextWidth) {
     const blocks = [];
     let yCursor = 0;
-    const activeLineHeight = 46;
-    const gapBetweenBlocks = 34;
+    const lineHeight = 35;
+    const gapBetweenBlocks = 18;
 
-    ctx.font = `700 32px ${FONT_FAMILY}`;
+    ctx.font = `400 22px ${FONT_FAMILY}`;
     for (const entry of timeline) {
       const lines = wrapWordsIntoLines(ctx, entry.text, maxTextWidth);
       const lineStrings = lines.map((w) => w.join(' '));
       const lineWidths = lineStrings.map((s) => ctx.measureText(s).width);
       const totalWidth = Math.max(1, lineWidths.reduce((a, b) => a + b, 0));
-      const height = Math.max(1, lines.length) * activeLineHeight;
+      const height = Math.max(1, lines.length) * lineHeight;
       blocks.push({
         ...entry,
         lines,
@@ -276,111 +259,65 @@
     return blocks;
   }
 
-  function drawSpotifyFrame(ctx, { bgCanvas, width, height, blocks, activeIdx, sentProgress, scrollY, elapsedSec, totalSec, chunkNum, totalChunks }) {
-    // 1. Fast blit pre-rendered 1080p background + header
+  function drawSpotifyFrame(ctx, { bgCanvas, width, height, blocks, activeIdx, scrollY }) {
+    // 1. Crisp white book page background
     ctx.drawImage(bgCanvas, 0, 0, width, height);
 
-    // 2. Clipped scrolling Spotify-style lyrics viewport
-    const viewTop = 108;
-    const viewBottom = height - 92;
-    const viewCenterY = (viewTop + viewBottom) / 2;
-    const leftX = 88;
-    const lineHeight = 46;
+    // 2. Full-height clean reading column (NO bottom timer bar, NO progress bar!)
+    const viewTop = 24;
+    const viewBottom = height - 24;
+    const viewCenterY = height * 0.44;
+    const leftX = Math.round((width - PAGE_COLUMN_W) / 2);
+    const lineHeight = 35;
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, viewTop, width, viewBottom - viewTop);
     ctx.clip();
 
+    ctx.font = `400 22px ${FONT_FAMILY}`;
+
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       const drawTopY = viewCenterY + (b.y - scrollY);
-      if (drawTopY + b.height < viewTop - 60 || drawTopY > viewBottom + 60) continue;
+      if (drawTopY + b.height < viewTop - 40 || drawTopY > viewBottom + 40) continue;
 
       const isActive = i === activeIdx;
-      const isPast = i < activeIdx;
 
       if (isActive) {
-        // Clean web-focus style amber highlight box behind the active sentence (crisp, zero stutter!)
-        const padX = 18;
-        const padY = 10;
-        const boxX = leftX - padX;
-        const boxY = drawTopY - padY + 4;
-        const boxW = width - leftX * 2 + padX * 2;
-        const boxH = b.height + padY * 2 - 4;
-
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.20)';
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, 10);
-        ctx.fill();
-
-        // Crisp left amber focus bar (same look as web sentence focus)
-        ctx.fillStyle = '#f59e0b';
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, 5, boxH, [10, 0, 0, 10]);
-        ctx.fill();
-
-        ctx.font = `700 31px ${FONT_FAMILY}`;
-        ctx.fillStyle = '#fef3c7';
+        // Warm amber-peach text marker highlight hugging each line of the active sentence (exact Image 2 look!)
+        ctx.fillStyle = '#fde4b8';
         for (let lIdx = 0; lIdx < b.lineStrings.length; lIdx++) {
-          const y = drawTopY + 33 + lIdx * lineHeight;
-          ctx.fillText(b.lineStrings[lIdx], leftX, y);
+          const lineW = b.lineWidths[lIdx];
+          const hlY = drawTopY + lIdx * lineHeight + 2;
+          ctx.beginPath();
+          ctx.roundRect(leftX - 5, hlY, lineW + 10, lineHeight - 5, 4);
+          ctx.fill();
         }
-      } else {
-        ctx.font = `600 28px ${FONT_FAMILY}`;
-        ctx.fillStyle = isPast ? 'rgba(231, 226, 217, 0.30)' : 'rgba(231, 226, 217, 0.46)';
-        for (let lIdx = 0; lIdx < b.lineStrings.length; lIdx++) {
-          const y = drawTopY + 32 + lIdx * lineHeight;
-          ctx.fillText(b.lineStrings[lIdx], leftX, y);
-        }
+      }
+
+      // Crisp dark ink text across the entire page (always readable like a real book!)
+      ctx.fillStyle = '#18181b';
+      for (let lIdx = 0; lIdx < b.lineStrings.length; lIdx++) {
+        const y = drawTopY + 25 + lIdx * lineHeight;
+        ctx.fillText(b.lineStrings[lIdx], leftX, y);
       }
     }
 
-    // Soft top & bottom fade masks
-    const topFade = ctx.createLinearGradient(0, viewTop, 0, viewTop + 68);
-    topFade.addColorStop(0, '#171310');
-    topFade.addColorStop(1, 'rgba(23, 19, 16, 0)');
+    // Subtle white edge fades at very top & bottom of page
+    const topFade = ctx.createLinearGradient(0, viewTop, 0, viewTop + 34);
+    topFade.addColorStop(0, '#ffffff');
+    topFade.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = topFade;
-    ctx.fillRect(0, viewTop, width, 68);
+    ctx.fillRect(0, viewTop, width, 34);
 
-    const botFade = ctx.createLinearGradient(0, viewBottom - 68, 0, viewBottom);
-    botFade.addColorStop(0, 'rgba(18, 15, 13, 0)');
-    botFade.addColorStop(1, '#120f0d');
+    const botFade = ctx.createLinearGradient(0, viewBottom - 34, 0, viewBottom);
+    botFade.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    botFade.addColorStop(1, '#ffffff');
     ctx.fillStyle = botFade;
-    ctx.fillRect(0, viewBottom - 68, width, 68);
+    ctx.fillRect(0, viewBottom - 34, width, 34);
 
     ctx.restore();
-
-    // 3. Bottom live progress bar + timestamp
-    const barX = 72;
-    const barY = height - 42;
-    const barW = width - 144;
-    const pct = totalSec > 0 ? Math.max(0, Math.min(1, elapsedSec / totalSec)) : 0;
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, barW, 6, 3);
-    ctx.fill();
-
-    const fillW = Math.max(6, Math.round(barW * pct));
-    ctx.fillStyle = '#f59e0b';
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, fillW, 6, 3);
-    ctx.fill();
-
-    ctx.fillStyle = '#fef3c7';
-    ctx.beginPath();
-    ctx.arc(barX + fillW, barY + 3, 6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#d6d3d1';
-    ctx.font = `600 15px ${FONT_FAMILY}`;
-    ctx.fillText(`${formatTime(elapsedSec)} / ${formatTime(totalSec)}`, barX, barY - 12);
-
-    const rightMeta = `Đoạn ${chunkNum}/${totalChunks}`;
-    const metaW = ctx.measureText(rightMeta).width;
-    ctx.fillStyle = '#a8a29e';
-    ctx.fillText(rightMeta, barX + barW - metaW, barY - 12);
   }
 
   async function exportChapterVideo({ chapterKey, title = document.title, chunksText = [], playbackRate = 1.15, onProgress } = {}) {
@@ -450,7 +387,7 @@
     }
 
     const totalSec = timeCursorSec;
-    const blocks = buildLyricsLayout(ctx, timeline, width - 176);
+    const blocks = buildLyricsLayout(ctx, timeline, PAGE_COLUMN_W);
 
     const dest = audioCtx.createMediaStreamDestination();
     const videoStream = canvas.captureStream(15);
@@ -640,7 +577,7 @@
       cursorSec += segDur;
     }
 
-    const blocks = buildLyricsLayout(ctx, timeline, width - 176);
+    const blocks = buildLyricsLayout(ctx, timeline, PAGE_COLUMN_W);
 
     const dest = audioCtx.createMediaStreamDestination();
     const videoStream = canvas.captureStream(15);

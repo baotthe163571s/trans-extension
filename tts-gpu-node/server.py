@@ -448,9 +448,8 @@ def _probe_audio_duration(audio_path: Path) -> float:
 def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
     weights = [max(1, len(s)) for s in sentences]
     total_w = max(1, sum(weights))
-    clean_title = _esc_ass(title[:82])
-    end_all = _fmt_ass_time(total_sec)
 
+    # Clean white book-page layout matching reference screenshot (no bottom timer bar, crisp dark ink + amber marker!)
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -461,20 +460,25 @@ def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        # Header brand + title
-        "Style: Brand,Segoe UI,24,&H000B9EF5,&H000B9EF5,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,7,72,72,32,1",
-        "Style: Title,Segoe UI,20,&H009EA2A8,&H009EA2A8,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,72,72,66,1",
-        # Previous sentence (dimmed above center)
-        "Style: Prev,Segoe UI,28,&H90D9E2E7,&H90D9E2E7,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,96,96,170,1",
-        # Active focused sentence (crisp warm cream text inside amber-tinted focus highlight box!)
-        "Style: Active,Segoe UI,34,&H00C7F3FE,&H00C7F3FE,&H48173A5C,&H48173A5C,-1,0,0,0,100,100,0,0,3,14,0,5,96,96,0,1",
-        # Upcoming sentence (softly dimmed below center)
-        "Style: Next,Segoe UI,28,&H78D9E2E7,&H78D9E2E7,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,96,96,170,1",
+        # Surrounding book lines: crisp dark ink #18181B, comfortable 24pt book size
+        "Style: Context,Segoe UI,24,&H001B1818,&H001B1818,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,4,230,230,0,1",
+        # Active focused sentence: crisp dark ink #18181B inside soft warm-amber highlight #FDE4B8 (BGR: B8E4FD)
+        "Style: Active,Segoe UI,24,&H001B1818,&H001B1818,&H00B8E4FD,&H00B8E4FD,0,0,0,0,100,100,0,0,3,6,0,4,230,230,0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-        f"Dialogue: 0,0:00:00.00,{end_all},Brand,,0,0,0,,NovelLens AI • Audiobook",
-        f"Dialogue: 0,0:00:00.00,{end_all},Title,,0,0,0,,{clean_title}",
+    ]
+
+    # Show 3 sentences above, active highlighted sentence in center, and 4 sentences below like a real book page
+    slots = [
+        (-3, 95),
+        (-2, 175),
+        (-1, 255),
+        (0, 345),
+        (1, 435),
+        (2, 515),
+        (3, 595),
+        (4, 665),
     ]
 
     cursor = 0.0
@@ -484,16 +488,14 @@ def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
         t_end = _fmt_ass_time(min(total_sec, cursor + seg_dur))
         cursor += seg_dur
 
-        if idx > 0:
+        for rel, y_pos in slots:
+            target_idx = idx + rel
+            if target_idx < 0 or target_idx >= len(sentences):
+                continue
+            style = "Active" if rel == 0 else "Context"
+            layer = 2 if rel == 0 else 1
             lines.append(
-                f"Dialogue: 1,{t_start},{t_end},Prev,,0,0,0,,{{\\an5\\pos(640,210)}}{_esc_ass(sentences[idx - 1])}"
-            )
-        lines.append(
-            f"Dialogue: 2,{t_start},{t_end},Active,,0,0,0,,{{\\an5\\pos(640,365)}}{_esc_ass(sent)}"
-        )
-        if idx + 1 < len(sentences):
-            lines.append(
-                f"Dialogue: 1,{t_start},{t_end},Next,,0,0,0,,{{\\an5\\pos(640,525)}}{_esc_ass(sentences[idx + 1])}"
+                f"Dialogue: {layer},{t_start},{t_end},{style},,0,0,0,,{{\\an4\\pos(230,{y_pos})}}{_esc_ass(sentences[target_idx])}"
             )
 
     return "\n".join(lines) + "\n"
@@ -535,7 +537,7 @@ def _render_video_sync(req: VideoRenderRequest) -> tuple[bytes, float]:
             "-f",
             "lavfi",
             "-i",
-            f"color=c=#171310:s=1920x1080:r=15:d={out_dur + 0.25:.2f}",
+            f"color=c=#FFFFFF:s=1920x1080:r=15:d={out_dur + 0.25:.2f}",
             "-i",
             audio_path.name,
             "-vf",
