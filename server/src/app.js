@@ -427,7 +427,7 @@ export function createAppServer(repo, rawConfig = {}) {
       };
 
       // -----------------------------------------------------------------------
-      // POST /api/audio/chapter-status — Batch check which chapters have cached R2 audio
+      // POST /api/audio/chapter-status — Fast batch check which chapters have cached R2 audio
       // -----------------------------------------------------------------------
       if (req.method === 'POST' && pathname === '/api/audio/chapter-status') {
         const authCtx = await resolveAuthenticatedUser(req, repo, config);
@@ -442,11 +442,28 @@ export function createAppServer(repo, rawConfig = {}) {
           ? [...new Set(body.urls.map((u) => String(u || '').trim()).filter(Boolean))].slice(0, 35)
           : [];
         const statuses = {};
-        // Run with small concurrency (6) so 20 rows resolve in ~200-400ms
-        let cursor = 0;
-        const workers = Array.from({ length: Math.min(6, urls.length) }, async () => {
-          while (cursor < urls.length) {
-            const u = urls[cursor++];
+
+        // 1. Single fast R2 ListObjectsV2 call for the user's by-url index (~100ms for ALL chapters!)
+        const byUrlPrefix = `audio/u_${Number(authCtx.user.id) || 0}/by-url/`;
+        const idxListing = await listR2Objects({ prefix: byUrlPrefix, maxKeys: 1000, config }).catch(() => ({ ok: false, keys: [] }));
+        const idxKeySet = new Set(idxListing?.keys || []);
+
+        const matchedUrls = [];
+        const unmatchedUrls = [];
+        for (const u of urls) {
+          const expectedIdxKey = buildR2UrlIndexKey(authCtx.user.id, u);
+          if (idxKeySet.has(expectedIdxKey)) {
+            matchedUrls.push(u);
+          } else {
+            unmatchedUrls.push(u);
+          }
+        }
+
+        // 2. For URLs found in by-url index, fetch their metadata + chunk count in parallel
+        let mCursor = 0;
+        const mWorkers = Array.from({ length: Math.min(8, matchedUrls.length) }, async () => {
+          while (mCursor < matchedUrls.length) {
+            const u = matchedUrls[mCursor++];
             try {
               const info = await resolveChapterAudioOnR2(authCtx.user.id, u);
               if (info.hasAudio) {
@@ -458,11 +475,40 @@ export function createAppServer(repo, rawConfig = {}) {
                 };
               }
             } catch {
-              // ignore individual lookup errors
+              // ignore
             }
           }
         });
-        await Promise.all(workers);
+
+        // 3. For legacy chapters uploaded before by-url index existed, do 1 fast prefix check on default voice (Ngọc Huyền)
+        let uCursor = 0;
+        const uWorkers = Array.from({ length: Math.min(8, unmatchedUrls.length) }, async () => {
+          while (uCursor < unmatchedUrls.length) {
+            const u = unmatchedUrls[uCursor++];
+            try {
+              const cleanUrl = String(u || '').split('#')[0].trim();
+              const defaultKey = `user_${authCtx.user.id}::${cleanUrl}::vieneu:Ngọc Huyền`;
+              const listed = await listR2Objects({
+                prefix: buildR2AudioPrefix(authCtx.user.id, defaultKey),
+                maxKeys: 200,
+                config
+              });
+              const binCount = (listed?.keys || []).filter((k) => /\/\d+\.bin$/i.test(k)).length;
+              if (binCount > 0) {
+                statuses[u] = {
+                  hasAudio: true,
+                  chunkCount: binCount,
+                  chapterKey: defaultKey,
+                  voice: 'vieneu:Ngọc Huyền'
+                };
+              }
+            } catch {
+              // ignore
+            }
+          }
+        });
+
+        await Promise.all([...mWorkers, ...uWorkers]);
         return sendJson(res, 200, { ok: true, r2Enabled: true, statuses });
       }
 
