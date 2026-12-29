@@ -9,12 +9,16 @@ Exposes an OpenAI-compatible POST /v1/audio/speech endpoint with:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -48,6 +52,7 @@ app = FastAPI(
 )
 
 gpu_semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
+video_semaphore = asyncio.Semaphore(1)
 tts_engine: Any = None
 available_voices: list[dict[str, str]] = []
 active_jobs = 0
@@ -344,3 +349,254 @@ async def create_speech(
     finally:
         active_jobs = max(0, active_jobs - 1)
         gpu_semaphore.release()
+
+
+# ---------------------------------------------------------------------------
+# Ultra-Fast FFmpeg Audiobook Video Renderer (POST /v1/video/render -> .mp4)
+# Runs on CPU via video_semaphore (does NOT block RTX 3050 TTS synthesis!)
+# ---------------------------------------------------------------------------
+class VideoRenderRequest(BaseModel):
+    title: str = Field(default="NovelLens Audiobook")
+    text: str = Field(..., min_length=1)
+    audio_base64: str = Field(..., min_length=16)
+    audio_mime: str = Field(default="audio/mpeg")
+    playback_rate: float = Field(default=1.15, ge=0.85, le=1.8)
+
+
+def _split_display_sentences(raw_text: str) -> list[str]:
+    clean = unicodedata.normalize("NFC", re.sub(r"\s+", " ", str(raw_text or "")).strip())
+    if not clean:
+        return []
+    parts = re.findall(r"[^.!?…]+(?:[.!?…]+[\"”'’)\]]*|$)", clean) or [clean]
+    out: list[str] = []
+    for p in parts:
+        t = p.strip()
+        if not t:
+            continue
+        if len(t) > 130:
+            subs = re.split(r"(?<=[,;:\-—])\s+", t)
+            buf = ""
+            for sub in subs:
+                if buf and len(buf) + 1 + len(sub) > 110:
+                    out.append(buf.strip())
+                    buf = sub
+                else:
+                    buf = f"{buf} {sub}".strip() if buf else sub
+            if buf.strip():
+                out.append(buf.strip())
+        else:
+            out.append(t)
+    return out or [clean]
+
+
+def _fmt_ass_time(sec: float) -> str:
+    s = max(0.0, float(sec))
+    h = int(s // 3600)
+    m = int((s % 3600) // 60)
+    rem = s % 60
+    return f"{h}:{m:02d}:{rem:05.2f}"
+
+
+def _esc_ass(text: str) -> str:
+    return (
+        unicodedata.normalize("NFC", str(text or ""))
+        .replace("\\", "\\\\")
+        .replace("{", "\\{")
+        .replace("}", "\\}")
+        .replace("\r", "")
+        .replace("\n", "\\N")
+    )
+
+
+def _probe_audio_duration(audio_path: Path) -> float:
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(audio_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            val = float(proc.stdout.strip())
+            if val > 0:
+                return val
+        except Exception:
+            pass
+    # Fallback: parse Duration: HH:MM:SS.xx from ffmpeg -i stderr
+    proc = subprocess.run(
+        [FFMPEG_BIN, "-hide_banner", "-i", str(audio_path)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return 0.0
+
+
+def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
+    weights = [max(1, len(s)) for s in sentences]
+    total_w = max(1, sum(weights))
+    clean_title = _esc_ass(title[:82])
+    end_all = _fmt_ass_time(total_sec)
+
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1280",
+        "PlayResY: 720",
+        "WrapStyle: 1",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        # Header brand + title
+        "Style: Brand,Segoe UI,24,&H000B9EF5,&H000B9EF5,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,7,72,72,32,1",
+        "Style: Title,Segoe UI,20,&H009EA2A8,&H009EA2A8,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,72,72,66,1",
+        # Previous sentence (dimmed above center)
+        "Style: Prev,Segoe UI,28,&H90D9E2E7,&H90D9E2E7,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,96,96,170,1",
+        # Active focused sentence (crisp warm cream text inside amber-tinted focus highlight box!)
+        "Style: Active,Segoe UI,34,&H00C7F3FE,&H00C7F3FE,&H48173A5C,&H48173A5C,-1,0,0,0,100,100,0,0,3,14,0,5,96,96,0,1",
+        # Upcoming sentence (softly dimmed below center)
+        "Style: Next,Segoe UI,28,&H78D9E2E7,&H78D9E2E7,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,96,96,170,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        f"Dialogue: 0,0:00:00.00,{end_all},Brand,,0,0,0,,NovelLens AI • Audiobook",
+        f"Dialogue: 0,0:00:00.00,{end_all},Title,,0,0,0,,{clean_title}",
+    ]
+
+    cursor = 0.0
+    for idx, sent in enumerate(sentences):
+        seg_dur = (total_sec * weights[idx]) / total_w
+        t_start = _fmt_ass_time(cursor)
+        t_end = _fmt_ass_time(min(total_sec, cursor + seg_dur))
+        cursor += seg_dur
+
+        if idx > 0:
+            lines.append(
+                f"Dialogue: 1,{t_start},{t_end},Prev,,0,0,0,,{{\\an5\\pos(640,210)}}{_esc_ass(sentences[idx - 1])}"
+            )
+        lines.append(
+            f"Dialogue: 2,{t_start},{t_end},Active,,0,0,0,,{{\\an5\\pos(640,365)}}{_esc_ass(sent)}"
+        )
+        if idx + 1 < len(sentences):
+            lines.append(
+                f"Dialogue: 1,{t_start},{t_end},Next,,0,0,0,,{{\\an5\\pos(640,525)}}{_esc_ass(sentences[idx + 1])}"
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+def _render_video_sync(req: VideoRenderRequest) -> tuple[bytes, float]:
+    if not FFMPEG_BIN:
+        raise RuntimeError("FFmpeg is not installed on this worker node.")
+    audio_bytes = base64.b64decode(req.audio_base64)
+    if len(audio_bytes) < 128:
+        raise ValueError("Audio payload is empty.")
+
+    ext = "wav" if "wav" in req.audio_mime.lower() or audio_bytes[:4] == b"RIFF" else "mp3"
+    rate = max(0.85, min(1.8, float(req.playback_rate or 1.15)))
+
+    with tempfile.TemporaryDirectory(prefix="novellens_vid_") as tmpdir:
+        tmp = Path(tmpdir)
+        audio_path = tmp / f"input.{ext}"
+        ass_path = tmp / "subs.ass"
+        out_path = tmp / "output.mp4"
+
+        audio_path.write_bytes(audio_bytes)
+        raw_dur = _probe_audio_duration(audio_path)
+        if raw_dur <= 0:
+            raise RuntimeError("Could not determine audio duration.")
+
+        out_dur = max(0.5, raw_dur / rate)
+        sentences = _split_display_sentences(req.text)
+        ass_content = _build_focus_ass(req.title, sentences, out_dur)
+        ass_path.write_text(ass_content, encoding="utf-8-sig")
+
+        # Run ffmpeg with cwd=tmp so relative "ass=subs.ass" avoids Windows drive-letter colon escaping issues!
+        cmd = [
+            FFMPEG_BIN,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=#171310:s=1280x720:r=10:d={out_dur + 0.25:.2f}",
+            "-i",
+            audio_path.name,
+            "-vf",
+            "ass=subs.ass",
+            "-af",
+            f"atempo={rate:.2f}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "stillimage",
+            "-crf",
+            "24",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            "-shortest",
+            out_path.name,
+        ]
+        proc = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0 or not out_path.is_file():
+            raise RuntimeError(f"FFmpeg failed: {(proc.stderr or '')[:300]}")
+        return out_path.read_bytes(), out_dur
+
+
+@app.post("/v1/video/render")
+async def render_video(
+    req: VideoRenderRequest,
+    x_internal_secret: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Response:
+    verify_secret(x_internal_secret, authorization)
+    if not FFMPEG_BIN:
+        raise HTTPException(status_code=501, detail="FFmpeg not installed on worker.")
+    try:
+        await asyncio.wait_for(video_semaphore.acquire(), timeout=15.0)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="Video renderer busy; please retry shortly.")
+    try:
+        t0 = time.time()
+        loop = asyncio.get_running_loop()
+        mp4_bytes, out_dur = await loop.run_in_executor(None, _render_video_sync, req)
+        render_ms = int((time.time() - t0) * 1000)
+        return Response(
+            content=mp4_bytes,
+            media_type="video/mp4",
+            headers={
+                "X-Video-Engine": "ffmpeg-fast",
+                "X-Video-Duration": str(round(out_dur)),
+                "X-Video-Render-Ms": str(render_ms),
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Video render failed: {exc}") from exc
+    finally:
+        video_semaphore.release()

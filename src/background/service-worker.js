@@ -3536,6 +3536,61 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: true, data: { url: targetUrl } };
       }
 
+      case ACTIONS.FAST_VIDEO_RENDER: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const token = await getAuthTokenForOrigin(apiBase);
+        if (!token) return { ok: false, error: 'Chưa đăng nhập.' };
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 125000);
+        try {
+          const resp = await fetch(`${apiBase}/api/video/render`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+              title: payload.title || 'NovelLens Audiobook',
+              text: payload.text || '',
+              sourceUrl: payload.sourceUrl || '',
+              chapterKey: payload.chapterKey || '',
+              audioDataUrl: payload.audioDataUrl || '',
+              playbackRate: payload.playbackRate || 1.15
+            }),
+            signal: ctrl.signal
+          });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => null);
+            return { ok: false, error: errJson?.error || `HTTP ${resp.status}` };
+          }
+          const buf = await resp.arrayBuffer();
+          if (!buf || buf.byteLength < 256) {
+            return { ok: false, error: 'File video rỗng.' };
+          }
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + step));
+          }
+          return {
+            ok: true,
+            data: {
+              videoDataUrl: `data:video/mp4;base64,${btoa(binary)}`,
+              ext: 'mp4',
+              bytes: buf.byteLength,
+              durationSec: Number(resp.headers.get('x-video-duration') || 0),
+              renderMs: Number(resp.headers.get('x-video-render-ms') || 0)
+            }
+          };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'FFmpeg worker không phản hồi.' };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       case ACTIONS.TTS_LOCK_CLAIM: {
         const reqTabId = sender?.tab?.id || null;
         if (!reqTabId) return { ok: true, data: { granted: true } };

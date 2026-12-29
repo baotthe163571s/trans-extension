@@ -213,8 +213,48 @@ export function createChapterLibraryView(ctx) {
       const title = `${fullChap.story_name} — Chap ${fullChap.chapter}`;
       const filename = buildChapterExportFilename(fullChap, 'webm');
 
-      // 2. Try downloading cached audio from Cloudflare R2 first; if not cached yet, synthesize on-demand!
+      // 2. Fast Path: try server-side FFmpeg render (~5-10s for a full chapter -> crisp .mp4!)
       let audioDataUrl = '';
+      if (audioInfo?.hasAudio || fullChap.source_url) {
+        if (btnEl) btnEl.textContent = '⚡ FFmpeg...';
+        if (msgEl) {
+          ctx.setMsg(msgEl, `⚡ Đang render siêu tốc bằng FFmpeg (MP4) cho "${title}"...`);
+        }
+        try {
+          const fastRes = await ctx.sendBg(ACTIONS.FAST_VIDEO_RENDER, {
+            title,
+            text: cleanText,
+            sourceUrl: fullChap.source_url || '',
+            chapterKey: audioInfo?.chapterKey || '',
+            playbackRate: 1.15
+          });
+          if (fastRes?.videoDataUrl) {
+            const blob = await fetch(fastRes.videoDataUrl).then((r) => r.blob());
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = buildChapterExportFilename(fullChap, 'mp4');
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+            const mb = ((fastRes.bytes || blob.size || 0) / (1024 * 1024)).toFixed(2);
+            const secRender = fastRes.renderMs ? `${(fastRes.renderMs / 1000).toFixed(1)}s` : 'siêu nhanh';
+            if (msgEl) {
+              ctx.setMsg(
+                msgEl,
+                `⚡ Đã xuất xong video MP4 "${title}" (${mb} MB, dài ${fastRes.durationSec || 0}s — render trong ${secRender})!`,
+                'ok'
+              );
+            }
+            return;
+          }
+        } catch {
+          // FFmpeg worker offline or chapter not on R2 yet -> fall through cleanly
+        }
+      }
+
+      // 3. Download cached audio from R2 (or synthesize on-demand if not cached yet)
       if (fullChap.source_url || audioInfo?.chapterKey) {
         try {
           const audioRes = await ctx.sendBg(ACTIONS.R2_AUDIO_CHAPTER_DOWNLOAD, {
@@ -243,6 +283,41 @@ export function createChapterLibraryView(ctx) {
         } finally {
           ctx.sendBg(ACTIONS.TTS_LOCK_RELEASE, {}).catch(() => {});
         }
+      }
+
+      // 4. Try FFmpeg fast render again with the freshly synthesized audioDataUrl before falling back to browser MediaRecorder!
+      try {
+        if (btnEl) btnEl.textContent = '⚡ FFmpeg...';
+        if (msgEl) ctx.setMsg(msgEl, `⚡ Đang render siêu tốc bằng FFmpeg (MP4) cho "${title}"...`);
+        const fastRes = await ctx.sendBg(ACTIONS.FAST_VIDEO_RENDER, {
+          title,
+          text: cleanText,
+          audioDataUrl,
+          playbackRate: 1.15
+        });
+        if (fastRes?.videoDataUrl) {
+          const blob = await fetch(fastRes.videoDataUrl).then((r) => r.blob());
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = buildChapterExportFilename(fullChap, 'mp4');
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+          const mb = ((fastRes.bytes || blob.size || 0) / (1024 * 1024)).toFixed(2);
+          const secRender = fastRes.renderMs ? `${(fastRes.renderMs / 1000).toFixed(1)}s` : 'siêu nhanh';
+          if (msgEl) {
+            ctx.setMsg(
+              msgEl,
+              `⚡ Đã xuất xong video MP4 "${title}" (${mb} MB, dài ${fastRes.durationSec || 0}s — render trong ${secRender})!`,
+              'ok'
+            );
+          }
+          return;
+        }
+      } catch {
+        // Fallback to browser MediaRecorder below
       }
 
       const res = await exporter.exportVideoFromAudioDataUrl({

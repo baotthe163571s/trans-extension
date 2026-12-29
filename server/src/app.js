@@ -562,6 +562,111 @@ export function createAppServer(repo, rawConfig = {}) {
       }
 
       // -----------------------------------------------------------------------
+      // POST /api/video/render — Fast FFmpeg Audiobook MP4 render proxy (via RTX Worker)
+      // -----------------------------------------------------------------------
+      if (req.method === 'POST' && pathname === '/api/video/render') {
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để xuất video.' });
+        }
+        const vieneuCfg = getVieNeuConfig(config);
+        if (!vieneuCfg.enabled) {
+          return sendJson(res, 503, { ok: false, error: 'Worker FFmpeg chưa được cấu hình.' });
+        }
+
+        const body = await readJsonBody(req);
+        const title = String(body?.title || 'NovelLens Audiobook').trim();
+        const text = String(body?.text || '').trim();
+        const playbackRate = Math.max(0.85, Math.min(1.8, Number(body?.playbackRate) || 1.15));
+        if (!text) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu nội dung chữ của chương.' });
+        }
+
+        let audioBase64 = '';
+        let audioMime = 'audio/mpeg';
+        const rawDataUrl = String(body?.audioDataUrl || '');
+        const dataMatch = rawDataUrl.match(/^data:(audio\/[a-z0-9.+-]+);base64,(.+)$/i);
+        if (dataMatch) {
+          audioMime = dataMatch[1];
+          audioBase64 = dataMatch[2];
+        } else {
+          const sourceUrl = String(body?.sourceUrl || '').trim();
+          const explicitKey = String(body?.chapterKey || '').trim();
+          const info = await resolveChapterAudioOnR2(authCtx.user.id, sourceUrl, explicitKey);
+          if (!info.hasAudio || !info.keys.length) {
+            return sendJson(res, 404, { ok: false, error: 'Chương chưa có audio lưu trên Cloud R2.' });
+          }
+          const buffers = new Array(info.keys.length);
+          let cursor = 0;
+          const workers = Array.from({ length: Math.min(3, info.keys.length) }, async () => {
+            while (cursor < info.keys.length) {
+              const i = cursor++;
+              const obj = await getR2Object({ key: info.keys[i], config });
+              if (obj?.ok && obj.buffer?.length) {
+                buffers[i] = obj.buffer;
+                if (i === 0 && obj.contentType) audioMime = obj.contentType;
+              }
+            }
+          });
+          await Promise.all(workers);
+          const valid = buffers.filter((b) => b && b.length > 0);
+          if (!valid.length) {
+            return sendJson(res, 502, { ok: false, error: 'Không tải được audio từ R2.' });
+          }
+          const merged = Buffer.concat(valid);
+          if (merged.length >= 12 && merged.subarray(0, 4).toString('ascii') === 'RIFF') {
+            audioMime = 'audio/wav';
+          }
+          audioBase64 = merged.toString('base64');
+        }
+
+        const vCtrl = new AbortController();
+        const vTimer = setTimeout(() => vCtrl.abort(), 120000);
+        try {
+          const headers = { 'Content-Type': 'application/json' };
+          if (vieneuCfg.internalSecret) {
+            headers['X-Internal-Secret'] = vieneuCfg.internalSecret;
+          }
+          const workerResp = await fetch(`${vieneuCfg.serverUrl}/v1/video/render`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              title,
+              text,
+              audio_base64: audioBase64,
+              audio_mime: audioMime,
+              playback_rate: playbackRate
+            }),
+            signal: vCtrl.signal
+          });
+          if (!workerResp.ok) {
+            const errTxt = await workerResp.text().catch(() => '');
+            return sendJson(res, workerResp.status === 404 ? 501 : 502, {
+              ok: false,
+              error: `FFmpeg worker HTTP ${workerResp.status}${errTxt ? `: ${errTxt.slice(0, 140)}` : ''}`
+            });
+          }
+          const mp4Buf = Buffer.from(await workerResp.arrayBuffer());
+          res.writeHead(200, {
+            'Content-Type': 'video/mp4',
+            'Content-Length': String(mp4Buf.length),
+            'X-Video-Engine': workerResp.headers.get('x-video-engine') || 'ffmpeg-fast',
+            'X-Video-Duration': workerResp.headers.get('x-video-duration') || '0',
+            'X-Video-Render-Ms': workerResp.headers.get('x-video-render-ms') || '0'
+          });
+          res.end(mp4Buf);
+          return;
+        } catch (err) {
+          return sendJson(res, 502, {
+            ok: false,
+            error: err?.message || 'Không kết nối được FFmpeg worker.'
+          });
+        } finally {
+          clearTimeout(vTimer);
+        }
+      }
+
+      // -----------------------------------------------------------------------
       // GET /api/r2/health — Verify Cloudflare R2 S3 connection (0-SQL)
       // -----------------------------------------------------------------------
       if (req.method === 'GET' && pathname === '/api/r2/health') {
