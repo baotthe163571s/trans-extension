@@ -214,11 +214,14 @@
   // ---------------------------------------------------------------------------
   // Spotify-Style Scrolling Lyrics Canvas Renderer
   // ---------------------------------------------------------------------------
+  const RENDER_SCALE = 1.5; // 1280x720 logical -> native 1920x1080 Full HD pixel density!
+
   function buildStaticBackground(width, height, title) {
     const bg = document.createElement('canvas');
-    bg.width = width;
-    bg.height = height;
+    bg.width = Math.round(width * RENDER_SCALE);
+    bg.height = Math.round(height * RENDER_SCALE);
     const bctx = bg.getContext('2d');
+    bctx.scale(RENDER_SCALE, RENDER_SCALE);
 
     const bgGrad = bctx.createLinearGradient(0, 0, 0, height);
     bgGrad.addColorStop(0, '#171310');
@@ -274,8 +277,8 @@
   }
 
   function drawSpotifyFrame(ctx, { bgCanvas, width, height, blocks, activeIdx, sentProgress, scrollY, elapsedSec, totalSec, chunkNum, totalChunks }) {
-    // 1. Fast blit pre-rendered background + header (0 gradient allocations per frame)
-    ctx.drawImage(bgCanvas, 0, 0);
+    // 1. Fast blit pre-rendered 1080p background + header
+    ctx.drawImage(bgCanvas, 0, 0, width, height);
 
     // 2. Clipped scrolling Spotify-style lyrics viewport
     const viewTop = 108;
@@ -396,9 +399,10 @@
     const width = 1280;
     const height = 720;
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = Math.round(width * RENDER_SCALE);
+    canvas.height = Math.round(height * RENDER_SCALE);
     const ctx = canvas.getContext('2d');
+    ctx.scale(RENDER_SCALE, RENDER_SCALE);
     const bgCanvas = buildStaticBackground(width, height, title);
 
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -449,19 +453,19 @@
     const blocks = buildLyricsLayout(ctx, timeline, width - 176);
 
     const dest = audioCtx.createMediaStreamDestination();
-    const videoStream = canvas.captureStream(12);
+    const videoStream = canvas.captureStream(15);
     const combined = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...dest.stream.getAudioTracks()
     ]);
 
-    // Prefer VP8 at lightweight 900kbps / 12fps (4x lighter CPU, super crisp text, zero stutter!)
+    // Native 1080p Full HD at 4.5 Mbps / 15fps -> razor-sharp Vietnamese text, zero compression blur!
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
       ? 'video/webm;codecs=vp8,opus'
       : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : 'video/webm';
-    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 900000 });
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 4500000 });
     const recordedChunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) recordedChunks.push(e.data);
@@ -597,9 +601,10 @@
     const width = 1280;
     const height = 720;
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = Math.round(width * RENDER_SCALE);
+    canvas.height = Math.round(height * RENDER_SCALE);
     const ctx = canvas.getContext('2d');
+    ctx.scale(RENDER_SCALE, RENDER_SCALE);
     const bgCanvas = buildStaticBackground(width, height, title);
 
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -638,7 +643,7 @@
     const blocks = buildLyricsLayout(ctx, timeline, width - 176);
 
     const dest = audioCtx.createMediaStreamDestination();
-    const videoStream = canvas.captureStream(12);
+    const videoStream = canvas.captureStream(15);
     const combined = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...dest.stream.getAudioTracks()
@@ -649,7 +654,7 @@
       : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : 'video/webm';
-    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 900000 });
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 4500000 });
     const recordedChunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) recordedChunks.push(e.data);
