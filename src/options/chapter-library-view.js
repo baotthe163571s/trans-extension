@@ -228,8 +228,21 @@ export function createChapterLibraryView(ctx) {
       }
 
       if (!audioDataUrl) {
-        const synth = await synthesizeChapterAudioOnDemand(fullChap, cleanText, btnEl, msgEl);
-        audioDataUrl = synth.audioDataUrl;
+        // On-demand GPU synthesis requires RTX 3050: verify no other tab is actively reading so we never choke live playback!
+        try {
+          await ctx.sendBg(ACTIONS.TTS_LOCK_CLAIM, { title, url: fullChap.source_url || '' });
+        } catch (lockErr) {
+          throw new Error(
+            lockErr?.message ||
+              '🔇 Đang có tab khác nghe đọc. Hãy dừng đọc ở tab kia (hoặc chọn chương đã có sẵn 🔊 MP3 trên R2) để xuất Video không làm nghẽn giọng!'
+          );
+        }
+        try {
+          const synth = await synthesizeChapterAudioOnDemand(fullChap, cleanText, btnEl, msgEl);
+          audioDataUrl = synth.audioDataUrl;
+        } finally {
+          ctx.sendBg(ACTIONS.TTS_LOCK_RELEASE, {}).catch(() => {});
+        }
       }
 
       const res = await exporter.exportVideoFromAudioDataUrl({

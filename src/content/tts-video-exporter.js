@@ -646,7 +646,7 @@
     const blocks = buildLyricsLayout(ctx, timeline, width - 176);
 
     const dest = audioCtx.createMediaStreamDestination();
-    const videoStream = canvas.captureStream(30);
+    const videoStream = canvas.captureStream(24);
     const combined = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...dest.stream.getAudioTracks()
@@ -657,7 +657,7 @@
       : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : 'video/webm';
-    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 2200000 });
+    const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 1500000 });
     const recordedChunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) recordedChunks.push(e.data);

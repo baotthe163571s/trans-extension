@@ -459,9 +459,10 @@ export function createAppServer(repo, rawConfig = {}) {
           }
         }
 
-        // 2. For URLs found in by-url index, fetch their metadata + chunk count in parallel
+        // 2. For URLs found in by-url index, fetch their metadata + chunk count with gentle concurrency (3)
+        // so Render 0.1 vCPU never starves live /api/tts/speak playback!
         let mCursor = 0;
-        const mWorkers = Array.from({ length: Math.min(8, matchedUrls.length) }, async () => {
+        const mWorkers = Array.from({ length: Math.min(3, matchedUrls.length) }, async () => {
           while (mCursor < matchedUrls.length) {
             const u = matchedUrls[mCursor++];
             try {
@@ -480,9 +481,9 @@ export function createAppServer(repo, rawConfig = {}) {
           }
         });
 
-        // 3. For legacy chapters uploaded before by-url index existed, do 1 fast prefix check on default voice (Ngọc Huyền)
+        // 3. For legacy chapters uploaded before by-url index existed, do 1 gentle prefix check on default voice (Ngọc Huyền)
         let uCursor = 0;
-        const uWorkers = Array.from({ length: Math.min(8, unmatchedUrls.length) }, async () => {
+        const uWorkers = Array.from({ length: Math.min(3, unmatchedUrls.length) }, async () => {
           while (uCursor < unmatchedUrls.length) {
             const u = unmatchedUrls[uCursor++];
             try {
@@ -532,7 +533,7 @@ export function createAppServer(repo, rawConfig = {}) {
         const buffers = new Array(info.keys.length);
         let detectedContentType = 'audio/mpeg';
         let cursor = 0;
-        const workers = Array.from({ length: Math.min(6, info.keys.length) }, async () => {
+        const workers = Array.from({ length: Math.min(3, info.keys.length) }, async () => {
           while (cursor < info.keys.length) {
             const i = cursor++;
             const obj = await getR2Object({ key: info.keys[i], config });
