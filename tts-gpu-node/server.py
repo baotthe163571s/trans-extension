@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import time
 import unicodedata
 from pathlib import Path
@@ -41,7 +42,7 @@ DEFAULT_VOICE = os.getenv("VIENEU_DEFAULT_VOICE", "Bình").strip() or "Bình"
 BACKBONE_REPO = os.getenv("VIENEU_BACKBONE_REPO", "").strip()
 DEVICE_PREF = os.getenv("VIENEU_DEVICE", "auto").strip().lower()
 FFMPEG_BIN = shutil.which("ffmpeg")
-VIDEO_FPS = max(1, min(15, int(os.getenv("VIENEU_VIDEO_FPS", "2"))))
+VIDEO_FPS = max(1, min(30, int(os.getenv("VIENEU_VIDEO_FPS", "12"))))
 VIDEO_FONT = os.getenv("VIENEU_VIDEO_FONT", "").strip() or ("Segoe UI" if os.name == "nt" else "DejaVu Serif")
 _NVENC_AVAILABLE: Optional[bool] = None
 
@@ -401,30 +402,38 @@ class VideoRenderRequest(BaseModel):
     playback_rate: float = Field(default=1.15, ge=0.85, le=1.8)
 
 
-def _split_display_sentences(raw_text: str) -> list[str]:
-    clean = unicodedata.normalize("NFC", re.sub(r"\s+", " ", str(raw_text or "")).strip())
-    if not clean:
+def _split_display_sentences(raw_text: str) -> list[dict[str, Any]]:
+    """Split chapter text into paragraphs & display sentences while preserving paragraph breaks."""
+    raw = unicodedata.normalize("NFC", str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    raw_paras = [re.sub(r"[ \t]+", " ", p).strip() for p in raw.split("\n") if p.strip()]
+    if not raw_paras:
         return []
-    parts = re.findall(r"[^.!?…]+(?:[.!?…]+[\"”'’)\]]*|$)", clean) or [clean]
-    out: list[str] = []
-    for p in parts:
-        t = p.strip()
-        if not t:
-            continue
-        if len(t) > 130:
-            subs = re.split(r"(?<=[,;:\-—])\s+", t)
-            buf = ""
-            for sub in subs:
-                if buf and len(buf) + 1 + len(sub) > 110:
-                    out.append(buf.strip())
-                    buf = sub
-                else:
-                    buf = f"{buf} {sub}".strip() if buf else sub
-            if buf.strip():
-                out.append(buf.strip())
-        else:
-            out.append(t)
-    return out or [clean]
+
+    out: list[dict[str, Any]] = []
+    for para in raw_paras:
+        parts = re.findall(r"[^.!?…]+(?:[.!?…]+[\"”'’)\]]*|$)", para) or [para]
+        first_in_para = True
+        for p in parts:
+            t = p.strip()
+            if not t:
+                continue
+            if len(t) > 160:
+                subs = re.split(r"(?<=[,;:\-—])\s+", t)
+                buf = ""
+                for sub in subs:
+                    if buf and len(buf) + 1 + len(sub) > 135:
+                        out.append({"text": buf.strip(), "new_para": first_in_para})
+                        first_in_para = False
+                        buf = sub
+                    else:
+                        buf = f"{buf} {sub}".strip() if buf else sub
+                if buf.strip():
+                    out.append({"text": buf.strip(), "new_para": first_in_para})
+                    first_in_para = False
+            else:
+                out.append({"text": t, "new_para": first_in_para})
+                first_in_para = False
+    return out or [{"text": raw.strip(), "new_para": True}]
 
 
 def _fmt_ass_time(sec: float) -> str:
@@ -483,57 +492,98 @@ def _probe_audio_duration(audio_path: Path) -> float:
     return 0.0
 
 
-def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
-    weights = [max(1, len(s)) for s in sentences]
-    total_w = max(1, sum(weights))
+def _build_focus_ass(title: str, sentences: list[dict[str, Any]], total_sec: float) -> str:
+    r"""
+    Build a smooth-scrolling web-reader book page in ASS:
+    - Every sentence is pre-wrapped to exact line counts with \an7 (top-left) anchoring so lines NEVER overlap.
+    - Speech timing weights include natural punctuation/sentence pause duration so highlight tracks voice accurately.
+    - Camera glides smoothly upward via ASS \move(...) just like smooth-scrolling on the web extension!
+    """
+    if not sentences:
+        sentences = [{"text": title or "NovelLens Audiobook", "new_para": True}]
 
-    # Clean white book-page layout matching reference screenshot (no bottom timer bar, crisp dark ink + amber marker!)
+    # Pre-wrap every sentence and compute exact vertical document coordinates (1280x720 virtual PlayRes -> crisp 1080p)
+    wrap_cols = 64
+    line_h = 34
+    sent_gap = 10
+    para_gap = 24
+    margin_x = 220
+
+    layout: list[dict[str, Any]] = []
+    cursor_y = 60.0
+    for idx, item in enumerate(sentences):
+        raw_s = item["text"] if isinstance(item, dict) else str(item)
+        new_para = bool(item.get("new_para", True)) if isinstance(item, dict) else True
+        wrapped_lines = textwrap.wrap(raw_s, width=wrap_cols, break_long_words=False, break_on_hyphens=False) or [raw_s]
+        height = len(wrapped_lines) * line_h
+        if idx > 0:
+            cursor_y += para_gap if new_para else sent_gap
+        # Natural TTS pacing weight: char count + sentence-end pause + punctuation pauses
+        punct_pauses = raw_s.count(",") + raw_s.count(";") + raw_s.count("—") + raw_s.count(":")
+        weight = max(12.0, len(raw_s) + 14.0 + punct_pauses * 5.0 + (6.0 if new_para else 0.0))
+        layout.append(
+            {
+                "ass_text": "\\N".join(_esc_ass(ln) for ln in wrapped_lines),
+                "y": cursor_y,
+                "h": height,
+                "weight": weight,
+            }
+        )
+        cursor_y += height
+
+    total_w = max(1.0, sum(it["weight"] for it in layout))
+
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
         "PlayResX: 1280",
         "PlayResY: 720",
-        "WrapStyle: 1",
+        "WrapStyle: 2",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        # Surrounding book lines: crisp dark ink #18181B, comfortable 24pt book size
-        f"Style: Context,{VIDEO_FONT},24,&H001B1818,&H001B1818,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,4,230,230,0,1",
-        # Active focused sentence: crisp dark ink #18181B inside soft warm-amber highlight #FDE4B8 (BGR: B8E4FD)
-        f"Style: Active,{VIDEO_FONT},24,&H001B1818,&H001B1818,&H00B8E4FD,&H00B8E4FD,0,0,0,0,100,100,0,0,3,6,0,4,230,230,0,1",
+        # Surrounding book lines: crisp dark ink #18181B, comfortable 23pt book size, top-left anchor (\an7)
+        f"Style: Context,{VIDEO_FONT},23,&H001B1818,&H001B1818,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1",
+        # Active focused sentence: crisp dark ink #18181B inside soft warm-amber marker #FDE4B8 (BGR: B8E4FD)
+        f"Style: Active,{VIDEO_FONT},23,&H001B1818,&H001B1818,&H00B8E4FD,&H00B8E4FD,0,0,0,0,100,100,0,0,3,6,0,7,0,0,0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
 
-    # Show 3 sentences above, active highlighted sentence in center, and 4 sentences below like a real book page
-    slots = [
-        (-3, 95),
-        (-2, 175),
-        (-1, 255),
-        (0, 345),
-        (1, 435),
-        (2, 515),
-        (3, 595),
-        (4, 665),
+    # Compute smooth camera target Y for each active sentence (keep focused sentence gently centered around y=320)
+    max_cam_y = max(0.0, cursor_y - 620.0)
+    cam_targets = [
+        min(max_cam_y, max(0.0, it["y"] + it["h"] * 0.5 - 320.0))
+        for it in layout
     ]
 
-    cursor = 0.0
-    for idx, sent in enumerate(sentences):
-        seg_dur = (total_sec * weights[idx]) / total_w
-        t_start = _fmt_ass_time(cursor)
-        t_end = _fmt_ass_time(min(total_sec, cursor + seg_dur))
-        cursor += seg_dur
+    t_cursor = 0.0
+    for idx, active_item in enumerate(layout):
+        seg_dur = (total_sec * active_item["weight"]) / total_w
+        t_start = _fmt_ass_time(t_cursor)
+        t_end = _fmt_ass_time(min(total_sec, t_cursor + seg_dur))
+        t_cursor += seg_dur
 
-        for rel, y_pos in slots:
-            target_idx = idx + rel
-            if target_idx < 0 or target_idx >= len(sentences):
+        prev_cam = cam_targets[idx - 1] if idx > 0 else cam_targets[0]
+        next_cam = cam_targets[idx]
+        move_ms = min(380, max(120, int(seg_dur * 1000 * 0.45)))
+
+        # Emit only sentences visible on-screen during this transition
+        for j, item in enumerate(layout):
+            y1 = item["y"] - prev_cam
+            y2 = item["y"] - next_cam
+            if (y1 + item["h"] < -60 and y2 + item["h"] < -60) or (y1 > 780 and y2 > 780):
                 continue
-            style = "Active" if rel == 0 else "Context"
-            layer = 2 if rel == 0 else 1
+            style = "Active" if j == idx else "Context"
+            layer = 2 if j == idx else 1
+            if abs(y2 - y1) >= 2.0:
+                pos_tag = f"\\an7\\move({margin_x},{round(y1)},{margin_x},{round(y2)},0,{move_ms})"
+            else:
+                pos_tag = f"\\an7\\pos({margin_x},{round(y2)})"
             lines.append(
-                f"Dialogue: {layer},{t_start},{t_end},{style},,0,0,0,,{{\\an4\\pos(230,{y_pos})}}{_esc_ass(sentences[target_idx])}"
+                f"Dialogue: {layer},{t_start},{t_end},{style},,0,0,0,,{{{pos_tag}}}{item['ass_text']}"
             )
 
     return "\n".join(lines) + "\n"
