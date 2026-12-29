@@ -40,6 +40,7 @@ import {
   buildR2AudioPrefix,
   buildR2UrlIndexKey,
   checkR2Health,
+  deleteR2Object,
   extractUrlAndVoiceFromChapterKey,
   getR2Config,
   getR2Object,
@@ -559,6 +560,50 @@ export function createAppServer(repo, rawConfig = {}) {
         });
         res.end(merged);
         return;
+      }
+
+      // -----------------------------------------------------------------------
+      // DELETE /api/audio/chapter-cache — Purge cached R2 audio chunks for a chapter
+      // -----------------------------------------------------------------------
+      if (req.method === 'DELETE' && pathname === '/api/audio/chapter-cache') {
+        const authCtx = await resolveAuthenticatedUser(req, repo, config);
+        if (!authCtx) {
+          return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để xóa cache giọng đọc.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const sourceUrl = String(body?.sourceUrl || urlObj.searchParams.get('url') || '').trim();
+        const explicitKey = String(body?.chapterKey || urlObj.searchParams.get('chapterKey') || '').trim();
+        if (!sourceUrl && !explicitKey) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu url hoặc chapterKey.' });
+        }
+        const keysToDelete = new Set();
+        const info = await resolveChapterAudioOnR2(authCtx.user.id, sourceUrl, explicitKey);
+        if (Array.isArray(info?.keys)) {
+          for (const k of info.keys) keysToDelete.add(k);
+        }
+        if (explicitKey) {
+          const prefix = buildR2AudioPrefix(authCtx.user.id, explicitKey);
+          const listed = await listR2Objects({ prefix, maxKeys: 200, config });
+          if (listed?.ok && Array.isArray(listed.keys)) {
+            for (const k of listed.keys) keysToDelete.add(k);
+          }
+        }
+        if (sourceUrl) {
+          const idxKey = buildR2UrlIndexKey(authCtx.user.id, sourceUrl);
+          if (idxKey) keysToDelete.add(idxKey);
+        }
+        const allKeys = Array.from(keysToDelete);
+        let cursor = 0;
+        let deletedCount = 0;
+        const workers = Array.from({ length: Math.min(6, Math.max(1, allKeys.length)) }, async () => {
+          while (cursor < allKeys.length) {
+            const k = allKeys[cursor++];
+            const delRes = await deleteR2Object({ key: k, config }).catch(() => ({ ok: false }));
+            if (delRes?.ok) deletedCount++;
+          }
+        });
+        await Promise.all(workers);
+        return sendJson(res, 200, { ok: true, deletedCount });
       }
 
       // -----------------------------------------------------------------------

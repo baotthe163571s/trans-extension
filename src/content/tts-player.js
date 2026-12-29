@@ -1105,6 +1105,20 @@
       });
     },
 
+    async clearCurrentChapterCache() {
+      this.stop({ resetPosition: true });
+      prefetchCache.clear();
+      cachedAudioCount = 0;
+      const chapKey = getCurrentChapterAudioKey();
+      const store = window.NovelLensTtsAudioStore;
+      let res = { ok: true, localDeleted: 0, r2Deleted: 0 };
+      if (store?.deleteChapter) {
+        res = await store.deleteChapter(chapKey, { url: window.location.href });
+      }
+      emitState();
+      return res;
+    },
+
     setMediaMetadata({ title = '', artist = 'NovelLens AI' } = {}) {
       mediaMeta = {
         title: String(title || '').trim(),

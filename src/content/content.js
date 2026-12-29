@@ -1582,6 +1582,26 @@
         errorText: ''
       });
     },
+    onTtsClearCache: async () => {
+      const player = window.NovelLensTtsPlayer;
+      if (!player?.clearCurrentChapterCache) return;
+      Toolbar.update({ progressText: '🗑 Đang xóa cache giọng đọc chương này...', errorText: '' });
+      try {
+        const res = await player.clearCurrentChapterCache();
+        const total = Number(res?.localDeleted || 0) + Number(res?.r2Deleted || 0);
+        Toolbar.update({
+          progressText:
+            total > 0
+              ? `✓ Đã xóa cache giọng đọc (${res.localDeleted || 0} đoạn máy + ${res.r2Deleted || 0} đoạn R2). Bấm Nghe đọc để tạo lại giọng mới!`
+              : '✓ Đã dọn sạch cache giọng đọc chương này. Bấm Nghe đọc để tạo lại giọng mới!',
+          errorText: ''
+        });
+      } catch (err) {
+        Toolbar.update({
+          errorText: err?.message || 'Không xóa được cache giọng đọc.'
+        });
+      }
+    },
     onTtsDownloadMp3: async () => {
       const player = window.NovelLensTtsPlayer;
       if (!player?.downloadChapterAudio) return;

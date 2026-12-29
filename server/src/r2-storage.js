@@ -225,3 +225,15 @@ export async function getR2Object({ key, config }) {
   const contentType = (resp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
   return { ok: true, buffer: buf, contentType };
 }
+
+export async function deleteR2Object({ key, config }) {
+  const cfg = config?.host ? config : getR2Config(config);
+  if (!cfg.enabled) return { ok: false, error: 'R2 disabled' };
+  const safeKey = String(key || '').replace(/^\/+/, '');
+  const resp = await signedR2Request({
+    method: 'DELETE',
+    path: `/${cfg.bucket}/${safeKey}`,
+    config: cfg
+  });
+  return { ok: resp.ok || resp.status === 204 || resp.status === 404, httpStatus: resp.status };
+}

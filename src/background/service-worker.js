@@ -3559,6 +3559,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return { ok: true, data: { url: targetUrl } };
       }
 
+      case ACTIONS.R2_AUDIO_CHAPTER_DELETE: {
+        const settings = await getSettings();
+        const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');
+        const token = await getAuthTokenForOrigin(apiBase);
+        if (!token) return { ok: true, data: { deletedCount: 0, skipped: 'guest' } };
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          const resp = await fetch(`${apiBase}/api/audio/chapter-cache`, {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+              sourceUrl: payload.sourceUrl || '',
+              chapterKey: payload.chapterKey || ''
+            }),
+            signal: ctrl.signal
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) return { ok: false, error: data?.error || `HTTP ${resp.status}` };
+          return { ok: true, data };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Không xóa được cache R2.' };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       case ACTIONS.FAST_VIDEO_RENDER: {
         const settings = await getSettings();
         const apiBase = String(settings.dbApiUrl || DEFAULT_CLOUD_DB_API_URL).replace(/\/+$/, '');

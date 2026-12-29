@@ -816,7 +816,14 @@
       exportVidBtn.title = 'Xuất video Audiobook (.webm) kèm chữ focus theo từng đoạn âm thanh (0 lưu DB)';
       exportVidBtn.addEventListener('click', () => callbacks.onTtsExportVideo?.());
 
-      exportRow.append(dlMp3Btn, exportVidBtn);
+      const clearCacheBtn = document.createElement('button');
+      clearCacheBtn.className = 'nl-btn';
+      clearCacheBtn.style.cssText = 'flex:0 0 auto;font-size:11px;padding:5px 8px;white-space:nowrap;';
+      clearCacheBtn.textContent = '🗑 Xóa cache';
+      clearCacheBtn.title = 'Xóa cache giọng đọc cũ của chương này (Local + R2) để tạo lại giọng mới';
+      clearCacheBtn.addEventListener('click', () => callbacks.onTtsClearCache?.());
+
+      exportRow.append(dlMp3Btn, exportVidBtn, clearCacheBtn);
       ttsBox.append(ctrlRow, optRow, roleRow, voiceVolRow, bgmRow, handsFreeRow, exportRow);
 
       const sleepLabel = state.tts?.sleepTimer?.label || '';

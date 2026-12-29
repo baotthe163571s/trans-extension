@@ -221,11 +221,73 @@
     return { ok: true, count: buffers.length, bytes: blob.size, ext };
   }
 
+  async function deleteChapter(chapterKey, { url = window.location.href } = {}) {
+    const cleanUrl = String(url || '').split('#')[0];
+    let localDeleted = 0;
+    try {
+      const db = await openDb();
+      const keysToPurge = new Set();
+      if (chapterKey) keysToPurge.add(chapterKey);
+      // Also find any cached chapter keys for the same URL (e.g. previous voice/roleMode)
+      if (cleanUrl) {
+        const allChapters = await new Promise((resolve) => {
+          const tx = db.transaction(STORE_CHAPTERS, 'readonly');
+          const req = tx.objectStore(STORE_CHAPTERS).getAll();
+          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+          req.onerror = () => resolve([]);
+        });
+        for (const ch of allChapters) {
+          if (ch?.chapterKey && ch.chapterKey.includes(`::${cleanUrl}::`)) {
+            keysToPurge.add(ch.chapterKey);
+          }
+        }
+      }
+
+      if (keysToPurge.size > 0) {
+        localDeleted = await new Promise((resolve) => {
+          let count = 0;
+          const tx = db.transaction([STORE_CHAPTERS, STORE_CHUNKS], 'readwrite');
+          const chapStore = tx.objectStore(STORE_CHAPTERS);
+          const chunkStore = tx.objectStore(STORE_CHUNKS);
+          const idx = chunkStore.index('by_chapter');
+          for (const key of keysToPurge) {
+            r2MissChapters.add(key);
+            chapStore.delete(key);
+            const curReq = idx.openCursor(IDBKeyRange.only(key));
+            curReq.onsuccess = () => {
+              const cursor = curReq.result;
+              if (cursor) {
+                cursor.delete();
+                count++;
+                cursor.continue();
+              }
+            };
+          }
+          tx.oncomplete = () => resolve(count);
+          tx.onerror = () => resolve(count);
+        });
+      }
+    } catch {
+      // ignore IndexedDB errors
+    }
+
+    let r2Deleted = 0;
+    if (chapterKey || cleanUrl) {
+      const r2Res = await sendBgAsync('R2_AUDIO_CHAPTER_DELETE', {
+        chapterKey: chapterKey || '',
+        sourceUrl: cleanUrl || ''
+      });
+      r2Deleted = Number(r2Res?.deletedCount || 0);
+    }
+    return { ok: true, localDeleted, r2Deleted };
+  }
+
   window.NovelLensTtsAudioStore = {
     buildChapterKey,
     getChunk,
     putChunk,
     getChapterChunks,
+    deleteChapter,
     downloadChapterAudio
   };
 })();
