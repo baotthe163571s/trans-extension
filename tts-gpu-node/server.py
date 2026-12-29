@@ -41,6 +41,42 @@ DEFAULT_VOICE = os.getenv("VIENEU_DEFAULT_VOICE", "Bình").strip() or "Bình"
 BACKBONE_REPO = os.getenv("VIENEU_BACKBONE_REPO", "").strip()
 DEVICE_PREF = os.getenv("VIENEU_DEVICE", "auto").strip().lower()
 FFMPEG_BIN = shutil.which("ffmpeg")
+VIDEO_FPS = max(1, min(15, int(os.getenv("VIENEU_VIDEO_FPS", "2"))))
+VIDEO_FONT = os.getenv("VIENEU_VIDEO_FONT", "").strip() or ("Segoe UI" if os.name == "nt" else "DejaVu Serif")
+_NVENC_AVAILABLE: Optional[bool] = None
+
+
+def _has_nvenc() -> bool:
+    global _NVENC_AVAILABLE
+    if _NVENC_AVAILABLE is not None:
+        return _NVENC_AVAILABLE
+    if not FFMPEG_BIN or not torch.cuda.is_available():
+        _NVENC_AVAILABLE = False
+        return False
+    try:
+        proc = subprocess.run(
+            [
+                FFMPEG_BIN,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=2:d=0.5",
+                "-c:v",
+                "h264_nvenc",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            timeout=10,
+        )
+        _NVENC_AVAILABLE = proc.returncode == 0
+    except Exception:
+        _NVENC_AVAILABLE = False
+    return _NVENC_AVAILABLE
 
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -272,6 +308,8 @@ async def health() -> JSONResponse:
             "gpu": gpu_info,
             "concurrency": {"max": MAX_CONCURRENCY, "active": active_jobs, "queued": queued_jobs},
             "ffmpeg": bool(FFMPEG_BIN),
+            "video_fps": VIDEO_FPS,
+            "video_font": VIDEO_FONT,
             "voices_count": len(available_voices),
         }
     )
@@ -461,9 +499,9 @@ def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         # Surrounding book lines: crisp dark ink #18181B, comfortable 24pt book size
-        "Style: Context,Segoe UI,24,&H001B1818,&H001B1818,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,4,230,230,0,1",
+        f"Style: Context,{VIDEO_FONT},24,&H001B1818,&H001B1818,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,4,230,230,0,1",
         # Active focused sentence: crisp dark ink #18181B inside soft warm-amber highlight #FDE4B8 (BGR: B8E4FD)
-        "Style: Active,Segoe UI,24,&H001B1818,&H001B1818,&H00B8E4FD,&H00B8E4FD,0,0,0,0,100,100,0,0,3,6,0,4,230,230,0,1",
+        f"Style: Active,{VIDEO_FONT},24,&H001B1818,&H001B1818,&H00B8E4FD,&H00B8E4FD,0,0,0,0,100,100,0,0,3,6,0,4,230,230,0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -501,7 +539,50 @@ def _build_focus_ass(title: str, sentences: list[str], total_sec: float) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _render_video_sync(req: VideoRenderRequest) -> tuple[bytes, float]:
+def _build_ffmpeg_video_cmd(
+    audio_filename: str,
+    out_filename: str,
+    out_dur: float,
+    rate: float,
+    use_nvenc: bool,
+) -> list[str]:
+    gop = str(max(2, VIDEO_FPS * 5))
+    v_codec = (
+        ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "22", "-g", gop]
+        if use_nvenc
+        else ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "20", "-g", gop]
+    )
+    return [
+        FFMPEG_BIN,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c=#FFFFFF:s=1920x1080:r={VIDEO_FPS}:d={out_dur + 0.25:.2f}",
+        "-i",
+        audio_filename,
+        "-vf",
+        "ass=subs.ass",
+        "-af",
+        f"atempo={rate:.2f}",
+        *v_codec,
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        "-shortest",
+        out_filename,
+    ]
+
+
+def _render_video_sync(req: VideoRenderRequest) -> tuple[bytes, float, str]:
     if not FFMPEG_BIN:
         raise RuntimeError("FFmpeg is not installed on this worker node.")
     audio_bytes = base64.b64decode(req.audio_base64)
@@ -527,46 +608,19 @@ def _render_video_sync(req: VideoRenderRequest) -> tuple[bytes, float]:
         ass_content = _build_focus_ass(req.title, sentences, out_dur)
         ass_path.write_text(ass_content, encoding="utf-8-sig")
 
+        use_nvenc = _has_nvenc()
+        encoder_used = "h264_nvenc" if use_nvenc else "libx264"
         # Run ffmpeg with cwd=tmp so relative "ass=subs.ass" avoids Windows drive-letter colon escaping issues!
-        cmd = [
-            FFMPEG_BIN,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            f"color=c=#FFFFFF:s=1920x1080:r=15:d={out_dur + 0.25:.2f}",
-            "-i",
-            audio_path.name,
-            "-vf",
-            "ass=subs.ass",
-            "-af",
-            f"atempo={rate:.2f}",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "stillimage",
-            "-crf",
-            "18",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-movflags",
-            "+faststart",
-            "-shortest",
-            out_path.name,
-        ]
+        cmd = _build_ffmpeg_video_cmd(audio_path.name, out_path.name, out_dur, rate, use_nvenc)
         proc = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=120)
+        if (proc.returncode != 0 or not out_path.is_file()) and use_nvenc:
+            # Seamless fallback to CPU libx264 if NVENC fails at runtime
+            encoder_used = "libx264"
+            cmd = _build_ffmpeg_video_cmd(audio_path.name, out_path.name, out_dur, rate, False)
+            proc = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=120)
         if proc.returncode != 0 or not out_path.is_file():
             raise RuntimeError(f"FFmpeg failed: {(proc.stderr or '')[:300]}")
-        return out_path.read_bytes(), out_dur
+        return out_path.read_bytes(), out_dur, encoder_used
 
 
 @app.post("/v1/video/render")
@@ -585,13 +639,15 @@ async def render_video(
     try:
         t0 = time.time()
         loop = asyncio.get_running_loop()
-        mp4_bytes, out_dur = await loop.run_in_executor(None, _render_video_sync, req)
+        mp4_bytes, out_dur, encoder_used = await loop.run_in_executor(None, _render_video_sync, req)
         render_ms = int((time.time() - t0) * 1000)
         return Response(
             content=mp4_bytes,
             media_type="video/mp4",
             headers={
                 "X-Video-Engine": "ffmpeg-fast",
+                "X-Video-Encoder": encoder_used,
+                "X-Video-Fps": str(VIDEO_FPS),
                 "X-Video-Duration": str(round(out_dur)),
                 "X-Video-Render-Ms": str(render_ms),
             },

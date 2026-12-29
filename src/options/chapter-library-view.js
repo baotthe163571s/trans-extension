@@ -229,7 +229,8 @@ export function createChapterLibraryView(ctx) {
             playbackRate: 1.15
           });
           if (fastRes?.videoDataUrl) {
-            const blob = await fetch(fastRes.videoDataUrl).then((r) => r.blob());
+            const mp4Bytes = dataUrlToBytes(fastRes.videoDataUrl);
+            const blob = new Blob([mp4Bytes], { type: 'video/mp4' });
             const blobUrl = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = blobUrl;
@@ -249,8 +250,11 @@ export function createChapterLibraryView(ctx) {
             }
             return;
           }
-        } catch {
-          // FFmpeg worker offline or chapter not on R2 yet -> fall through cleanly
+        } catch (fastErr) {
+          // Chapter not on R2 yet or FFmpeg worker busy -> fall through cleanly
+          if (msgEl && audioInfo?.hasAudio) {
+            ctx.setMsg(msgEl, `⚠️ FFmpeg server chưa phản hồi (${fastErr?.message || 'lỗi'}), đang thử phương án dự phòng...`);
+          }
         }
       }
 
@@ -295,7 +299,8 @@ export function createChapterLibraryView(ctx) {
           playbackRate: 1.15
         });
         if (fastRes?.videoDataUrl) {
-          const blob = await fetch(fastRes.videoDataUrl).then((r) => r.blob());
+          const mp4Bytes = dataUrlToBytes(fastRes.videoDataUrl);
+          const blob = new Blob([mp4Bytes], { type: 'video/mp4' });
           const blobUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = blobUrl;
@@ -315,8 +320,10 @@ export function createChapterLibraryView(ctx) {
           }
           return;
         }
-      } catch {
-        // Fallback to browser MediaRecorder below
+      } catch (fastErr) {
+        if (msgEl) {
+          ctx.setMsg(msgEl, `⚠️ FFmpeg server bận (${fastErr?.message || 'lỗi'}), chuyển sang xuất trực tiếp trên trình duyệt...`);
+        }
       }
 
       const res = await exporter.exportVideoFromAudioDataUrl({
@@ -511,7 +518,7 @@ export function createChapterLibraryView(ctx) {
           videoBtn.type = 'button';
           videoBtn.className = 'btn btn-ghost btn-sm';
           videoBtn.textContent = '🎬 Video';
-          videoBtn.title = 'Xuất video Audiobook chạy chữ kiểu Spotify (.webm) cho chương này';
+          videoBtn.title = 'Xuất video Audiobook trang sách nét 1080p (.mp4 siêu tốc)';
           videoBtn.addEventListener('click', () => {
             const info = ch.source_url ? audioStatusMap.get(ch.source_url) : null;
             exportChapterVideoFromR2(ch, info, videoBtn, $('libraryMsg'));

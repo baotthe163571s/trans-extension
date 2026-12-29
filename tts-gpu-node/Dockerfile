@@ -5,13 +5,17 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/root/.cache/huggingface
 
-# System deps required by VieNeu-TTS (eSpeak NG phonemizer + libsndfile + ffmpeg for MP3 compression)
+# System deps required by VieNeu-TTS (eSpeak NG phonemizer + libsndfile + ffmpeg + crisp Vietnamese fonts for video rendering)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     espeak-ng \
     libespeak-ng1 \
     libsndfile1 \
     ffmpeg \
+    fontconfig \
+    fonts-dejavu-core \
+    fonts-liberation \
     curl \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

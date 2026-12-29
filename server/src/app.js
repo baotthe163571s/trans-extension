@@ -598,7 +598,7 @@ export function createAppServer(repo, rawConfig = {}) {
           }
           const buffers = new Array(info.keys.length);
           let cursor = 0;
-          const workers = Array.from({ length: Math.min(3, info.keys.length) }, async () => {
+          const workers = Array.from({ length: Math.min(6, info.keys.length) }, async () => {
             while (cursor < info.keys.length) {
               const i = cursor++;
               const obj = await getR2Object({ key: info.keys[i], config });
@@ -651,6 +651,7 @@ export function createAppServer(repo, rawConfig = {}) {
             'Content-Type': 'video/mp4',
             'Content-Length': String(mp4Buf.length),
             'X-Video-Engine': workerResp.headers.get('x-video-engine') || 'ffmpeg-fast',
+            'X-Video-Encoder': workerResp.headers.get('x-video-encoder') || 'libx264',
             'X-Video-Duration': workerResp.headers.get('x-video-duration') || '0',
             'X-Video-Render-Ms': workerResp.headers.get('x-video-render-ms') || '0'
           });
