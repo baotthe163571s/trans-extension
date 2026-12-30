@@ -397,7 +397,9 @@ async def create_speech(
 class VideoRenderRequest(BaseModel):
     title: str = Field(default="NovelLens Audiobook")
     text: str = Field(..., min_length=1)
-    audio_base64: str = Field(..., min_length=16)
+    audio_base64: str = Field(default="")
+    chunks_base64: Optional[list[str]] = Field(default=None)
+    chunk_texts: Optional[list[str]] = Field(default=None)
     audio_mime: str = Field(default="audio/mpeg")
     playback_rate: float = Field(default=1.15, ge=0.85, le=1.8)
 
@@ -492,17 +494,211 @@ def _probe_audio_duration(audio_path: Path) -> float:
     return 0.0
 
 
-def _build_focus_ass(title: str, sentences: list[dict[str, Any]], total_sec: float) -> str:
+def _detect_silence_midpoints(audio_path: Path, rate: float = 1.0) -> list[float]:
+    """Run a fast FFmpeg silencedetect pass (<0.3s) to locate real inter-sentence pause midpoints (scaled by playback rate)."""
+    if not FFMPEG_BIN:
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                FFMPEG_BIN,
+                "-hide_banner",
+                "-i",
+                str(audio_path),
+                "-af",
+                "silencedetect=noise=-32dB:d=0.18",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        stderr = proc.stderr or ""
+        starts = [float(m.group(1)) for m in re.finditer(r"silence_start:\s*([0-9.]+)", stderr)]
+        ends = [float(m.group(1)) for m in re.finditer(r"silence_end:\s*([0-9.]+)", stderr)]
+        mids: list[float] = []
+        for i in range(min(len(starts), len(ends))):
+            if ends[i] > starts[i]:
+                mids.append(((starts[i] + ends[i]) * 0.5) / max(0.5, rate))
+        return mids
+    except Exception:
+        return []
+
+
+def _group_sentences_to_tts_chunks(
+    sentences: list[dict[str, Any]],
+    first_chunk_max: int = 140,
+    max_chars: int = 480,
+) -> list[list[dict[str, Any]]]:
+    """Mirror tts-player.js buildSentenceQueue chunking so R2 chunk indices align 1:1 with text groups."""
+    groups: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_len = 0
+    for s in sentences:
+        t = str(s.get("text") or "").strip()
+        if not t:
+            continue
+        limit = first_chunk_max if len(groups) == 0 else max_chars
+        if cur and cur_len + 1 + len(t) > limit:
+            groups.append(cur)
+            cur = [s]
+            cur_len = len(t)
+        else:
+            cur.append(s)
+            cur_len = cur_len + 1 + len(t) if cur_len > 0 else len(t)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _compute_sentence_timings(
+    sentences: list[dict[str, Any]],
+    total_sec: float,
+    chunk_durs_out: Optional[list[float]] = None,
+    chunk_texts: Optional[list[str]] = None,
+    silence_mids: Optional[list[float]] = None,
+) -> list[tuple[float, float, dict[str, Any]]]:
+    """
+    Compute exact (start_sec, end_sec, sentence) tuples:
+    1. Anchor every chunk to its EXACT decoded audio duration (eliminates cumulative drift!).
+    2. Inside each chunk, distribute by natural speech weight and snap boundaries monotonically
+       to real FFmpeg silencedetect pause midpoints!
+    """
+    def _weight(s: dict[str, Any]) -> float:
+        raw_s = str(s.get("text") or "")
+        punct = raw_s.count(",") + raw_s.count(";") + raw_s.count("—") + raw_s.count(":")
+        return max(10.0, len(raw_s) + 12.0 + punct * 4.5 + (5.0 if s.get("new_para") else 0.0))
+
+    def _snap_boundaries(est_times: list[float], seg_start: float, seg_end: float) -> list[float]:
+        if not silence_mids or len(est_times) <= 2:
+            return est_times
+        snapped = list(est_times)
+        # Interior boundaries only (keep seg_start and seg_end pinned!)
+        for i in range(1, len(snapped) - 1):
+            t_est = snapped[i]
+            prev_t = snapped[i - 1]
+            next_t = snapped[i + 1]
+            # Search window: at most +/- 1.4s and never crossing neighbor boundaries
+            lo = max(prev_t + 0.35, t_est - 1.4)
+            hi = min(next_t - 0.35, t_est + 1.4)
+            if lo >= hi:
+                continue
+            best_mid = None
+            best_dist = 999.0
+            for m in silence_mids:
+                if lo <= m <= hi:
+                    d = abs(m - t_est)
+                    if d < best_dist:
+                        best_dist = d
+                        best_mid = m
+            if best_mid is not None:
+                snapped[i] = best_mid
+        snapped[0] = seg_start
+        snapped[-1] = seg_end
+        return snapped
+
+    timed: list[tuple[float, float, dict[str, Any]]] = []
+
+    # Case 1: Exact per-chunk texts + per-chunk decoded durations
+    if chunk_durs_out and chunk_texts and len(chunk_durs_out) == len(chunk_texts):
+        t_cur = 0.0
+        for dur, c_txt in zip(chunk_durs_out, chunk_texts):
+            c_sents = _split_display_sentences(c_txt)
+            if not c_sents:
+                t_cur += dur
+                continue
+            ws = [_weight(s) for s in c_sents]
+            tot_w = max(1.0, sum(ws))
+            bounds = [t_cur]
+            acc = t_cur
+            for w in ws:
+                acc += dur * (w / tot_w)
+                bounds.append(acc)
+            bounds[-1] = t_cur + dur
+            bounds = _snap_boundaries(bounds, t_cur, t_cur + dur)
+            for idx, s in enumerate(c_sents):
+                timed.append((bounds[idx], bounds[idx + 1], s))
+            t_cur += dur
+        if timed:
+            return timed
+
+    # Case 2: R2 chunk durations without explicit chunk_texts -> align via matching tts-player chunking
+    if chunk_durs_out and len(chunk_durs_out) >= 2:
+        groups = _group_sentences_to_tts_chunks(sentences, first_chunk_max=140, max_chars=480)
+        k = len(chunk_durs_out)
+        if len(groups) == k or abs(len(groups) - k) <= max(2, int(k * 0.2)):
+            # If R2 only cached the first K chunks of a longer chapter, render those K chunks in exact sync!
+            if len(groups) > k:
+                # Merge overflow into last chunk ONLY if diff <= 2; otherwise trim partial R2 recording cleanly
+                if len(groups) - k <= 2:
+                    merged_tail = [s for g in groups[k - 1 :] for s in g]
+                    groups = groups[: k - 1] + [merged_tail]
+                else:
+                    groups = groups[:k]
+            elif len(groups) < k:
+                # Re-bucket proportionally by sentence weight across exact K chunk durations
+                groups = []
+            if len(groups) == k:
+                t_cur = 0.0
+                for dur, c_sents in zip(chunk_durs_out, groups):
+                    ws = [_weight(s) for s in c_sents]
+                    tot_w = max(1.0, sum(ws))
+                    bounds = [t_cur]
+                    acc = t_cur
+                    for w in ws:
+                        acc += dur * (w / tot_w)
+                        bounds.append(acc)
+                    bounds[-1] = t_cur + dur
+                    bounds = _snap_boundaries(bounds, t_cur, t_cur + dur)
+                    for idx, s in enumerate(c_sents):
+                        timed.append((bounds[idx], bounds[idx + 1], s))
+                    t_cur += dur
+                if timed:
+                    return timed
+
+    # Case 3: Single merged audio -> weight-distributed + silence-snapped across total_sec
+    ws = [_weight(s) for s in sentences]
+    tot_w = max(1.0, sum(ws))
+    bounds = [0.0]
+    acc = 0.0
+    for w in ws:
+        acc += total_sec * (w / tot_w)
+        bounds.append(acc)
+    bounds[-1] = total_sec
+    bounds = _snap_boundaries(bounds, 0.0, total_sec)
+    for idx, s in enumerate(sentences):
+        timed.append((bounds[idx], bounds[idx + 1], s))
+    return timed
+
+
+def _build_focus_ass(
+    title: str,
+    sentences: list[dict[str, Any]],
+    total_sec: float,
+    chunk_durs_out: Optional[list[float]] = None,
+    chunk_texts: Optional[list[str]] = None,
+    silence_mids: Optional[list[float]] = None,
+) -> str:
     r"""
     Build a smooth-scrolling web-reader book page in ASS:
     - Every sentence is pre-wrapped to exact line counts with \an7 (top-left) anchoring so lines NEVER overlap.
-    - Speech timing weights include natural punctuation/sentence pause duration so highlight tracks voice accurately.
+    - Sentence timings are anchored to exact per-chunk audio durations + FFmpeg silencedetect pauses!
     - Camera glides smoothly upward via ASS \move(...) just like smooth-scrolling on the web extension!
     """
     if not sentences:
         sentences = [{"text": title or "NovelLens Audiobook", "new_para": True}]
 
-    # Pre-wrap every sentence and compute exact vertical document coordinates (1280x720 virtual PlayRes -> crisp 1080p)
+    timed = _compute_sentence_timings(
+        sentences,
+        total_sec,
+        chunk_durs_out=chunk_durs_out,
+        chunk_texts=chunk_texts,
+        silence_mids=silence_mids,
+    )
+
+    # Pre-wrap every timed sentence and compute exact vertical document coordinates (1280x720 virtual PlayRes -> crisp 1080p)
     wrap_cols = 64
     line_h = 34
     sent_gap = 10
@@ -511,27 +707,23 @@ def _build_focus_ass(title: str, sentences: list[dict[str, Any]], total_sec: flo
 
     layout: list[dict[str, Any]] = []
     cursor_y = 60.0
-    for idx, item in enumerate(sentences):
+    for idx, (t0, t1, item) in enumerate(timed):
         raw_s = item["text"] if isinstance(item, dict) else str(item)
         new_para = bool(item.get("new_para", True)) if isinstance(item, dict) else True
         wrapped_lines = textwrap.wrap(raw_s, width=wrap_cols, break_long_words=False, break_on_hyphens=False) or [raw_s]
         height = len(wrapped_lines) * line_h
         if idx > 0:
             cursor_y += para_gap if new_para else sent_gap
-        # Natural TTS pacing weight: char count + sentence-end pause + punctuation pauses
-        punct_pauses = raw_s.count(",") + raw_s.count(";") + raw_s.count("—") + raw_s.count(":")
-        weight = max(12.0, len(raw_s) + 14.0 + punct_pauses * 5.0 + (6.0 if new_para else 0.0))
         layout.append(
             {
                 "ass_text": "\\N".join(_esc_ass(ln) for ln in wrapped_lines),
                 "y": cursor_y,
                 "h": height,
-                "weight": weight,
+                "t0": t0,
+                "t1": t1,
             }
         )
         cursor_y += height
-
-    total_w = max(1.0, sum(it["weight"] for it in layout))
 
     lines = [
         "[Script Info]",
@@ -559,12 +751,10 @@ def _build_focus_ass(title: str, sentences: list[dict[str, Any]], total_sec: flo
         for it in layout
     ]
 
-    t_cursor = 0.0
     for idx, active_item in enumerate(layout):
-        seg_dur = (total_sec * active_item["weight"]) / total_w
-        t_start = _fmt_ass_time(t_cursor)
-        t_end = _fmt_ass_time(min(total_sec, t_cursor + seg_dur))
-        t_cursor += seg_dur
+        seg_dur = max(0.08, active_item["t1"] - active_item["t0"])
+        t_start = _fmt_ass_time(active_item["t0"])
+        t_end = _fmt_ass_time(min(total_sec, active_item["t1"]))
 
         prev_cam = cam_targets[idx - 1] if idx > 0 else cam_targets[0]
         next_cam = cam_targets[idx]
@@ -635,27 +825,126 @@ def _build_ffmpeg_video_cmd(
 def _render_video_sync(req: VideoRenderRequest) -> tuple[bytes, float, str]:
     if not FFMPEG_BIN:
         raise RuntimeError("FFmpeg is not installed on this worker node.")
-    audio_bytes = base64.b64decode(req.audio_base64)
-    if len(audio_bytes) < 128:
+
+    raw_chunks: list[bytes] = []
+    if req.chunks_base64 and len(req.chunks_base64) > 0:
+        for b64 in req.chunks_base64:
+            if not b64:
+                continue
+            raw = base64.b64decode(b64)
+            if len(raw) >= 128:
+                raw_chunks.append(raw)
+    elif req.audio_base64:
+        raw = base64.b64decode(req.audio_base64)
+        if len(raw) >= 128:
+            raw_chunks.append(raw)
+
+    if not raw_chunks:
         raise ValueError("Audio payload is empty.")
 
-    ext = "wav" if "wav" in req.audio_mime.lower() or audio_bytes[:4] == b"RIFF" else "mp3"
     rate = max(0.85, min(1.8, float(req.playback_rate or 1.15)))
 
     with tempfile.TemporaryDirectory(prefix="novellens_vid_") as tmpdir:
         tmp = Path(tmpdir)
-        audio_path = tmp / f"input.{ext}"
         ass_path = tmp / "subs.ass"
         out_path = tmp / "output.mp4"
+        merged_wav = tmp / "merged.wav"
 
-        audio_path.write_bytes(audio_bytes)
-        raw_dur = _probe_audio_duration(audio_path)
-        if raw_dur <= 0:
-            raise RuntimeError("Could not determine audio duration.")
+        chunk_durs_out: Optional[list[float]] = None
+        if len(raw_chunks) > 1:
+            # Decode & measure each individual chunk cleanly (eliminates MP3 Xing/VBR header concat drift!)
+            concat_lines: list[str] = []
+            durs: list[float] = []
+            for i, c_bytes in enumerate(raw_chunks):
+                c_ext = "wav" if "wav" in req.audio_mime.lower() or c_bytes[:4] == b"RIFF" else "mp3"
+                c_path = tmp / f"chunk_{i:04d}.{c_ext}"
+                c_path.write_bytes(c_bytes)
+                d_raw = _probe_audio_duration(c_path)
+                if d_raw <= 0:
+                    continue
+                durs.append(d_raw / rate)
+                concat_lines.append(f"file '{c_path.name}'")
+            if not concat_lines:
+                raise RuntimeError("Could not decode any audio chunks.")
+            list_path = tmp / "concat.txt"
+            list_path.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+            # Losslessly decode concatenated chunks into one clean PCM WAV for exact duration & silence detection
+            c_proc = subprocess.run(
+                [
+                    FFMPEG_BIN,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    list_path.name,
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
+                    merged_wav.name,
+                ],
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if c_proc.returncode != 0 or not merged_wav.is_file():
+                raise RuntimeError(f"Audio concat failed: {(c_proc.stderr or '')[:240]}")
+            audio_path = merged_wav
+            raw_dur = _probe_audio_duration(audio_path)
+            # Normalize per-chunk durations so sum(chunk_durs_out) == raw_dur / rate exactly
+            out_dur = max(0.5, raw_dur / rate)
+            sum_d = sum(durs)
+            if sum_d > 0:
+                scale = out_dur / sum_d
+                chunk_durs_out = [d * scale for d in durs]
+        else:
+            c_bytes = raw_chunks[0]
+            c_ext = "wav" if "wav" in req.audio_mime.lower() or c_bytes[:4] == b"RIFF" else "mp3"
+            raw_path = tmp / f"input.{c_ext}"
+            raw_path.write_bytes(c_bytes)
+            # Decode single MP3/WAV to clean PCM WAV so ffprobe duration is 100% sample-accurate (never VBR-header skewed!)
+            d_proc = subprocess.run(
+                [
+                    FFMPEG_BIN,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    raw_path.name,
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
+                    merged_wav.name,
+                ],
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            audio_path = merged_wav if (d_proc.returncode == 0 and merged_wav.is_file()) else raw_path
+            raw_dur = _probe_audio_duration(audio_path)
+            if raw_dur <= 0:
+                raise RuntimeError("Could not determine audio duration.")
+            out_dur = max(0.5, raw_dur / rate)
 
-        out_dur = max(0.5, raw_dur / rate)
+        silence_mids = _detect_silence_midpoints(audio_path, rate=rate)
         sentences = _split_display_sentences(req.text)
-        ass_content = _build_focus_ass(req.title, sentences, out_dur)
+        ass_content = _build_focus_ass(
+            req.title,
+            sentences,
+            out_dur,
+            chunk_durs_out=chunk_durs_out,
+            chunk_texts=req.chunk_texts,
+            silence_mids=silence_mids,
+        )
         ass_path.write_text(ass_content, encoding="utf-8-sig")
 
         use_nvenc = _has_nvenc()

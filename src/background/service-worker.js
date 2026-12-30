@@ -3609,6 +3609,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               sourceUrl: payload.sourceUrl || '',
               chapterKey: payload.chapterKey || '',
               audioDataUrl: payload.audioDataUrl || '',
+              chunksBase64: Array.isArray(payload.chunksBase64) ? payload.chunksBase64 : undefined,
+              chunkTexts: Array.isArray(payload.chunkTexts) ? payload.chunkTexts : undefined,
+              audioMime: payload.audioMime || undefined,
               playbackRate: payload.playbackRate || 1.15
             }),
             signal: ctrl.signal

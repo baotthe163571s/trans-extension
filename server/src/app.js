@@ -628,10 +628,14 @@ export function createAppServer(repo, rawConfig = {}) {
         }
 
         let audioBase64 = '';
+        let chunksBase64 = Array.isArray(body?.chunksBase64) ? body.chunksBase64.filter(Boolean) : null;
+        const chunkTexts = Array.isArray(body?.chunkTexts) ? body.chunkTexts.map((t) => String(t || '')) : null;
         let audioMime = 'audio/mpeg';
         const rawDataUrl = String(body?.audioDataUrl || '');
         const dataMatch = rawDataUrl.match(/^data:(audio\/[a-z0-9.+-]+);base64,(.+)$/i);
-        if (dataMatch) {
+        if (chunksBase64 && chunksBase64.length > 0) {
+          audioMime = String(body?.audioMime || 'audio/mpeg');
+        } else if (dataMatch) {
           audioMime = dataMatch[1];
           audioBase64 = dataMatch[2];
         } else {
@@ -658,11 +662,11 @@ export function createAppServer(repo, rawConfig = {}) {
           if (!valid.length) {
             return sendJson(res, 502, { ok: false, error: 'Không tải được audio từ R2.' });
           }
-          const merged = Buffer.concat(valid);
-          if (merged.length >= 12 && merged.subarray(0, 4).toString('ascii') === 'RIFF') {
+          if (valid[0].length >= 12 && valid[0].subarray(0, 4).toString('ascii') === 'RIFF') {
             audioMime = 'audio/wav';
           }
-          audioBase64 = merged.toString('base64');
+          // Preserve exact per-chunk boundaries so FFmpeg can concat losslessly & anchor subtitle sync!
+          chunksBase64 = valid.map((b) => b.toString('base64'));
         }
 
         const vCtrl = new AbortController();
@@ -680,6 +684,8 @@ export function createAppServer(repo, rawConfig = {}) {
               title,
               text,
               audio_base64: audioBase64,
+              chunks_base64: chunksBase64,
+              chunk_texts: chunkTexts,
               audio_mime: audioMime,
               playback_rate: playbackRate
             }),

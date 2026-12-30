@@ -133,6 +133,7 @@ export function createChapterLibraryView(ctx) {
     const chapterKey = userId && cleanUrl ? `user_${userId}::${cleanUrl}::${voice}` : '';
 
     const byteArrays = [];
+    const chunksBase64 = [];
     let totalBytes = 0;
     let mime = 'audio/mpeg';
 
@@ -157,6 +158,8 @@ export function createChapterLibraryView(ctx) {
         const m = String(res.audioDataUrl).match(/^data:(audio\/[^;]+);/i);
         if (m) mime = m[1];
       }
+      const comma = String(res.audioDataUrl).indexOf(',');
+      if (comma >= 0) chunksBase64.push(String(res.audioDataUrl).slice(comma + 1));
       const bytes = dataUrlToBytes(res.audioDataUrl);
       if (bytes.byteLength > 0) {
         byteArrays.push(bytes);
@@ -178,7 +181,13 @@ export function createChapterLibraryView(ctx) {
     for (let i = 0; i < merged.length; i += step) {
       binary += String.fromCharCode(...merged.subarray(i, i + step));
     }
-    return { audioDataUrl: `data:${mime};base64,${btoa(binary)}`, chunkCount: chunks.length };
+    return {
+      audioDataUrl: `data:${mime};base64,${btoa(binary)}`,
+      chunksBase64,
+      chunkTexts: chunks,
+      audioMime: mime,
+      chunkCount: chunks.length
+    };
   }
 
   async function exportChapterVideoFromR2(chapterSummary, audioInfo, btnEl, msgEl) {
@@ -271,6 +280,9 @@ export function createChapterLibraryView(ctx) {
         }
       }
 
+      let synthChunksBase64 = null;
+      let synthChunkTexts = null;
+      let synthAudioMime = 'audio/mpeg';
       if (!audioDataUrl) {
         // On-demand GPU synthesis requires RTX 3050: verify no other tab is actively reading so we never choke live playback!
         try {
@@ -283,19 +295,25 @@ export function createChapterLibraryView(ctx) {
         try {
           const synth = await synthesizeChapterAudioOnDemand(fullChap, cleanText, btnEl, msgEl);
           audioDataUrl = synth.audioDataUrl;
+          synthChunksBase64 = synth.chunksBase64 || null;
+          synthChunkTexts = synth.chunkTexts || null;
+          synthAudioMime = synth.audioMime || 'audio/mpeg';
         } finally {
           ctx.sendBg(ACTIONS.TTS_LOCK_RELEASE, {}).catch(() => {});
         }
       }
 
-      // 4. Try FFmpeg fast render again with the freshly synthesized audioDataUrl before falling back to browser MediaRecorder!
+      // 4. Try FFmpeg fast render again with the freshly synthesized chunks (exact per-chunk sync!) before falling back to browser MediaRecorder!
       try {
         if (btnEl) btnEl.textContent = '⚡ FFmpeg...';
         if (msgEl) ctx.setMsg(msgEl, `⚡ Đang render siêu tốc bằng FFmpeg (MP4) cho "${title}"...`);
         const fastRes = await ctx.sendBg(ACTIONS.FAST_VIDEO_RENDER, {
           title,
           text: cleanText,
-          audioDataUrl,
+          audioDataUrl: synthChunksBase64 ? '' : audioDataUrl,
+          chunksBase64: synthChunksBase64 || undefined,
+          chunkTexts: synthChunkTexts || undefined,
+          audioMime: synthAudioMime,
           playbackRate: 1.15
         });
         if (fastRes?.videoDataUrl) {
