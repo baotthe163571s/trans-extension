@@ -42,7 +42,8 @@ DEFAULT_VOICE = os.getenv("VIENEU_DEFAULT_VOICE", "Bình").strip() or "Bình"
 BACKBONE_REPO = os.getenv("VIENEU_BACKBONE_REPO", "").strip()
 DEVICE_PREF = os.getenv("VIENEU_DEVICE", "auto").strip().lower()
 FFMPEG_BIN = shutil.which("ffmpeg")
-VIDEO_FPS = max(1, min(30, int(os.getenv("VIENEU_VIDEO_FPS", "12"))))
+VIDEO_FPS = max(1, min(30, int(os.getenv("VIENEU_VIDEO_FPS", "8"))))
+VIDEO_RES = os.getenv("VIENEU_VIDEO_RES", "1280x720").strip() or "1280x720"
 VIDEO_FONT = os.getenv("VIENEU_VIDEO_FONT", "").strip() or ("Segoe UI" if os.name == "nt" else "DejaVu Serif")
 _NVENC_AVAILABLE: Optional[bool] = None
 
@@ -310,6 +311,7 @@ async def health() -> JSONResponse:
             "concurrency": {"max": MAX_CONCURRENCY, "active": active_jobs, "queued": queued_jobs},
             "ffmpeg": bool(FFMPEG_BIN),
             "video_fps": VIDEO_FPS,
+            "video_res": VIDEO_RES,
             "video_font": VIDEO_FONT,
             "voices_count": len(available_voices),
         }
@@ -801,7 +803,7 @@ def _build_ffmpeg_video_cmd(
         "-f",
         "lavfi",
         "-i",
-        f"color=c=#FFFFFF:s=1920x1080:r={VIDEO_FPS}:d={out_dur + 0.25:.2f}",
+        f"color=c=#FFFFFF:s={VIDEO_RES}:r={VIDEO_FPS}:d={out_dur + 0.25:.2f}",
         "-i",
         audio_filename,
         "-vf",

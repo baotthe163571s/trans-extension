@@ -222,8 +222,9 @@ export function createChapterLibraryView(ctx) {
       const title = `${fullChap.story_name} — Chap ${fullChap.chapter}`;
       const filename = buildChapterExportFilename(fullChap, 'webm');
 
-      // 2. Fast Path: try server-side FFmpeg render (~5-10s for a full chapter -> crisp .mp4!)
+      // 2. Fast Path: try server-side FFmpeg render (~10-20s for a full chapter -> crisp .mp4!)
       let audioDataUrl = '';
+      let ffmpegFailReason = '';
       if (audioInfo?.hasAudio || fullChap.source_url) {
         if (btnEl) btnEl.textContent = '⚡ FFmpeg...';
         if (msgEl) {
@@ -260,9 +261,10 @@ export function createChapterLibraryView(ctx) {
             return;
           }
         } catch (fastErr) {
+          ffmpegFailReason = fastErr?.message || 'lỗi';
           // Chapter not on R2 yet or FFmpeg worker busy -> fall through cleanly
           if (msgEl && audioInfo?.hasAudio) {
-            ctx.setMsg(msgEl, `⚠️ FFmpeg server chưa phản hồi (${fastErr?.message || 'lỗi'}), đang thử phương án dự phòng...`);
+            ctx.setMsg(msgEl, `⚠️ FFmpeg server chưa phản hồi (${ffmpegFailReason}), đang thử phương án dự phòng...`);
           }
         }
       }
@@ -339,11 +341,13 @@ export function createChapterLibraryView(ctx) {
           return;
         }
       } catch (fastErr) {
+        ffmpegFailReason = fastErr?.message || ffmpegFailReason || 'lỗi';
         if (msgEl) {
-          ctx.setMsg(msgEl, `⚠️ FFmpeg server bận (${fastErr?.message || 'lỗi'}), chuyển sang xuất trực tiếp trên trình duyệt...`);
+          ctx.setMsg(msgEl, `⚠️ FFmpeg server bận (${ffmpegFailReason}), chuyển sang xuất trực tiếp trên trình duyệt...`);
         }
       }
 
+      const fallbackTag = ffmpegFailReason ? ` [Dự phòng trình duyệt — FFmpeg: ${ffmpegFailReason}]` : '';
       const res = await exporter.exportVideoFromAudioDataUrl({
         audioDataUrl,
         title,
@@ -353,7 +357,7 @@ export function createChapterLibraryView(ctx) {
         onProgress: (pct) => {
           if (btnEl) btnEl.textContent = `🎬 ${pct}%`;
           if (msgEl) {
-            ctx.setMsg(msgEl, `🎬 Đang xuất video "${title}" (${pct}%) — bạn vẫn có thể đọc truyện ở tab khác!`);
+            ctx.setMsg(msgEl, `🎬 Đang xuất video "${title}" (${pct}%)${fallbackTag}`);
           }
         }
       });
