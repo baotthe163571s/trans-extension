@@ -97,6 +97,19 @@ export function normalizeWebsite(rawUrlOrHost) {
  * Extracts a normalized chapter identifier from URL query params, URL path, heading, and page title.
  */
 export function extractChapterFromUrlAndTitle(pageUrl = '', pageTitle = '', domHints = {}) {
+  // 0. Explicit chapter heading from the actual translated chapter container (CRITICAL on Infinite Scroll sites
+  // like webnovel.com where the address bar URL stays on Chapter 210 while the user scrolled down to Chapter 234!)
+  if (domHints?.explicitChapterHeading) {
+    const str = String(domHints.explicitChapterHeading).normalize('NFC');
+    const match =
+      str.match(/(?:chapter|chap\.?|ch\.?|chương|chuong|episode|ep\.?|hồi|tập)\s*#?\s*[-_:]?\s*(\d+(?:[.,]\d+)?)/i) ||
+      str.match(/第\s*(\d+(?:\.\d+)?)\s*(?:章|話|话|回)/) ||
+      str.match(/(\d+(?:\.\d+)?)\s*(?:화|話|话)/);
+    if (match) {
+      return normalizeNumericChapter(match[1]);
+    }
+  }
+
   let parsedUrl = null;
   try {
     if (pageUrl && /^https?:\/\//i.test(pageUrl)) {

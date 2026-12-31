@@ -220,10 +220,11 @@
           cachedState?.settings?.customTtsUrl ||
           cachedState?.settings?.apiKey
       );
+      const chapterUrl = buildChapterScopedUrlForItems(targetItems);
       const res = player.startFromTarget(
         targetItems,
         { element: clickedEl, textHint },
-        { preferLongChunks }
+        { preferLongChunks, chapterUrl }
       );
       if (res?.matched) {
         recordTtsReadItems(targetItems);
@@ -665,18 +666,25 @@
     for (let i = 0; i < Math.min(2, paragraphs.length); i++) {
       const origLine = String(paragraphs[i].original || '').replace(/\s+/g, ' ').trim();
       const transLine = String(paragraphs[i].translated || '').replace(/\s+/g, ' ').trim();
-      if (origLine.length <= 140 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(origLine)) {
+      if (origLine.length <= 160 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(origLine)) {
         itemHeadings.push(origLine);
-      } else if (transLine.length <= 140 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(transLine)) {
+      } else if (transLine.length <= 160 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(transLine)) {
         itemHeadings.push(transLine);
       }
     }
-    const mergedHints = itemHeadings.length > 0
-      ? { ...hints, headings: [...itemHeadings, ...(Array.isArray(hints.headings) ? hints.headings : [])] }
+    const explicitHeading = itemHeadings[0] || '';
+    const mergedHints = explicitHeading
+      ? {
+          ...hints,
+          heading: explicitHeading,
+          explicitChapterHeading: explicitHeading,
+          headings: [...itemHeadings, ...(Array.isArray(hints.headings) ? hints.headings : [])]
+        }
       : hints;
+    const scopedUrl = buildChapterScopedUrlForItems(items, explicitHeading);
 
     sendBackgroundMessage(ACTIONS.DB_SAVE_CHAPTER, {
-      pageUrl: window.location.href,
+      pageUrl: scopedUrl,
       pageTitle: document.title || '',
       readerType: 'novel',
       domHints: mergedHints,
@@ -684,6 +692,36 @@
       sourceLang: state?.settings?.sourceLang || 'auto',
       targetLang: state?.settings?.targetLang || 'vi'
     }).catch(() => {});
+  }
+
+  function buildChapterScopedUrlForItems(items = [], explicitHeading = '') {
+    const baseHref = String(window.location.href || '').split('#')[0];
+    if (!cachedState?.settings?.autoTranslateInfiniteScroll) return baseHref;
+    // Detect chapter number from explicitHeading or first item's heading/DOM wrapper (data-cid)
+    let headingText = String(explicitHeading || '').trim();
+    if (!headingText && Array.isArray(items) && items.length > 0) {
+      const firstText = String(items[0]?.element?.innerText || items[0]?.text || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (firstText.length <= 160 && /^\s*(chapter|chương|chap|episode|ep\.?|第\s*\d+\s*[章话話回])\s*\d+/i.test(firstText)) {
+        headingText = firstText;
+      }
+    }
+    const numMatch =
+      headingText.match(/(?:chapter|chap\.?|ch\.?|chương|chuong|episode|ep\.?)\s*#?\s*[-_:]?\s*(\d+(?:[.,]\d+)?)/i) ||
+      headingText.match(/第\s*(\d+(?:\.\d+)?)\s*(?:章|話|话|回)/);
+    const chapNum = numMatch ? numMatch[1].replace(',', '.') : '';
+    const cidEl = Array.isArray(items) && items[0]?.element?.closest?.('[data-cid], [data-chapter-id]');
+    const cid = cidEl?.getAttribute?.('data-cid') || cidEl?.getAttribute?.('data-chapter-id') || '';
+    if (!chapNum && !cid) return baseHref;
+    try {
+      const u = new URL(baseHref);
+      if (chapNum) u.searchParams.set('nl_ch', chapNum);
+      else if (cid) u.searchParams.set('nl_cid', cid);
+      return u.toString();
+    } catch {
+      return baseHref;
+    }
   }
 
   async function startTranslation({ forceFresh = false, overrideMode = null, onlyUntranslated = false, overrideItems = null } = {}) {
@@ -1505,7 +1543,7 @@
       );
       // Pass null for startIdx so player automatically resumes from the stopped chunk (or 0 if new/finished)
       recordTtsReadItems(items);
-      player.start(items, null, { preferLongChunks });
+      player.start(items, null, { preferLongChunks, chapterUrl: buildChapterScopedUrlForItems(items) });
     },
     onTtsPickStart: () => toggleTtsPickMode(),
     onTtsPrev: () => window.NovelLensTtsPlayer?.prev(),
@@ -2137,7 +2175,7 @@
         progressText: '🔊 Tự động đọc tiếp chương sau (Infinite Scroll)...',
         errorText: ''
       });
-      player.start(itemsToRead, 0, { preferLongChunks });
+      player.start(itemsToRead, 0, { preferLongChunks, chapterUrl: buildChapterScopedUrlForItems(itemsToRead) });
     }, 800);
   }
 
@@ -2203,7 +2241,7 @@
       errorText: ''
     });
     recordTtsReadItems(items);
-    player.start(items, 0, { preferLongChunks });
+    player.start(items, 0, { preferLongChunks, chapterUrl: buildChapterScopedUrlForItems(items) });
   }
 
   function hasPendingTtsAutoContinue() {

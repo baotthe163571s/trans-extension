@@ -1220,8 +1220,8 @@
       emitState();
     },
 
-    start(paragraphItems = [], startIdx = null, { preferLongChunks = false } = {}) {
-      const urlNow = window.location.href;
+    start(paragraphItems = [], startIdx = null, { preferLongChunks = false, chapterUrl = '' } = {}) {
+      const urlNow = chapterUrl || window.location.href;
       queue = buildSentenceQueue(paragraphItems, { maxChars: preferLongChunks ? 480 : 185 });
       prefetchCache.clear();
       if (queue.length === 0) {
@@ -1246,8 +1246,8 @@
       return true;
     },
 
-    startFromTarget(paragraphItems = [], { element = null, textHint = '' } = {}, { preferLongChunks = false } = {}) {
-      const urlNow = window.location.href;
+    startFromTarget(paragraphItems = [], { element = null, textHint = '' } = {}, { preferLongChunks = false, chapterUrl = '' } = {}) {
+      const urlNow = chapterUrl || window.location.href;
       const nextQueue = buildSentenceQueue(paragraphItems, { maxChars: preferLongChunks ? 480 : 185 });
       if (nextQueue.length === 0) {
         return { ok: false, matched: false };

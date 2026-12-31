@@ -677,7 +677,7 @@ export function createAppServer(repo, rawConfig = {}) {
             headers['X-Internal-Secret'] = vieneuCfg.secret;
           }
           const workerBaseUrl = String(vieneuCfg.baseUrl || '').replace(/\/v1\/audio\/speech$/i, '').replace(/\/+$/, '');
-          const workerResp = await fetch(`${workerBaseUrl}/v1/video/render`, {
+          let workerResp = await fetch(`${workerBaseUrl}/v1/video/render`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -691,6 +691,23 @@ export function createAppServer(repo, rawConfig = {}) {
             }),
             signal: vCtrl.signal
           });
+          // Backward-compatibility: if an older GPU worker rejects empty audio_base64 (422) when chunks_base64 is used,
+          // stitch chunks into audio_base64 and retry so we ALWAYS return a fast MP4 instead of falling back to .webm!
+          if (workerResp.status === 422 && chunksBase64 && chunksBase64.length > 0 && !audioBase64) {
+            const stitchedB64 = Buffer.concat(chunksBase64.map((c) => Buffer.from(c, 'base64'))).toString('base64');
+            workerResp = await fetch(`${workerBaseUrl}/v1/video/render`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                title,
+                text,
+                audio_base64: stitchedB64,
+                audio_mime: audioMime,
+                playback_rate: playbackRate
+              }),
+              signal: vCtrl.signal
+            });
+          }
           if (!workerResp.ok) {
             const errTxt = await workerResp.text().catch(() => '');
             return sendJson(res, workerResp.status === 404 ? 501 : 502, {
